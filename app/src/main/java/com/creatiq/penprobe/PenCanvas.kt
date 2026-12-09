@@ -1,0 +1,1855 @@
+package com.creatiq.penprobe
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.InputType
+import android.provider.OpenableColumns
+import android.os.Build
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+import java.io.ByteArrayOutputStream
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuffColorFilter
+import android.graphics.Shader
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.text.InputFilter
+import android.text.TextUtils
+import android.net.Uri
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.EOFException
+import java.io.OutputStream
+import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+internal class PenCanvas(context: Context, private val report: (Boolean, Float) -> Unit) : View(context) {
+    private class Buffer(w: Int, h: Int) {
+        val bitmap: Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+    }
+
+    /** Owned by one replay and never submitted to the hardware canvas. */
+    private class ComposeBuffers(private val w: Int, private val h: Int) : AutoCloseable {
+        private var stripLayer: Buffer? = null
+        private var stripGroup: Buffer? = null
+        private var fullLayer: Buffer? = null
+        private var fullGroup: Buffer? = null
+        private var boundedLayer: Buffer? = null
+
+        val src = Rect()
+        val dst = Rect()
+        private val ledger = ScratchLedger()
+        fun allocations() = ledger.snapshot()
+
+        private fun allocate(surface: ScratchSurface, height: Int, reason: String): Buffer =
+            Buffer(w, height).also { ledger.allocated(surface, it.bitmap.allocationByteCount.toLong(), reason) }
+
+        fun layer(full: Boolean, reason: String): Buffer = if (full) {
+            fullLayer ?: run {
+                boundedLayer?.bitmap?.recycle()
+                boundedLayer = null
+                allocate(ScratchSurface.FULL_LAYER, h, reason).also { fullLayer = it }
+            }
+        } else stripLayer ?: allocate(ScratchSurface.STRIP_LAYER, minOf(h, EDITOR_STRIP_ROWS), reason)
+            .also { stripLayer = it }
+
+        fun group(full: Boolean, reason: String): Buffer = if (full) {
+            fullGroup ?: allocate(ScratchSurface.FULL_GROUP, h, reason).also { fullGroup = it }
+        } else stripGroup ?: allocate(ScratchSurface.STRIP_GROUP, minOf(h, EDITOR_STRIP_ROWS), reason)
+            .also { stripGroup = it }
+
+        fun hasFullLayer() = fullLayer != null
+
+        fun boundedLayer(region: ReplayRegion, reason: String): Buffer {
+            check(!hasFullLayer())
+            val previous = boundedLayer
+            if (previous != null && previous.bitmap.width == region.width &&
+                previous.bitmap.height == region.height) return previous
+            previous?.bitmap?.recycle()
+            boundedLayer = null
+            return Buffer(region.width, region.height).also {
+                boundedLayer = it
+                ledger.boundedLayer(it.bitmap.allocationByteCount.toLong(), reason)
+            }
+        }
+
+        override fun close() {
+            for (item in listOfNotNull(stripLayer, stripGroup, fullLayer, fullGroup, boundedLayer)) item.bitmap.recycle()
+        }
+    }
+
+    private class BandReplay(
+        private val scale: () -> Float,
+        private val workBounds: RectF,
+        private val ink: StrokeInk,
+        private val maskBrush: StrokeInk,
+        private val maskApplyPaint: Paint,
+        private val cancelled: (() -> Boolean)? = null
+    ) {
+        private val workScale get() = scale()
+        private val bandLayerPaint = Paint()
+        private val maskPaint = Paint().apply { xfermode = CLIP_BLEND }
+        private fun clipWork(canvas: Canvas) { canvas.clipRect(workBounds) }
+
+        fun rawInto(destination: Buffer, layer: SketchLayer, offset: Int = 0,
+                            rows: Int = destination.bitmap.height, masked: Boolean = true) {
+            destination.bitmap.eraseColor(Color.TRANSPARENT)
+            val c = destination.canvas
+            val save = c.save()
+            try {
+                c.clipRect(0f, 0f, workBounds.right, minOf(rows.toFloat(), workBounds.bottom - offset))
+                drawVectorLayer(c, layer, ink, workScale, 0f, -offset.toFloat(), destination.bitmap, shouldCancel = cancelled)
+                if (masked) applySavedMask(c, layer, maskBrush, workScale, offset, maskApplyPaint)
+            } finally {
+                c.restoreToCount(save)
+            }
+        }
+
+        private fun copyStrip(source: Buffer, target: Buffer, offset: Int, rows: Int,
+                              paint: Paint, workspace: ComposeBuffers) {
+            val width = target.bitmap.width
+            workspace.src.set(0, 0, width, rows)
+            workspace.dst.set(0, offset, width, offset + rows)
+            target.canvas.drawBitmap(source.bitmap, workspace.src, workspace.dst, paint)
+        }
+
+        private fun blendLayer(layer: SketchLayer, target: Buffer, paint: Paint, workspace: ComposeBuffers,
+                               context: String) {
+            paint.alpha = layerAlpha(layer.opacity)
+            if (layer.strokes.any(Stroke::readsOtherRows)) {
+                val reason = "$context · ${layer.name} (${savedSelectionReason(layer)})"
+                val w = target.bitmap.width
+                val h = target.bitmap.height
+                val region = if (workspace.hasFullLayer() || !layer.mask.isNullOrEmpty()) null
+                    else boundedReplayRegion(layer, workScale, w, h)
+                if (region == null) {
+                    val temp = workspace.layer(full = true, reason)
+                    rawInto(temp, layer)
+                    target.canvas.drawBitmap(temp.bitmap, 0f, 0f, paint)
+                } else {
+                    val temp = workspace.boundedLayer(region, "$reason · ${region.width}×${region.height}")
+                    temp.bitmap.eraseColor(Color.TRANSPARENT)
+                    val c = temp.canvas
+                    val save = c.save()
+                    try {
+                        // Replay at the same document coordinates; only the bitmap origin changes.
+                        c.translate(-region.left.toFloat(), -region.top.toFloat())
+                        clipWork(c)
+                        drawVectorLayer(c, layer, ink, workScale, 0f, 0f, temp.bitmap, region, w, h, shouldCancel = cancelled)
+                    } finally {
+                        c.restoreToCount(save)
+                    }
+                    target.canvas.drawBitmap(temp.bitmap, region.left.toFloat(), region.top.toFloat(), paint)
+                }
+            } else {
+                val temp = workspace.layer(full = false, "$context · ${layer.name}")
+                editorStrips(target.bitmap.height) { offset, rows ->
+                    rawInto(temp, layer, offset, rows)
+                    copyStrip(temp, target, offset, rows, paint, workspace)
+                }
+            }
+        }
+
+        fun compositeLayer(layer: SketchLayer, destination: Buffer, workspace: ComposeBuffers) {
+            if (!layer.needsBandIsolation()) {
+                drawVectorLayer(destination.canvas, layer, ink, workScale, 0f, 0f, shouldCancel = cancelled)
+            } else blendLayer(layer, destination, bandLayerPaint, workspace,
+                if (layer.opacity < 100) "Blend layer opacity" else "Compose isolated layer")
+        }
+
+        fun renderClipBase(buffer: Buffer, base: SketchLayer, children: List<SketchLayer>,
+                                   workspace: ComposeBuffers) {
+            rawInto(buffer, base)
+            for (child in children) if (child.drawsInk()) {
+                blendLayer(child, buffer, maskPaint, workspace, "Clip onto ${base.name}")
+            }
+        }
+
+        fun compositeGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers) {
+            if (cancelled?.invoke() == true) throw CancellationException()
+            val visible = group.children.filter { it.drawsInk() }
+            if (visible.isEmpty()) {
+                compositeLayer(group.base, target, workspace)
+                return
+            }
+
+            bandLayerPaint.alpha = layerAlpha(group.base.opacity)
+            if (group.base.strokes.any(Stroke::readsOtherRows) || visible.any { l -> l.strokes.any(Stroke::readsOtherRows) }) {
+                // A saved move may read pixels on a different strip; replay this group whole.
+                val needsFull = (listOf(group.base) + visible).filter { l -> l.strokes.any(Stroke::readsOtherRows) }
+                val reasons = needsFull.joinToString("; ") { "${it.name} (${savedSelectionReason(it)})" }
+                val working = workspace.group(full = true, "Replay clipping group · $reasons")
+                renderClipBase(working, group.base, visible, workspace)
+                target.canvas.drawBitmap(working.bitmap, 0f, 0f, bandLayerPaint)
+            } else {
+                val working = workspace.group(full = false, "Compose clipping group · ${group.base.name}")
+                val childTile = workspace.layer(full = false, "Clip onto ${group.base.name} · ${visible.first().name}")
+                editorStrips(target.bitmap.height) { offset, rows ->
+                    rawInto(working, group.base, offset, rows)
+                    for (child in visible) {
+                        rawInto(childTile, child, offset, rows)
+                        maskPaint.alpha = layerAlpha(child.opacity)
+                        working.canvas.drawBitmap(childTile.bitmap, 0f, 0f, maskPaint)
+                    }
+                    copyStrip(working, target, offset, rows, bandLayerPaint, workspace)
+                }
+            }
+        }
+
+    }
+
+    private val ink = StrokeInk()
+    private val filtered = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val history = LayerHistory()
+    private var low: Buffer? = null
+    private data class LowerCheckpoint(val bitmap: Bitmap, val groups: List<ClipGroup>)
+    private var lowerCheckpoint: LowerCheckpoint? = null
+    // An immutable checkpoint can be shared with one disk write, but not recycled while borrowed.
+    private var diskWriterBitmap: Bitmap? = null
+    private var lowerCheckpointDisabled = false
+    private val warmHandler = Handler(Looper.getMainLooper())
+    private var warmRequest: Runnable? = null
+    private var warmJob: AtomicBoolean? = null
+    private var lastWarmup = "not started"
+    private val checkpointCopyPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
+    private var current: Buffer? = null
+    // Null means the active bitmap must be replayed before it can be shown.
+    private var currentStrokes: List<Stroke>? = null
+    private var currentImage: LayerImage? = null
+    private var currentMask: Buffer? = null
+    private var maskSnapshot: List<Stroke>? = null
+    var maskShade: MaskShade? = null
+        private set
+    private var strokeIsMask = false
+    private var strokeAlphaLocked = false
+    private val hasStrokeOverlay get() = !strokeIsMask && !strokeErase && (strokeAlpha < 255 || strokeAlphaLocked)
+    private val lockedLivePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
+    private val maskBrush = StrokeInk()
+    private val maskApplyPaint = maskCoveragePaint()
+    private val maskDisplayPaint = maskCoveragePaint(filtered = true)
+    private var high: Buffer? = null
+    // Software-only; the hardware canvas sees only the composed high band.
+    private var upperCheckpoint: Buffer? = null
+    private var upperCheckpointGroups: List<ClipGroup> = emptyList()
+    private var upperCheckpointDisabled = false
+    private val rasterGroups = RasterGroupCache<Buffer> { it.bitmap.recycle() }
+    private val rasterGroupPaint = Paint()
+    private var rasterGroupHits = 0
+    private var captureRasterGroups = false
+    private var rasterGroupsDisabled = false
+
+    private var lastRenderMemory: RenderMemoryReading? = null
+    private var openRenderMemory: RenderMemoryReading? = null
+    private var clipUnderlay: Buffer? = null
+    private var clipOverlay: Buffer? = null
+    private var liveStroke: Buffer? = null
+    private val livePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val bandReplay by lazy(LazyThreadSafetyMode.NONE) {
+        BandReplay({ workScale }, workBounds, ink, maskBrush, maskApplyPaint)
+    }
+    private val clipDisplayPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
+    private val groupDisplayPaint = Paint()
+    private val activeOpacityPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var layerOpacityDraft: Int? = null
+    private var brushSettings = BrushSettings()
+    var erasing = false
+        private set
+    private var color = DEFAULT_INK
+    private var strokeErase = false
+    private var strokeColor = DEFAULT_INK
+    private var selectedTip = BrushTip.INK
+    private var selectedRecipe = BrushRecipe.BASE
+    private var strokeRecipe = BrushRecipe.BASE
+    private var strokeTip = BrushTip.CLASSIC
+    private val strokeAlpha get() = strokeColor ushr 24
+    private val workBounds = RectF()
+    private val displayBounds = RectF()
+    private val viewport = Viewport()
+    private var rendered: ClipBands? = null
+    private val documentBounds = RectF()
+    private val paper = Paint().apply { color = Color.WHITE }
+    private var navigation = false
+    var selecting = false
+        private set
+    var selectionShape = SelectionShape.RECTANGLE
+        private set
+    var selectionMode = SelectionMode.REPLACE
+        private set
+    private var marqueeDraft: SelectionMove? = null
+    private val compoundPath = Path()
+    private var lastCompound: SelectionMove? = null
+    private val shapeMatrix = Matrix()
+    private var selection: SelectionMove? = null
+    private val lasso = ArrayList<SelectionPoint>()
+    private val marqueePath = Path()
+    private val cutPath = Path()
+    private val pastePath = Path()
+    private var selectionPointer = -1
+    private var drawingMarquee = false
+    private var grabbedSelection = false
+    private var selectionGestureStart: SelectionMove? = null
+    private var handleDrag: HandleDrag? = null
+    private var anchorX = 0f
+    private var anchorY = 0f
+    private val sourcePixels = Rect()
+    private val sourceDoc = RectF()
+    private val targetDoc = RectF()
+    private val marquee = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val dashes = DashPathEffect(floatArrayOf(5f, 4f), 0f)
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handleBlue = 0xff1455c7.toInt()
+    var selectionChanged: () -> Unit = {}
+    val canMoveSelection get() = selection != null && selectionPointer == -1 && !drawingMarquee
+    val canCopySelection get() = canMoveSelection && selection?.moved == false
+    val canApplySelection get() = selection?.moved == true && selectionPointer == -1
+    val selectionGestureInProgress get() = selecting && selectionPointer != -1
+    private var firstFinger = -1
+    private var secondFinger = -1
+    private var previousX = 0f
+    private var previousY = 0f
+    private var previousSpan = 0f
+    private var previousAngle = 0f
+    private var rotating = false
+    private var docWidth = 0f
+    private var docHeight = 0f
+    private val scale get() = viewport.scale
+    private var backingScale = 1f
+    private val workScale get() = backingScale
+    private var active = -1
+    private var stylus = false
+    private var pending: ArrayList<Dot>? = null
+    private var fingerStartPending = false
+    private var startX = 0f
+    private var startY = 0f
+    private var startPressure = 0f
+    private var strokeBudget = 0
+    private var lastReported = -1
+    private var nextReport = 0L
+    private val density = resources.displayMetrics.density
+    private val taps = FingerTaps(9f * density)
+    var tapFeedback: (CanvasTap) -> Unit = {}
+    var locked = false
+    var historyChanged: () -> Unit = {}
+    val canUndo get() = history.canUndo
+    val canRedo get() = history.canRedo
+    val hasInk get() = history.state.layer.hasPixels()
+    val layerState get() = history.state
+
+    init {
+        contentDescription = "Drawing canvas"
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    private var boardGrid = FloatArray(0)
+    private val boardGridPaint = Paint().apply { color = 0xff292929.toInt(); strokeWidth = 1f }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        val gap = (32f * density).roundToInt().coerceAtLeast(12)
+        boardGrid = FloatArray(((w - 1) / gap + (h - 1) / gap) * 4)
+        var line = 0
+        fun addLine(x: Float, y: Float, x2: Float, y2: Float) {
+            boardGrid[line++] = x; boardGrid[line++] = y
+            boardGrid[line++] = x2; boardGrid[line++] = y2
+        }
+        for (x in gap until w step gap) addLine(x.toFloat(), 0f, x.toFloat(), h.toFloat())
+        for (y in gap until h step gap) addLine(0f, y.toFloat(), w.toFloat(), y.toFloat())
+        stopNavigation()
+        finishStroke()
+        if (docWidth == 0f) return
+        viewport.resize(w.toFloat(), h.toFloat())
+        ensureBuffers()
+        rebuild()
+    }
+
+    // The camera never changes these surfaces. Browsing and drawing share the
+    // same document-space pixels, including newly exposed areas on zoom-out.
+    private fun ensureBuffers() {
+        backingScale = minOf(1f, 2560f / maxOf(docWidth, docHeight),
+            sqrt(1_900_000f / (docWidth * docHeight)))
+        val w = ceil(docWidth * backingScale).toInt().coerceAtLeast(1)
+        val h = ceil(docHeight * backingScale).toInt().coerceAtLeast(1)
+        if (current?.bitmap?.width != w || current?.bitmap?.height != h) {
+            cancelLowerWarmup()
+            releaseRenderCheckpoints()
+            lowerCheckpointDisabled = false
+            upperCheckpointDisabled = false
+            low = null
+            current = Buffer(w, h)
+            currentStrokes = null
+            currentImage = null
+            currentMask = null
+            maskSnapshot = null
+            high = null
+            rendered = null
+            clipUnderlay = null
+            clipOverlay = null
+            liveStroke = null
+        }
+        documentBounds.set(0f, 0f, docWidth, docHeight)
+        workBounds.set(0f, 0f, docWidth * backingScale, docHeight * backingScale)
+        displayBounds.set(0f, 0f, w / backingScale, h / backingScale)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawColor(0xff202020.toInt())
+        canvas.drawLines(boardGrid, boardGridPaint)
+        if (docWidth == 0f) return
+        canvas.save()
+        canvas.translate(viewport.left, viewport.top)
+        if (viewport.rotation != 0f) canvas.rotate(viewport.rotation)
+        canvas.scale(scale, scale)
+        canvas.clipRect(documentBounds)
+        canvas.drawRect(documentBounds, paper)
+        low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+        val active = history.state.layer
+        val alpha = if (active.visible) layerAlpha(layerOpacityDraft ?: active.opacity) else 0
+        val plan = rendered
+        if (plan?.grouped != true) {
+            drawCurrent(canvas, alpha, clipped = false)
+        } else {
+            val baseAlpha = when {
+                !plan.base.visible -> 0
+                plan.activeIsBase -> alpha
+                else -> layerAlpha(plan.base.opacity)
+            }
+            if (baseAlpha > 0) {
+                groupDisplayPaint.alpha = baseAlpha
+                val group = canvas.saveLayer(documentBounds, groupDisplayPaint)
+                if (plan.activeIsBase) drawCurrent(canvas, 255, clipped = false)
+                else {
+                    clipUnderlay?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+                    drawCurrent(canvas, alpha, clipped = true)
+                }
+                clipDisplayPaint.alpha = 255
+                clipOverlay?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, clipDisplayPaint) }
+                canvas.restoreToCount(group)
+            }
+        }
+        high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+        drawMarquee(canvas)
+        canvas.restore()
+        drawTransformHandles(canvas)
+    }
+
+    private fun drawCurrent(canvas: Canvas, alpha: Int, clipped: Boolean) {
+        if (alpha <= 0) return
+        val hasLiveInk = pending != null && hasStrokeOverlay
+        val activeMask = currentMask
+        val multi = hasLiveInk || selection?.moved == true || activeMask != null
+        if (!multi) {
+            val paint = if (clipped) clipDisplayPaint else if (alpha < 255) activeOpacityPaint else filtered
+            paint.alpha = alpha
+            current?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, paint) }
+            return
+        }
+        val group = if (clipped) {
+            clipDisplayPaint.alpha = alpha
+            canvas.saveLayer(documentBounds, clipDisplayPaint)
+        } else if (alpha < 255 || activeMask != null || (hasLiveInk && strokeAlphaLocked))
+            canvas.saveLayerAlpha(documentBounds, alpha) else -1
+        current?.let { drawActiveLayer(canvas, it.bitmap) }
+        if (hasLiveInk) {
+            val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
+            paint.alpha = strokeAlpha
+            liveStroke?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, paint) }
+        }
+        if (activeMask != null) canvas.drawBitmap(activeMask.bitmap, null, displayBounds, maskDisplayPaint)
+        if (group != -1) canvas.restoreToCount(group)
+    }
+
+    private fun screenHandles(): SelectionHandles? {
+        val m = selection ?: return null
+        if (!selecting || drawingMarquee || !m.canTransform ||
+            selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) return null
+        return SelectionHandles.build(m, viewport, width, height, density, handleDrag?.side ?: 0)
+    }
+
+    private fun drawTransformHandles(canvas: Canvas) {
+        val frame = screenHandles() ?: return
+        handlePaint.style = Paint.Style.STROKE
+        for (pass in 0..1) {
+            handlePaint.color = if (pass == 0) Color.WHITE else handleBlue
+            handlePaint.strokeWidth = density * if (pass == 0) 2.5f else 1f
+            for (i in frame.corners.indices) {
+                val a = frame.corners[i]
+                val b = frame.corners[(i + 1) % frame.corners.size]
+                canvas.drawLine(a.x, a.y, b.x, b.y, handlePaint)
+            }
+            canvas.drawLine(frame.arm.x, frame.arm.y, frame.rotation.x, frame.rotation.y, handlePaint)
+        }
+        handlePaint.style = Paint.Style.FILL
+        val cornerEdge = 5.5f * density
+        for (corner in frame.corners) {
+            handlePaint.color = handleBlue
+            canvas.drawRect(corner.x - cornerEdge, corner.y - cornerEdge,
+                corner.x + cornerEdge, corner.y + cornerEdge, handlePaint)
+            val inset = cornerEdge - 1.7f * density
+            handlePaint.color = if (handleDrag?.kind == HandleKind.SCALE) 0xffbdd6ff.toInt() else Color.WHITE
+            canvas.drawRect(corner.x - inset, corner.y - inset, corner.x + inset, corner.y + inset, handlePaint)
+        }
+        handlePaint.color = handleBlue
+        canvas.drawCircle(frame.rotation.x, frame.rotation.y, 7.2f * density, handlePaint)
+        handlePaint.color = if (handleDrag?.kind == HandleKind.ROTATE) 0xffbdd6ff.toInt() else Color.WHITE
+        canvas.drawCircle(frame.rotation.x, frame.rotation.y, 5.5f * density, handlePaint)
+    }
+
+    private fun drawMarquee(canvas: Canvas) {
+        val combining = drawingMarquee && (selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT)
+        if (selection != null) drawSelectionOutline(canvas, selection)
+        if (drawingMarquee && (marqueeDraft != null || lasso.size >= 2)) {
+            drawSelectionOutline(canvas, marqueeDraft, when {
+                !combining -> 0xff1455c7.toInt()
+                selectionMode == SelectionMode.ADD -> 0xff25855e.toInt()
+                else -> 0xffd94448.toInt()
+            })
+        }
+    }
+
+    private fun previewPath(path: Path, move: SelectionMove, scale: Float = 1f, dx: Float = 0f, dy: Float = 0f): Boolean {
+        if (move.parts.isEmpty()) return selectionPath(path, move, scale, dx, dy)
+        val old = lastCompound
+        if (old == null || old.parts !== move.parts || old.left != move.left || old.top != move.top ||
+            old.right != move.right || old.bottom != move.bottom) {
+            if (!selectionPath(compoundPath, move)) { lastCompound = null; return false }
+            lastCompound = move
+        }
+        path.set(compoundPath)
+        if (scale != 1f || dx != 0f || dy != 0f) {
+            shapeMatrix.setScale(scale, scale)
+            shapeMatrix.postTranslate(dx, dy)
+            path.transform(shapeMatrix)
+        }
+        return true
+    }
+
+    private fun drawSelectionOutline(canvas: Canvas, m: SelectionMove?, accent: Int = 0xff1455c7.toInt()) {
+        val transforming = m?.transformed == true
+        val dx = if (transforming) 0 else m?.dx ?: 0
+        val dy = if (transforming) 0 else m?.dy ?: 0
+        if (m == null) outlinePath(marqueePath, lasso, scale, closed = false)
+        else if (!previewPath(marqueePath, m, scale, dx * scale, dy * scale)) return
+        canvas.save()
+        canvas.scale(1f / scale, 1f / scale)
+        if (m != null && transforming) applySelectionTransform(canvas, m, scale, m.dx * scale, m.dy * scale)
+        val span = if (transforming) m!!.factor else 1f
+        marquee.strokeWidth = 2.5f * density / span
+        marquee.color = Color.WHITE
+        marquee.pathEffect = null
+        canvas.drawPath(marqueePath, marquee)
+        marquee.strokeWidth = 1.6f * density / span
+        marquee.color = accent
+        marquee.pathEffect = dashes
+        canvas.drawPath(marqueePath, marquee)
+        canvas.restore()
+    }
+
+    private fun drawActiveLayer(canvas: Canvas, bitmap: Bitmap) {
+        val chosen = selection
+        if (chosen?.moved != true) {
+            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            return
+        }
+        val m = chosen.raster(backingScale, bitmap.width, bitmap.height)
+        sourcePixels.set(m.left, m.top, m.right, m.bottom)
+        sourceDoc.set(m.left / backingScale, m.top / backingScale, m.right / backingScale, m.bottom / backingScale)
+        targetDoc.set(sourceDoc)
+        targetDoc.offset(m.dx / backingScale, m.dy / backingScale)
+        canvas.save()
+        if (chosen.transformed) {
+            if (chosen.hasPath) {
+                if (!previewPath(cutPath, chosen)) {
+                    canvas.restore()
+                    canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+                    return
+                }
+            } else {
+                cutPath.rewind()
+                cutPath.addRect(sourceDoc, Path.Direction.CW)
+            }
+            canvas.clipOutPath(cutPath)
+            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            canvas.restore()
+            canvas.save()
+            applySelectionTransform(canvas, chosen, 1f, m.dx / backingScale, m.dy / backingScale)
+            canvas.clipPath(cutPath)
+            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            canvas.restore()
+        } else if (chosen.hasPath) {
+            val x = m.dx / backingScale
+            val y = m.dy / backingScale
+            if (!previewPath(cutPath, chosen)) {
+                canvas.restore()
+                canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+                return
+            }
+            pastePath.set(cutPath)
+            pastePath.offset(x, y)
+            canvas.clipOutPath(cutPath)
+            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            canvas.restore()
+            canvas.save()
+            canvas.clipPath(pastePath)
+            canvas.translate(x, y)
+            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            canvas.restore()
+        } else {
+            canvas.clipOutRect(sourceDoc)
+            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            canvas.restore()
+            canvas.drawBitmap(bitmap, sourcePixels, targetDoc, filtered)
+        }
+    }
+
+    fun startSelection(shape: SelectionShape): Boolean {
+        finishStroke()
+        if (!history.state.layer.visible || !hasInk || docWidth < 1f || docHeight < 1f) return false
+        stopNavigation()
+        selecting = true
+        selectionShape = shape
+        selectionMode = SelectionMode.REPLACE
+        contentDescription = "Drawing canvas · selection mode"
+        lasso.clear()
+        selectionChanged()
+        return true
+    }
+
+    fun useSelectionMode(mode: SelectionMode): Boolean {
+        if (!selecting || selectionPointer != -1) return false
+        if (selection?.moved == true && (mode == SelectionMode.ADD || mode == SelectionMode.SUBTRACT)) return false
+        selectionMode = mode
+        selectionChanged()
+        invalidate()
+        return true
+    }
+
+    fun useSelectionShape(shape: SelectionShape) {
+        if (!selecting || selectionPointer != -1) return
+        selectionShape = shape
+        selectionChanged()
+    }
+
+    private fun acceptMarquee(candidate: SelectionMove?) {
+        if (selectionMode != SelectionMode.ADD && selectionMode != SelectionMode.SUBTRACT) {
+            selection = candidate
+            return
+        }
+        val old = selectionGestureStart
+        if (candidate == null || (old == null && selectionMode == SelectionMode.SUBTRACT)) {
+            selection = old
+            return
+        }
+        if (old == null) { selection = candidate; return }
+        val next = old.combinedWith(candidate, selectionMode == SelectionMode.SUBTRACT)
+        if (next == null || !selectionPath(compoundPath, next)) {
+            lastCompound = null
+            Toast.makeText(context, "Selection is too complex. Move or start a new selection.", Toast.LENGTH_SHORT).show()
+            selection = old
+            return
+        }
+        lastCompound = null
+        if (compoundPath.isEmpty) { selection = null; return }
+        val bounds = RectF()
+        compoundPath.computeBounds(bounds, true)
+        val l = floor(bounds.left).toInt().coerceIn(next.left, next.right)
+        val t = floor(bounds.top).toInt().coerceIn(next.top, next.bottom)
+        val r = ceil(bounds.right).toInt().coerceIn(next.left, next.right)
+        val b = ceil(bounds.bottom).toInt().coerceIn(next.top, next.bottom)
+        selection = if (l < r && t < b) next.copy(left = l, top = t, right = r, bottom = b) else null
+    }
+
+    fun cancelSelection() {
+        if (!selecting) return
+        selecting = false
+        contentDescription = "Drawing canvas"
+        selection = null
+        marqueeDraft = null
+        lastCompound = null
+        handleDrag = null
+        lasso.clear()
+        selectionPointer = -1
+        selectionGestureStart = null
+        drawingMarquee = false
+        selectionChanged()
+        invalidate()
+    }
+
+    fun selectionDraft(): SelectionMove? = if (canMoveSelection) selection else null
+
+    fun previewTransform(factor: Float, degrees: Float) {
+        val m = selectionDraft() ?: return
+        val before = canApplySelection
+        val next = m.copy(factor = factor, degrees = degrees)
+        if (!next.valid(docWidth.toInt(), docHeight.toInt())) return
+        selection = next
+        if (selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) {
+            selectionMode = SelectionMode.MOVE
+            selectionChanged()
+        } else if (before != canApplySelection) selectionChanged()
+        postInvalidateOnAnimation()
+    }
+
+    fun copySelectedArtwork(): Boolean {
+        val m = selection ?: return false
+        if (!canCopySelection || !history.copySelection(m, docWidth.toInt(), docHeight.toInt())) return false
+        cancelSelection()
+        rebuild("Copy to New Layer")
+        historyChanged()
+        return true
+    }
+
+    fun applySelection(): Boolean {
+        val m = selection ?: return false
+        val bitmap = current?.bitmap ?: return false
+        if (!canApplySelection || (!m.transformed && !m.raster(backingScale, bitmap.width, bitmap.height).moved) ||
+            !history.moveSelection(m, docWidth.toInt(), docHeight.toInt())) return false
+        cancelSelection()
+        rebuild()
+        historyChanged()
+        return true
+    }
+
+    private fun trackSelection(event: MotionEvent): Boolean {
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val index = event.actionIndex
+        fun x(px: Float, py: Float) = viewport.documentX(px, py).coerceIn(0f, w.toFloat())
+        fun y(px: Float, py: Float) = viewport.documentY(px, py).coerceIn(0f, h.toFloat())
+        fun position(px: Float, py: Float, final: Boolean = false) {
+            val drag = handleDrag
+            if (drag != null) {
+                selectionGestureStart?.let { previous -> drag.update(previous, px, py)?.let { selection = it } }
+                return
+            }
+            val x = x(px, py)
+            val y = y(px, py)
+            if (drawingMarquee && selectionShape == SelectionShape.LASSO) {
+                val next = SelectionPoint(x.roundToInt(), y.roundToInt())
+                val last = lasso.lastOrNull()
+                if (last != next && (last == null || final || hypot((next.x - last.x).toFloat(),
+                        (next.y - last.y).toFloat()) * scale >= 1.35f * density)) {
+                    if (lasso.size < MAX_LASSO_POINTS) lasso.add(next)
+                    else lasso[lasso.lastIndex] = next
+                }
+                if (final) {
+                    acceptMarquee(SelectionMove.polygon(lasso))
+                    lasso.clear()
+                }
+            } else if (drawingMarquee) {
+                marqueeDraft = SelectionMove.between(anchorX.roundToInt(), anchorY.roundToInt(), x.roundToInt(), y.roundToInt())
+                if (final) acceptMarquee(marqueeDraft)
+            } else selectionGestureStart?.let {
+                if (grabbedSelection) {
+                    selection = it.translate(it.dx + (x - anchorX).roundToInt(), it.dy + (y - anchorY).roundToInt(), w, h)
+                }
+            }
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                selectionPointer = event.getPointerId(index)
+                val px = event.getX(index)
+                val py = event.getY(index)
+                anchorX = x(px, py)
+                anchorY = y(px, py)
+                selectionGestureStart = selection
+                val controls = screenHandles()
+                val hit = controls?.hit(px, py, 17f * density)
+                handleDrag = if (controls != null && hit != null)
+                    HandleDrag(hit, controls.center, HandlePoint(px, py), controls.side) else null
+                val combining = selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT
+                grabbedSelection = !combining && selection?.containsDestination(anchorX, anchorY) == true
+                drawingMarquee = combining || (selectionMode == SelectionMode.REPLACE &&
+                    handleDrag == null && !grabbedSelection)
+                if (drawingMarquee) {
+                    if (!combining) selection = null
+                    marqueeDraft = null
+                    lasso.clear()
+                    position(px, py)
+                }
+                selectionChanged()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val i = if (selectionPointer == -1) -1 else event.findPointerIndex(selectionPointer)
+                if (i >= 0) {
+                    if (drawingMarquee && selectionShape == SelectionShape.LASSO) {
+                        for (j in 0 until event.historySize) {
+                            position(event.getHistoricalX(i, j), event.getHistoricalY(i, j))
+                        }
+                    }
+                    position(event.getX(i), event.getY(i))
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(index) == selectionPointer) {
+                    position(event.getX(index), event.getY(index), final = true)
+                    handleDrag = null
+                    selectionPointer = -1
+                    drawingMarquee = false
+                    marqueeDraft = null
+                    selectionGestureStart = null
+                    selectionChanged()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                selection = selectionGestureStart
+                marqueeDraft = null
+                handleDrag = null
+                lasso.clear()
+                selectionPointer = -1
+                drawingMarquee = false
+                selectionGestureStart = null
+                selectionChanged()
+            }
+        }
+        postInvalidateOnAnimation()
+        return true
+    }
+
+    private fun clipWork(canvas: Canvas) { canvas.clipRect(workBounds) }
+
+    fun fitCanvas() {
+        finishStroke()
+        stopNavigation()
+        viewport.fit()
+        invalidate()
+    }
+
+    private fun renderBand(buffer: Buffer, layers: List<SketchLayer>, workspace: ComposeBuffers) {
+        buffer.bitmap.eraseColor(Color.TRANSPARENT)
+        buffer.canvas.save()
+        clipWork(buffer.canvas)
+        for (layer in layers) bandReplay.compositeLayer(layer, buffer, workspace)
+        buffer.canvas.restore()
+    }
+
+    private fun renderMiddle(buffer: Buffer, layer: SketchLayer?) {
+        if (layer == null) buffer.bitmap.eraseColor(Color.TRANSPARENT) else bandReplay.rawInto(buffer, layer, masked = false)
+    }
+
+    private fun repairMiddle(layer: SketchLayer?, area: InkBounds) {
+        val buffer = current ?: return
+        if (layer?.strokes?.any { it.selection != null } == true) {
+            renderMiddle(buffer, layer)
+            return
+        }
+        val c = buffer.canvas
+        c.save()
+        clipWork(c)
+        if (c.clipRect(floor(area.left * workScale - 2f), floor(area.top * workScale - 2f),
+                ceil(area.right * workScale + 2f), ceil(area.bottom * workScale + 2f))) {
+            c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            if (layer != null) drawVectorLayer(c, layer, ink, workScale, 0f, 0f, buffer.bitmap)
+        }
+        c.restore()
+    }
+
+    private fun drawEditorGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers) {
+        val saved = rasterGroups.get(group)
+        val raster = saved ?: if (captureRasterGroups && !rasterGroupsDisabled) {
+            val w = target.bitmap.width
+            val h = target.bitmap.height
+            rasterGroups.admit(group, group.rasterCacheScore(), w.toLong() * h * 4) {
+                val scratch = try { Buffer(w, h) } catch (_: OutOfMemoryError) {
+                    rasterGroups.clear()
+                    rasterGroupsDisabled = true
+                    return@admit null
+                }
+                // Store the isolated source, applying base opacity exactly once at the final blit.
+                scratch.bitmap.density = target.bitmap.density
+                try {
+                    clipWork(scratch.canvas)
+                    bandReplay.compositeGroup(group.copy(base = group.base.copy(opacity = 100)), scratch, workspace)
+                    scratch to scratch.bitmap.allocationByteCount.toLong()
+                } catch (_: OutOfMemoryError) {
+                    scratch.bitmap.recycle()
+                    rasterGroups.clear()
+                    rasterGroupsDisabled = true
+                    null
+                }
+            }
+        } else null
+        if (raster == null) {
+            bandReplay.compositeGroup(group, target, workspace)
+        } else {
+            if (saved != null) rasterGroupHits++
+            rasterGroupPaint.alpha = layerAlpha(group.base.opacity)
+            target.canvas.drawBitmap(raster.bitmap, 0f, 0f, rasterGroupPaint)
+        }
+    }
+
+    private fun renderGroupRange(buffer: Buffer, groups: List<ClipGroup>, workspace: ComposeBuffers,
+                                 start: Int, end: Int, clear: Boolean, tail: Bitmap? = null) {
+        if (clear) buffer.bitmap.eraseColor(Color.TRANSPARENT)
+        val save = buffer.canvas.save()
+        try {
+            clipWork(buffer.canvas)
+            for (index in start until end) drawEditorGroup(groups[index], buffer, workspace)
+            if (tail != null) buffer.canvas.drawBitmap(tail, 0f, 0f, null)
+        } finally {
+            buffer.canvas.restoreToCount(save)
+        }
+    }
+
+    private fun updateUpperBand(target: Buffer, previous: List<ClipGroup>, groups: List<ClipGroup>,
+                                workspace: ComposeBuffers): Int {
+        val prefix = appendableBandPrefix(previous, groups)
+        if (prefix > 0) {
+            if (prefix < groups.size) renderGroupRange(target, groups, workspace, prefix, groups.size, clear = false)
+            return prefix
+        }
+        val plan = planUpperSuffix(previous, groups, upperCheckpointGroups)
+        val checkpoint = if (plan.count > 0) upperCheckpoint ?: allocateUpperCheckpoint(target) else null
+        if (checkpoint == null) {
+            renderGroupRange(target, groups, workspace, 0, groups.size, clear = true)
+            return 0
+        }
+        val start = groups.size - plan.count
+        val reused = when {
+            plan.copyPrevious -> {
+                checkpoint.canvas.drawBitmap(target.bitmap, 0f, 0f, checkpointCopyPaint)
+                plan.count
+            }
+            plan.cached == plan.count -> plan.cached
+            plan.cached > 0 -> {
+                // Extend downwards using the existing high buffer as temporary workspace.
+                // The checkpoint is not overwritten until its old pixels are no longer needed.
+                renderGroupRange(target, groups, workspace, start, groups.size - plan.cached,
+                    clear = true, tail = checkpoint.bitmap)
+                checkpoint.canvas.drawBitmap(target.bitmap, 0f, 0f, checkpointCopyPaint)
+                plan.cached
+            }
+            else -> {
+                renderGroupRange(checkpoint, groups, workspace, start, groups.size, clear = true)
+                0
+            }
+        }
+        upperCheckpointGroups = groups.subList(start, groups.size).toList()
+        renderGroupRange(target, groups, workspace, 0, start, clear = true, tail = checkpoint.bitmap)
+        return reused
+    }
+
+    private fun allocateUpperCheckpoint(source: Buffer): Buffer? {
+        val w = source.bitmap.width
+        val h = source.bitmap.height
+        if (upperCheckpointDisabled || w.toLong() * h * 4 > UPPER_CHECKPOINT_BYTES) return null
+        val target = try { Buffer(w, h) } catch (_: OutOfMemoryError) {
+            upperCheckpointDisabled = true
+            return null
+        }
+        if (target.bitmap.allocationByteCount.toLong() > UPPER_CHECKPOINT_BYTES) {
+            target.bitmap.recycle()
+            upperCheckpointDisabled = true
+            return null
+        }
+        target.bitmap.density = source.bitmap.density
+        upperCheckpoint = target
+        return target
+    }
+
+    fun releaseRenderCheckpoints() {
+        releaseLowerCheckpoint()
+        upperCheckpoint?.bitmap?.recycle()
+        upperCheckpoint = null
+        upperCheckpointGroups = emptyList()
+        rasterGroups.clear()
+        rasterGroupsDisabled = false
+    }
+
+    fun cancelLowerWarmup() {
+        warmRequest?.let {
+            warmHandler.removeCallbacks(it)
+            warmRequest = null
+            lastWarmup = "cancelled before start"
+        }
+        warmJob?.let {
+            if (!it.getAndSet(true)) lastWarmup = "cancelled by interaction"
+        }
+    }
+
+    fun scheduleLowerWarmup() {
+        if (lowerCheckpoint != null || diskWriterBitmap != null || lowerCheckpointDisabled ||
+            warmRequest != null || warmJob != null) return
+        val backing = current?.bitmap ?: return
+        val width = backing.width
+        val height = backing.height
+        if (width.toLong() * height * 4L > LOWER_CHECKPOINT_BYTES ||
+            warmLowerPrefix(history.state.layers) == null) return
+        val request = Runnable {
+            warmRequest = null
+            if (locked || !isShown || !isAttachedToWindow || lowerCheckpoint != null || lowerCheckpointDisabled ||
+                warmJob != null || diskWriterBitmap != null || pending != null) return@Runnable
+            val prefix = warmLowerPrefix(history.state.layers) ?: return@Runnable
+            val cancellation = AtomicBoolean(false)
+            warmJob = cancellation
+            lastWarmup = "running"
+            val scale = workScale
+            val bounds = RectF(workBounds)
+            val density = backing.density
+            Thread({
+                val start = SystemClock.uptimeMillis()
+                var output: Bitmap? = null
+                var success = false
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    if (cancellation.get()) throw CancellationException()
+                    val target = Buffer(width, height)
+                    output = target.bitmap
+                    if (target.bitmap.allocationByteCount.toLong() <= LOWER_CHECKPOINT_BYTES) {
+                        target.bitmap.density = density
+                        val replay = BandReplay({ scale }, bounds, StrokeInk(), StrokeInk(),
+                            maskCoveragePaint(), cancellation::get)
+                        target.canvas.clipRect(bounds)
+                        ComposeBuffers(width, height).use { workspace ->
+                            for (group in prefix) replay.compositeGroup(group, target, workspace)
+                        }
+                        success = !cancellation.get()
+                    }
+                } catch (_: CancellationException) {
+                    // User input takes priority. Partial pixels are never published.
+                } catch (_: OutOfMemoryError) {
+                    // Optional optimization: leave ordinary rendering available.
+                } catch (e: RuntimeException) {
+                    android.util.Log.w("Creatiq", "Lower layer warmup not available", e)
+                } finally {
+                    val result = output
+                    if (!success) result?.recycle()
+                    val prepared = if (success) result else null
+                    val elapsed = SystemClock.uptimeMillis() - start
+                    if (!warmHandler.post {
+                        if (warmJob === cancellation) warmJob = null
+                        val latest = warmLowerPrefix(history.state.layers)
+                        if (prepared != null && !cancellation.get() && isAttachedToWindow && !locked &&
+                            lowerCheckpoint == null && current?.bitmap?.width == width &&
+                            current?.bitmap?.height == height && workScale == scale && workBounds == bounds &&
+                            latest != null && sameClipGroups(prefix, latest)) {
+                            lowerCheckpoint = LowerCheckpoint(prepared, prefix)
+                            lastWarmup = "ready in ${elapsed} ms"
+                        } else {
+                            prepared?.recycle()
+                            if (!cancellation.get()) lastWarmup = "not used"
+                        }
+                    }) prepared?.recycle()
+                }
+            }, "Creatiq-lower-warmup").start()
+        }
+        warmRequest = request
+        lastWarmup = "waiting for idle"
+        warmHandler.postDelayed(request, 750)
+    }
+
+    fun releaseLowerCheckpoint() {
+        // This bitmap is drawn only into software targets, never held by the display renderer.
+        lowerCheckpoint?.bitmap?.let { if (it !== diskWriterBitmap) it.recycle() }
+        lowerCheckpoint = null
+    }
+
+    fun canLoadDiskCheckpoint() = lowerCheckpoint == null && diskWriterBitmap == null && warmJob == null
+
+    fun borrowColdCheckpoint(): Bitmap? {
+        if (diskWriterBitmap != null) return null
+        val checkpoint = lowerCheckpoint ?: return null
+        val currentBelow = ClipBands.from(history.state).below
+        if (currentBelow.size < checkpoint.groups.size ||
+            !sameClipGroups(checkpoint.groups, currentBelow.take(checkpoint.groups.size))) return null
+        return checkpoint.bitmap.also { diskWriterBitmap = it }
+    }
+
+    fun finishColdCheckpointWrite(bitmap: Bitmap) {
+        if (diskWriterBitmap !== bitmap) return
+        diskWriterBitmap = null
+        if (lowerCheckpoint?.bitmap !== bitmap) bitmap.recycle()
+    }
+
+    private fun saveLowerCheckpoint(buffer: Buffer, prefix: List<ClipGroup>) {
+        val source = buffer.bitmap
+        val limitBytes = LOWER_CHECKPOINT_BYTES
+        if (lowerCheckpoint != null || diskWriterBitmap != null || warmJob != null || lowerCheckpointDisabled ||
+            source.width.toLong() * source.height * 4L > limitBytes) return
+        val snapshot = try {
+            Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            lowerCheckpointDisabled = true
+            return
+        }
+        if (snapshot.allocationByteCount.toLong() > limitBytes) {
+            snapshot.recycle()
+            lowerCheckpointDisabled = true
+            return
+        }
+        snapshot.density = source.density
+        Canvas(snapshot).drawBitmap(source, 0f, 0f, checkpointCopyPaint)
+        lowerCheckpoint = LowerCheckpoint(snapshot, prefix.toList())
+    }
+
+    private fun updateLowerBand(target: Buffer, previous: List<ClipGroup>, groups: List<ClipGroup>,
+                                workspace: ComposeBuffers): Int {
+        val checkpointSize = LOWER_CHECKPOINT_GROUPS
+        val checkpoint = lowerCheckpoint
+        // Keep a deeper checkpoint on a short jump down only if its overlapping visible groups match.
+        if (checkpoint != null) {
+            val shared = minOf(checkpoint.groups.size, groups.size)
+            if (!sameClipGroups(checkpoint.groups.subList(0, shared), groups.subList(0, shared))) {
+                releaseLowerCheckpoint()
+            }
+        }
+        val cached = lowerCheckpoint
+        val from = when {
+            // Appending to the live composite avoids a bitmap copy as well as replay.
+            matchingClipPrefix(previous, groups) &&
+                (cached == null || previous.size >= cached.groups.size || !matchingClipPrefix(cached.groups, groups)) ->
+                previous.size
+            cached != null && matchingClipPrefix(cached.groups, groups) -> {
+                target.canvas.drawBitmap(cached.bitmap, 0f, 0f, checkpointCopyPaint)
+                cached.groups.size
+            }
+            else -> {
+                target.bitmap.eraseColor(Color.TRANSPARENT)
+                0
+            }
+        }
+        val save = target.canvas.save()
+        try {
+            clipWork(target.canvas)
+            for (index in from until groups.size) {
+                drawEditorGroup(groups[index], target, workspace)
+                if (index + 1 == checkpointSize && lowerCheckpoint == null)
+                    saveLowerCheckpoint(target, groups.subList(0, checkpointSize))
+            }
+        } finally {
+            target.canvas.restoreToCount(save)
+        }
+        return from
+    }
+
+    private fun prepareClipCompanions(now: ClipBands, before: ClipBands?, middle: Buffer,
+                                      workspace: ComposeBuffers) {
+        val w = middle.bitmap.width
+        val h = middle.bitmap.height
+        if (now.grouped && !now.activeIsBase && now.base.visible && now.base.hasPixels()) {
+            val hasOld = clipUnderlay != null
+            val beneath = clipUnderlay ?: Buffer(w, h).also { clipUnderlay = it }
+            if (!hasOld || before == null || before.base.image !== now.base.image || before.base.strokes !== now.base.strokes ||
+                before.base.mask !== now.base.mask || !sameBand(before.beneathActive, now.beneathActive)) bandReplay.renderClipBase(beneath, now.base, now.beneathActive, workspace)
+        } else clipUnderlay = null
+        if (now.grouped && now.aboveActive.isNotEmpty()) {
+            val hasOld = clipOverlay != null
+            val overlay = clipOverlay ?: Buffer(w, h).also { clipOverlay = it }
+            if (!hasOld || before == null || !sameBand(before.aboveActive, now.aboveActive)) {
+                renderBand(overlay, now.aboveActive, workspace)
+            }
+        } else clipOverlay = null
+    }
+
+    private fun refreshActiveMask(force: Boolean = false) {
+        val strokes = history.state.layer.mask
+        val base = current
+        if (strokes == null || base == null || (strokes.isEmpty() && maskShade == null)) {
+            currentMask = null
+            maskSnapshot = null
+            return
+        }
+        val old = currentMask
+        if (!force && old != null && maskSnapshot === strokes) return
+        val buffer = old ?: Buffer(base.bitmap.width, base.bitmap.height).also { currentMask = it }
+        buffer.bitmap.eraseColor(Color.BLACK)
+        val c = buffer.canvas
+        val save = c.save()
+        clipWork(c)
+        drawVectorLayer(c, SketchLayer(strokes = strokes), maskBrush, workScale, 0f, 0f)
+        c.restoreToCount(save)
+        maskSnapshot = strokes
+    }
+
+    private fun residentBufferBytes() = listOfNotNull(low, current, high, liveStroke, clipUnderlay, clipOverlay, currentMask)
+        .sumOf { it.bitmap.allocationByteCount.toLong() } + lowerCheckpointBytes() + upperCheckpointBytes() + rasterGroups.bytes
+
+    private fun lowerCheckpointBytes() = lowerCheckpoint?.bitmap?.allocationByteCount?.toLong() ?: 0L
+    private fun upperCheckpointBytes() = upperCheckpoint?.bitmap?.allocationByteCount?.toLong() ?: 0L
+
+    private fun mib(bytes: Long) = String.format(Locale.US, "%.1f MiB", bytes / 1048576.0)
+
+    fun renderBufferSummary(): String = "Render buffers: ${mib(residentBufferBytes())} · " +
+        "Last rebuild scratch: ${mib(lastRenderMemory?.scratchBytes ?: 0L)}"
+
+    fun renderMemoryDetails(): String = buildString {
+        fun appendReading(title: String, reading: RenderMemoryReading?) {
+            append(title).append('\n')
+            if (reading == null) {
+                append("Open a saved project to record this reading.\n")
+                return
+            }
+            append(reading.action).append(" · ").append(reading.activeLayer)
+                .append(" · ").append(reading.backingWidth).append('×').append(reading.backingHeight).append('\n')
+            append("Render buffers: ").append(mib(reading.residentBytes))
+                .append(" · Scratch: ").append(mib(reading.scratchBytes)).append('\n')
+            if (reading.scratch.isEmpty()) append("No compositor scratch allocated.\n")
+            for (item in reading.scratch) {
+                append(item.surface.label).append(" · ").append(mib(item.bytes))
+                    .append("\n").append(item.reason).append('\n')
+            }
+        }
+        appendReading("Last project open", openRenderMemory)
+        if (lastRenderMemory !== openRenderMemory) {
+            append('\n')
+            appendReading("Latest rebuild", lastRenderMemory)
+        }
+        append("\nLower-layer checkpoint: ").append(mib(lowerCheckpointBytes())).append('\n')
+        append("Background warmup: ").append(lastWarmup).append('\n')
+        append("\nScratch shows the first request per buffer, or largest bounded layer if no full layer was needed. It excludes other app or GPU memory.")
+    }
+
+    private fun rebuild(action: String = "Rebuild", projectOpen: Boolean = false,
+                        measurePhases: Boolean = false): LayerRebuildTiming? {
+        val middle = current ?: return null
+        val times = if (measurePhases) LongArray(6) else null
+        fun mark(index: Int) { if (times != null) times[index] = SystemClock.elapsedRealtimeNanos() }
+        mark(0)
+        val w = middle.bitmap.width
+        val h = middle.bitmap.height
+        if (history.state.layer.mask == null) maskShade = null
+        refreshActiveMask()
+        val now = ClipBands.from(history.state)
+        val before = rendered
+        if (rasterGroups.size != 0) rasterGroups.retain(clipGroups(history.state.layers))
+        rasterGroupHits = 0
+        // No extra capture on project open, stroke, zoom or Undo/Redo.
+        captureRasterGroups = action == "Layer selected"
+        var belowReused = 0
+        var aboveReused = 0
+        ComposeBuffers(w, h).use { workspace ->
+            mark(1)
+            if (now.below.isEmpty()) low = null
+            else {
+                val original = low
+                val target = original ?: Buffer(w, h).also { low = it }
+                if (original == null || before == null || !sameClipGroups(before.below, now.below)) {
+                    val previous = if (original != null) before?.below.orEmpty() else emptyList()
+                    belowReused = updateLowerBand(target, previous, now.below, workspace)
+                } else belowReused = now.below.size
+            }
+            mark(2)
+            if (now.above.isEmpty()) high = null
+            else {
+                val original = high
+                val target = original ?: Buffer(w, h).also { high = it }
+                aboveReused = updateUpperBand(target,
+                    if (original == null) emptyList() else before?.above.orEmpty(), now.above, workspace)
+            }
+            mark(3)
+            prepareClipCompanions(now, before, middle, workspace)
+            mark(4)
+            val strokes = now.middle?.strokes.orEmpty()
+            // drawCurrent already gates visibility; keep the raw pixels alive while hidden.
+            val visible = history.state.layer.visible
+            when (val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full else planActiveReplay(currentStrokes, strokes, visible)) {
+                ActiveReplay.Keep -> Unit
+                ActiveReplay.Full -> renderMiddle(middle, now.middle)
+                is ActiveReplay.Repair -> repairMiddle(now.middle, replay.removed.bounds)
+                is ActiveReplay.Append -> {
+                    val save = middle.canvas.save()
+                    try {
+                        clipWork(middle.canvas)
+                        drawVectorLayer(middle.canvas, SketchLayer(strokes = listOf(replay.stroke)), ink,
+                            workScale, 0f, 0f, middle.bitmap)
+                    } finally { middle.canvas.restoreToCount(save) }
+                }
+            }
+            if (visible) { currentStrokes = strokes; currentImage = history.state.layer.image }
+            mark(5)
+            val reading = RenderMemoryReading(action, history.state.layer.name, w, h,
+                residentBufferBytes(), workspace.allocations())
+            lastRenderMemory = reading
+            if (projectOpen) openRenderMemory = reading
+        }
+        captureRasterGroups = false
+        rendered = now
+        invalidate()
+        return times?.let {
+            LayerRebuildTiming(it[2] - it[1], it[3] - it[2], it[5] - it[4],
+                (it[1] - it[0]) + (it[4] - it[3]), belowReused, now.below.size,
+                aboveReused, now.above.size, rasterGroupHits, rasterGroups.size)
+        }
+    }
+
+    private fun cancelPending() {
+        val uncommitted = pending
+        pending = null
+        fingerStartPending = false
+        active = -1
+        stylus = false
+        if (!uncommitted.isNullOrEmpty() && !hasStrokeOverlay) {
+            if (strokeIsMask) refreshActiveMask(force = true)
+            else repairMiddle(history.state.layer, Stroke(uncommitted).bounds)
+        }
+        postInvalidateOnAnimation()
+    }
+
+    fun snapshot(): Sketch? {
+        finishStroke()
+        if (docWidth == 0f) return null
+        return Sketch(docWidth, docHeight, history.state.layers, history.state.active)
+    }
+
+    /** End the editor session without retaining the open project behind Gallery. */
+    fun closeSketch() {
+        stopNavigation()
+        cancelLowerWarmup()
+        releaseRenderCheckpoints()
+        upperCheckpointDisabled = false
+        cancelSelection()
+        pending = null
+        fingerStartPending = false
+        active = -1
+        stylus = false
+        maskShade = null
+        layerOpacityDraft = null
+        history.replace(Sketch(1f, 1f))
+        docWidth = 0f
+        docHeight = 0f
+        documentBounds.setEmpty()
+        workBounds.setEmpty()
+        displayBounds.setEmpty()
+        // Drop display refcounts rather than explicitly recycling bitmaps while
+        // a hardware display list may still be using them.
+        low = null
+        current = null
+        high = null
+        currentMask = null
+        maskSnapshot = null
+        currentStrokes = null
+        currentImage = null
+        clipUnderlay = null
+        clipOverlay = null
+        liveStroke = null
+        rendered = null
+        lastRenderMemory = null
+        openRenderMemory = null
+        invalidate()
+    }
+
+    fun completeCurrentStroke() = finishStroke()
+
+    fun openSketch(sketch: Sketch, measurePhases: Boolean = false,
+                   allowRetainedCanvas: Boolean = false, diskBitmap: Bitmap? = null): CanvasOpenResult {
+        cancelLowerWarmup()
+        val retained = retainOpenLayerState(sketch, docWidth, docHeight, history.state,
+            allowRetainedCanvas && current != null && rendered != null && pending == null)
+        if (retained == null) {
+            lastWarmup = "not started"
+            releaseRenderCheckpoints()
+            upperCheckpointDisabled = false
+            currentStrokes = null
+            currentImage = null
+            lowerCheckpointDisabled = false
+            currentMask = null
+            maskSnapshot = null
+            rendered = null
+        }
+        maskShade = null
+        layerOpacityDraft = null
+        cancelSelection()
+        pending = null
+        fingerStartPending = false
+        active = -1
+        stylus = false
+        docWidth = sketch.width
+        docHeight = sketch.height
+        history.replace(retained ?: sketch)
+        stopNavigation()
+        viewport.document(docWidth, docHeight, width.toFloat(), height.toFloat())
+        ensureBuffers()
+        val reused = retained != null && rendered != null
+        val bitmap = current?.bitmap
+        val below = ClipBands.from(history.state).below
+        val diskUsed = diskBitmap != null && !reused && lowerCheckpoint == null && diskWriterBitmap == null &&
+            bitmap != null && bitmap.width == diskBitmap.width && bitmap.height == diskBitmap.height &&
+            below.size >= LOWER_CHECKPOINT_GROUPS
+        if (diskUsed && diskBitmap != null && bitmap != null) {
+            diskBitmap.density = bitmap.density
+            lowerCheckpoint = LowerCheckpoint(diskBitmap, below.take(LOWER_CHECKPOINT_GROUPS))
+        } else diskBitmap?.recycle()
+        val phases = rebuild("Project open", projectOpen = true, measurePhases = measurePhases)
+        historyChanged()
+        return CanvasOpenResult(phases, reused, diskUsed)
+    }
+
+    private inline fun change(action: () -> Boolean): Boolean {
+        cancelLowerWarmup()
+        finishStroke()
+        if (!action()) return false
+        rebuild()
+        historyChanged()
+        return true
+    }
+
+    fun selectLayer(index: Int): LayerRebuildTiming? {
+        cancelLowerWarmup()
+        finishStroke()
+        if (!history.select(index)) return null
+        maskShade = null
+        return rebuild("Layer selected", measurePhases = true)
+    }
+    fun addLayer() = historyStep { history.addLayer() }
+    fun canRenameLayer(name: String) = history.canRename(name)
+    fun renameLayer(name: String) = change { history.renameLayer(name) }
+    fun toggleClip() = change { history.toggleClip() }
+    fun toggleAlphaLock() = change { history.toggleAlphaLock() }
+    fun enterMask(shade: MaskShade, create: Boolean = false) {
+        finishStroke()
+        if (create && history.addMask()) { rebuild(); historyChanged() }
+        if (history.state.layer.mask == null) return
+        cancelSelection()
+        maskShade = shade
+        refreshActiveMask()
+        invalidate()
+    }
+    fun leaveMask() {
+        finishStroke()
+        maskShade = null
+        refreshActiveMask()
+        invalidate()
+    }
+    fun resetMask() = change { history.clearMask() }
+    fun removeMask() = change { history.removeMask() }
+    fun duplicateLayer(index: Int = history.state.active) = historyStep {
+        history.duplicateLayer(index).also { if (it) maskShade = null }
+    }
+    fun toggleLayer(index: Int): LayerRebuildTiming? {
+        cancelLowerWarmup()
+        finishStroke()
+        if (!history.toggle(index)) return null
+        val timing = rebuild(if (history.state.layers[index].visible) "Layer shown" else "Layer hidden",
+            measurePhases = true)
+        historyChanged()
+        return timing
+    }
+    fun previewLayerOpacity(percent: Int?) {
+        layerOpacityDraft = percent
+        postInvalidateOnAnimation()
+    }
+    fun setLayerOpacity(percent: Int) = change { history.setOpacity(percent) }
+    fun moveLayer(delta: Int) = change { history.move(delta) }
+    fun setBrushSettings(settings: BrushSettings) {
+        finishStroke()
+        brushSettings = settings.normalized()
+        if (brushSettings.opacity == 100) liveStroke = null
+    }
+
+    fun setBrushTip(tip: BrushTip, recipe: BrushRecipe = BrushRecipe.BASE) {
+        finishStroke()
+        selectedTip = tip
+        selectedRecipe = recipe
+        ink.warm(tip, recipe)
+    }
+
+    fun setTool(erase: Boolean, newColor: Int) {
+        finishStroke()
+        erasing = erase
+        color = newColor
+    }
+    fun deleteLayer(index: Int = history.state.active) = change {
+        val deletedActive = index == history.state.active
+        history.removeLayer(index).also { if (it && deletedActive) maskShade = null }
+    }
+    fun clearDrawing() = change { history.clear() }
+    private inline fun historyStep(step: () -> Boolean): Boolean = change {
+        val target = history.state.active
+        val changed = step()
+        if (changed && target != history.state.active) maskShade = null
+        changed
+    }
+    fun undo() = historyStep { history.undo() }
+    fun redo() = historyStep { history.redo() }
+
+    private fun isPen(event: MotionEvent, index: Int): Boolean =
+        event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
+
+    private fun begin(event: MotionEvent, index: Int) {
+        val x = event.getX(index)
+        val y = event.getY(index)
+        if (viewport.documentX(x, y) !in 0f..docWidth ||
+            viewport.documentY(x, y) !in 0f..docHeight) return
+        finishStroke()
+        val state = history.state
+        if (!state.layer.visible) {
+            Toast.makeText(context, "Show this layer or select a visible layer to draw.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (maskShade == null && state.layer.alphaLock && erasing) {
+            Toast.makeText(context, "Turn off Alpha Lock to erase.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        strokeBudget = MAX_POINTS - state.points
+        if (state.strokes >= MAX_ACTIONS || strokeBudget <= 0) {
+            Toast.makeText(context, "Test sketch limit reached. Undo, clear a layer, or open a new canvas.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        active = event.getPointerId(index)
+        stylus = isPen(event, index)
+        val shade = maskShade
+        strokeIsMask = shade != null
+        strokeAlphaLocked = !strokeIsMask && state.layer.alphaLock
+        strokeErase = !strokeIsMask && erasing
+        strokeTip = if (strokeErase || strokeIsMask) BrushTip.CLASSIC else selectedTip
+        strokeRecipe = if (strokeErase || strokeIsMask) BrushRecipe.BASE else selectedRecipe
+        strokeColor = shade?.coverageColor ?: brushSettings.colorFor(color, strokeErase)
+        if (hasStrokeOverlay) {
+            val buffer = current
+            if (buffer == null) {
+                active = -1
+                return
+            }
+            val live = liveStroke ?: Buffer(buffer.bitmap.width, buffer.bitmap.height).also { liveStroke = it }
+            live.bitmap.eraseColor(Color.TRANSPARENT)
+        }
+        pending = ArrayList()
+        fingerStartPending = isFinger(event, index)
+        if (fingerStartPending) {
+            startX = x
+            startY = y
+            startPressure = event.getPressure(index)
+        } else addPoint(x, y, event.getPressure(index))
+        lastReported = -1
+        nextReport = 0L
+        showPressure(event.getPressure(index))
+    }
+
+    // Don't dirty the artwork for the first finger of a pinch or undo tap.
+    private fun flushFingerStart() {
+        if (!fingerStartPending) return
+        fingerStartPending = false
+        addPoint(startX, startY, startPressure)
+    }
+
+    private fun finishStroke() {
+        val stroke = pending
+        pending = null
+        fingerStartPending = false
+        active = -1
+        stylus = false
+        if (!stroke.isNullOrEmpty()) {
+            if (strokeIsMask) {
+                if (history.paintMask(Stroke(stroke, strokeColor))) {
+                    maskSnapshot = history.state.layer.mask
+                    rendered = ClipBands.from(history.state)
+                    historyChanged()
+                } else refreshActiveMask(force = true)
+                invalidate()
+                return
+            }
+            if (history.addStroke(Stroke(stroke, strokeColor, strokeErase, strokeTip, recipe = strokeRecipe))) {
+                if (hasStrokeOverlay) {
+                    val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
+                    paint.alpha = strokeAlpha
+                    liveStroke?.let { current?.canvas?.drawBitmap(it.bitmap, 0f, 0f, paint) }
+                }
+                currentStrokes = history.state.layer.strokes
+                currentImage = history.state.layer.image
+                rendered = ClipBands.from(history.state)
+                historyChanged()
+            } else {
+                if (!hasStrokeOverlay) repairMiddle(history.state.layer, Stroke(stroke).bounds)
+                invalidate()
+            }
+        }
+    }
+
+    private fun isFinger(event: MotionEvent, index: Int): Boolean =
+        event.getToolType(index) == MotionEvent.TOOL_TYPE_FINGER
+
+    private fun resetPair(event: MotionEvent, skipIndex: Int = -1): Boolean {
+        var a = -1
+        var b = -1
+        for (i in 0 until event.pointerCount) {
+            if (i == skipIndex || !isFinger(event, i)) continue
+            if (a == -1) a = i
+            else { b = i; break }
+        }
+        if (b == -1) {
+            firstFinger = -1
+            secondFinger = -1
+            return false
+        }
+        firstFinger = event.getPointerId(a)
+        secondFinger = event.getPointerId(b)
+        val ax = event.getX(a)
+        val ay = event.getY(a)
+        val bx = event.getX(b)
+        val by = event.getY(b)
+        previousX = (ax + bx) / 2
+        previousY = (ay + by) / 2
+        previousSpan = hypot(bx - ax, by - ay)
+        previousAngle = pairAngle(ax, ay, bx, by)
+        rotating = false
+        return true
+    }
+
+    private fun beginNavigation() {
+        navigation = true
+        cancelPending()
+    }
+
+    private fun moveNavigation(event: MotionEvent) {
+        // Tiny tap jitter must not nudge the viewport, or be applied after the tap.
+        if (!taps.moved) return
+        val a = if (firstFinger == -1) -1 else event.findPointerIndex(firstFinger)
+        val b = if (secondFinger == -1) -1 else event.findPointerIndex(secondFinger)
+        if (a < 0 || b < 0) {
+            resetPair(event)
+            return
+        }
+        val ax = event.getX(a)
+        val ay = event.getY(a)
+        val bx = event.getX(b)
+        val by = event.getY(b)
+        val x = (ax + bx) / 2
+        val y = (ay + by) / 2
+        val span = hypot(bx - ax, by - ay)
+        val angle = pairAngle(ax, ay, bx, by)
+        val validPair = previousSpan >= 8f * density && span >= 8f * density
+        val factor = if (validPair) span / previousSpan else 1f
+        val turn = wrappedDegrees(angle - previousAngle)
+        // Let pinches drift a few degrees without rotating; deliberate twists unlock rotation.
+        if (!validPair) {
+            rotating = false
+            previousAngle = angle
+        } else if (kotlin.math.abs(turn) >= 5f) rotating = true
+        val degrees = if (validPair && rotating) turn else 0f
+        if (viewport.transform(previousX, previousY, x, y, factor, degrees)) {
+            postInvalidateOnAnimation()
+        }
+        previousX = x
+        previousY = y
+        previousSpan = span
+        if (rotating) previousAngle = angle
+    }
+
+    private fun pairAngle(ax: Float, ay: Float, bx: Float, by: Float): Float =
+        Math.toDegrees(atan2((by - ay).toDouble(), (bx - ax).toDouble())).toFloat()
+
+    private fun stopNavigation(): Boolean {
+        val wasNavigating = navigation
+        navigation = false
+        firstFinger = -1
+        secondFinger = -1
+        return wasNavigating
+    }
+
+    private fun endNavigation(tap: CanvasTap? = null) {
+        if (!stopNavigation()) return
+        val changed = when (tap) {
+            CanvasTap.UNDO -> history.undo()
+            CanvasTap.REDO -> history.redo()
+            null -> false
+        }
+        if (changed && tap != null) {
+            rebuild()
+            historyChanged()
+            tapFeedback(tap)
+        }
+    }
+
+    private fun trackTap(event: MotionEvent): CanvasTap? {
+        val action = event.actionMasked
+        val index = event.actionIndex
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) {
+            taps.reset(event.eventTime)
+        }
+        if (action == MotionEvent.ACTION_CANCEL) return null
+        // Touch batches may include an excursion that is absent from the final sample.
+        for (i in 0 until event.pointerCount) {
+            if (!isFinger(event, i)) {
+                taps.block()
+                continue
+            }
+            val id = event.getPointerId(i)
+            for (j in 0 until event.historySize) {
+                taps.position(id, event.getHistoricalX(i, j), event.getHistoricalY(i, j))
+            }
+            taps.position(id, event.getX(i), event.getY(i))
+        }
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) && isFinger(event, index)) {
+            taps.press(event.getPointerId(index), event.getX(index), event.getY(index), event.eventTime)
+        }
+        return if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && isFinger(event, index)) {
+            taps.release(event.getPointerId(index), event.eventTime, action == MotionEvent.ACTION_UP)
+        } else null
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelLowerWarmup()
+        if (locked || layerOpacityDraft != null) return true
+        if (selecting) return trackSelection(event)
+        val action = event.actionMasked
+        val index = event.actionIndex
+        val tap = trackTap(event)
+        if (navigation) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> moveNavigation(event)
+                MotionEvent.ACTION_POINTER_DOWN -> if (firstFinger == -1) resetPair(event) else Unit
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val lifted = event.getPointerId(index)
+                    if (lifted == firstFinger || lifted == secondFinger) resetPair(event, index)
+                }
+                MotionEvent.ACTION_CANCEL -> endNavigation()
+                MotionEvent.ACTION_UP -> endNavigation(tap)
+                MotionEvent.ACTION_DOWN -> { endNavigation(); begin(event, index) }
+            }
+            return true
+        }
+        // Finger/palm contacts do not interrupt an active S Pen stroke.
+        if (action == MotionEvent.ACTION_POINTER_DOWN && !stylus &&
+            isFinger(event, index) && resetPair(event)) {
+            beginNavigation()
+            return true
+        }
+        when (action) {
+            MotionEvent.ACTION_DOWN -> begin(event, index)
+            MotionEvent.ACTION_POINTER_DOWN -> if (isPen(event, index) && !stylus) {
+                if (pending != null) cancelPending()
+                begin(event, index)
+            }
+            MotionEvent.ACTION_MOVE -> if (active != -1) {
+                val i = event.findPointerIndex(active)
+                if (i >= 0) {
+                    if (fingerStartPending) {
+                        val min = 2f * density
+                        var moved = hypot(event.getX(i) - startX, event.getY(i) - startY) >= min
+                        for (j in 0 until event.historySize) {
+                            if (hypot(event.getHistoricalX(i, j) - startX, event.getHistoricalY(i, j) - startY) >= min) {
+                                moved = true
+                                break
+                            }
+                        }
+                        if (moved) flushFingerStart()
+                    }
+                    if (fingerStartPending) return true
+                    for (j in 0 until event.historySize) {
+                        addPoint(event.getHistoricalX(i, j), event.getHistoricalY(i, j), event.getHistoricalPressure(i, j))
+                    }
+                    if (active != -1) {
+                        addPoint(event.getX(i), event.getY(i), event.getPressure(i))
+                        if (active != -1) showPressure(event.getPressure(i))
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(index) == active) {
+                    flushFingerStart()
+                    addPoint(event.getX(index), event.getY(index), event.getPressure(index), keepRadius = true)
+                    finishStroke()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> cancelPending()
+        }
+        postInvalidateOnAnimation()
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        stopNavigation()
+        super.onDetachedFromWindow()
+    }
+
+    private fun showPressure(p: Float) {
+        val bucket = (p * 100).toInt()
+        val time = SystemClock.uptimeMillis()
+        if (bucket != lastReported && time >= nextReport) {
+            report(stylus, p)
+            lastReported = bucket
+            nextReport = time + 125L
+        }
+    }
+
+    private fun addPoint(x: Float, y: Float, p: Float, keepRadius: Boolean = false) {
+        val stroke = pending ?: return
+        if (stroke.size >= strokeBudget) {
+            finishStroke()
+            return
+        }
+        val old = stroke.lastOrNull()
+        val radius = brushSettings.radius(p, stylus, strokeErase, strokeTip, strokeRecipe)
+        val force = if (strokeTip.hasGrain && stylus)
+            strokeRecipe.grainForce(if (p.isFinite()) p.coerceIn(0f, 1f) else 0f) else 1f
+        val point = Dot(
+            viewport.documentX(x, y).coerceIn(0f, docWidth),
+            viewport.documentY(x, y).coerceIn(0f, docHeight),
+            if (keepRadius && old != null) old.radius else radius,
+            if (keepRadius && old != null) old.force else force
+        )
+        if (point == old) return
+        stroke.add(point)
+        val destination = if (strokeIsMask) currentMask
+            else if (hasStrokeOverlay) liveStroke else current
+        val c = destination?.canvas ?: return
+        val ink = if (strokeIsMask) maskBrush else ink
+        ink.bind(strokeColor, strokeErase, strokeTip, workScale, workBounds.left, workBounds.top, strokeRecipe)
+        c.save()
+        clipWork(c)
+        if (old == null) {
+            ink.dab(c, strokeTip, workBounds.left + point.x * workScale, workBounds.top + point.y * workScale,
+                point.radius * workScale, point.force)
+        } else paintSegment(c, ink, strokeTip, workScale, workBounds.left, workBounds.top, old, point, strokeRecipe)
+        c.restore()
+        ink.paint.xfermode = null
+    }
+}
+

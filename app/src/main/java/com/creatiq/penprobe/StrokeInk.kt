@@ -1,0 +1,249 @@
+package com.creatiq.penprobe
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.InputType
+import android.provider.OpenableColumns
+import android.os.Build
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+import java.io.ByteArrayOutputStream
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuffColorFilter
+import android.graphics.Shader
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.text.InputFilter
+import android.text.TextUtils
+import android.net.Uri
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.EOFException
+import java.io.OutputStream
+import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+// All erase operations run on transparent, software-backed layer surfaces before compositing.
+internal val ERASE_BLEND = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+internal val CLIP_BLEND = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+
+internal fun maskCoveragePaint(filtered: Boolean = false) = Paint(if (filtered) Paint.FILTER_BITMAP_FLAG else 0).apply {
+    // Red contains the coverage to hide. Convert it to alpha for destination-out.
+    colorFilter = ColorMatrixColorFilter(floatArrayOf(
+        0f, 0f, 0f, 0f, 0f,
+        0f, 0f, 0f, 0f, 0f,
+        0f, 0f, 0f, 0f, 0f,
+        1f, 0f, 0f, 0f, 0f
+    ))
+    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+}
+
+internal fun applySavedMask(canvas: Canvas, layer: SketchLayer, brush: StrokeInk, scale: Float,
+                           offset: Int, paint: Paint, profile: PngRenderProfile? = null) {
+    val strokes = layer.mask?.takeIf { it.isNotEmpty() } ?: return
+    // The layer itself is already isolated. Replaying on a strip bounds the mask workspace.
+    val save = canvas.saveLayer(null, paint)
+    try {
+        canvas.drawColor(Color.BLACK)
+        drawVectorLayer(canvas, SketchLayer(strokes = strokes), brush, scale,
+            0f, -offset.toFloat(), profile = profile)
+    } finally {
+        tracePngBlend(profile) { canvas.restoreToCount(save) }
+    }
+}
+
+internal object BrushGrain {
+    private const val EDGE = 96
+    private val cache = LinkedHashMap<Int, List<Bitmap>>(16, .75f, true)
+
+    @Synchronized
+    fun tiles(tip: BrushTip, amount: Int): List<Bitmap> {
+        val key = tip.id * 256 + amount
+        return cache[key] ?: List(if (tip == BrushTip.HB) 3 else 1) { level ->
+            val pixels = IntArray(EDGE * EDGE) { i ->
+                if (tip.grainOn(i % EDGE, i / EDGE, level, amount)) Color.WHITE else Color.TRANSPARENT
+            }
+            Bitmap.createBitmap(pixels, EDGE, EDGE, Bitmap.Config.ARGB_8888)
+        }.also {
+            cache[key] = it
+            if (cache.size > 12) cache.remove(cache.keys.first())
+        }
+    }
+}
+
+/** A renderer owns its Paint/shaders; immutable tile pixels can be shared by editor and export. */
+internal class StrokeInk {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var photoKey = java.lang.ref.WeakReference<LayerImage>(null)
+    private var photoBitmap = java.lang.ref.WeakReference<Bitmap>(null)
+    private var photoSample = 0
+    private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val photoBounds = RectF()
+
+    fun drawPhoto(canvas: Canvas, image: LayerImage, scale: Float, left: Float, top: Float) {
+        var sample = 1
+        while (sample * 2 * scale <= 1f && sample < 64) sample *= 2
+        val cached = photoBitmap.get()
+        val bitmap = if (cached != null && photoKey.get() === image && photoSample == sample) cached else {
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeByteArray(image.png, 0, image.png.size, options) ?: return
+            photoKey = java.lang.ref.WeakReference(image)
+            photoBitmap = java.lang.ref.WeakReference(decoded)
+            photoSample = sample
+            decoded
+        }
+        photoBounds.set(left, top, left + image.width * scale, top + image.height * scale)
+        canvas.drawBitmap(bitmap, null, photoBounds, photoPaint)
+    }
+    val alphaLockPaint = Paint().apply { xfermode = CLIP_BLEND }
+    private var textureKey = -1
+    private var textures = emptyList<BitmapShader>()
+    private val matrix = Matrix()
+    private var shading: List<BitmapShader>? = null
+    private var filterColor = 0
+    private var tint: PorterDuffColorFilter? = null
+    private var boundTip = BrushTip.CLASSIC
+    private var boundScale = 0f
+    private var boundLeft = 0f
+    private var boundTop = 0f
+    private var boundLevel = -1
+    private var boundAmount = 0
+
+    private fun shaders(tip: BrushTip, amount: Int): List<BitmapShader> {
+        val key = tip.id * 256 + amount
+        if (textureKey != key) {
+            textures = BrushGrain.tiles(tip, amount)
+                .map { BitmapShader(it, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) }
+            textureKey = key
+        }
+        return textures
+    }
+
+    fun warm(tip: BrushTip, recipe: BrushRecipe) { if (tip.hasGrain) shaders(tip, recipe.grain) }
+
+    fun bind(color: Int, erase: Boolean, tip: BrushTip, scale: Float, left: Float, top: Float,
+             recipe: BrushRecipe = BrushRecipe.BASE) {
+        val opaque = color or Color.BLACK
+        paint.color = if (erase) Color.BLACK else opaque
+        paint.xfermode = if (erase) ERASE_BLEND else null
+        if (erase || !tip.hasGrain) {
+            paint.shader = null
+            paint.colorFilter = null
+            shading = null
+            boundTip = BrushTip.CLASSIC
+        } else {
+            if (tint == null || filterColor != opaque) {
+                tint = PorterDuffColorFilter(opaque, PorterDuff.Mode.SRC_IN)
+                filterColor = opaque
+            }
+            paint.colorFilter = tint
+            if (tip != boundTip || recipe.grain != boundAmount ||
+                scale != boundScale || left != boundLeft || top != boundTop) {
+                shading = shaders(tip, recipe.grain)
+                val pixelSize = scale * if (tip == BrushTip.HB) 1f else 1.25f
+                matrix.setScale(pixelSize, pixelSize)
+                matrix.postTranslate(left, top)
+                shading?.forEach { it.setLocalMatrix(matrix) }
+                boundTip = tip
+                boundAmount = recipe.grain
+                boundScale = scale
+                boundLeft = left
+                boundTop = top
+                boundLevel = -1
+            }
+        }
+    }
+
+    fun dab(canvas: Canvas, tip: BrushTip, x: Float, y: Float, radius: Float, force: Float) {
+        val grain = shading
+        if (grain != null) {
+            val level = tip.grainLevel(force)
+            if (level != boundLevel) {
+                paint.shader = grain[level]
+                boundLevel = level
+            }
+        }
+        when (tip) {
+            BrushTip.HB -> canvas.drawOval(x - radius, y - radius * .73f,
+                x + radius, y + radius * .73f, paint)
+            BrushTip.GOUACHE -> canvas.drawRoundRect(x - radius, y - radius * .82f,
+                x + radius, y + radius * .82f, radius * .27f, radius * .27f, paint)
+            else -> canvas.drawCircle(x, y, radius, paint)
+        }
+    }
+}
+
+
+internal fun paintSegment(c: Canvas, ink: StrokeInk, tip: BrushTip, scale: Float, left: Float, top: Float,
+                         a: Dot, b: Dot, recipe: BrushRecipe = BrushRecipe.BASE) {
+    val dx = (b.x - a.x) * scale
+    val dy = (b.y - a.y) * scale
+    val startX = left + a.x * scale
+    val startY = top + a.y * scale
+    val r0 = a.radius * scale
+    val dr = (b.radius - a.radius) * scale
+    val steps = ceil(hypot(dx, dy) / maxOf(0.45f, minOf(r0, r0 + dr) * (if (recipe.spacing == 100) tip.spacing else tip.spacing * recipe.spacing / 100f)))
+        .toInt().coerceIn(1, 4096)
+    for (j in 1..steps) {
+        val t = j.toFloat() / steps
+        ink.dab(c, tip, startX + dx * t, startY + dy * t, r0 + dr * t, a.force + (b.force - a.force) * t)
+    }
+
