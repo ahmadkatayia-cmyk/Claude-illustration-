@@ -1,6 +1,7 @@
 package com.creatiq.penprobe
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -2524,6 +2525,13 @@ class MainActivity : Activity() {
 private val ERASE_BLEND = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
 private val CLIP_BLEND = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
 
+private fun groupRasterBudget(context: Context): Long {
+    val manager = context.getSystemService(ActivityManager::class.java)
+        ?: return GROUP_RASTER_MIN_BYTES
+    val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+    return groupRasterBudget(info.totalMem, manager.isLowRamDevice)
+}
+
 private fun maskCoveragePaint(filtered: Boolean = false) = Paint(if (filtered) Paint.FILTER_BITMAP_FLAG else 0).apply {
     // Red contains the coverage to hide. Convert it to alpha for destination-out.
     colorFilter = ColorMatrixColorFilter(floatArrayOf(
@@ -3294,11 +3302,16 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
     private var upperCheckpoint: Buffer? = null
     private var upperCheckpointGroups: List<ClipGroup> = emptyList()
     private var upperCheckpointDisabled = false
-    private val rasterGroups = RasterGroupCache<Buffer> { it.bitmap.recycle() }
+    private class GroupRaster(val bitmap: Bitmap, val left: Int, val top: Int)
+    // Software-only rasters of whole clip groups, cropped to their ink, so changing the active
+    // layer or a layer's visibility blits pixels instead of replaying every stroke.
+    private val groupRasters = GroupRasterCache<GroupRaster>(groupRasterBudget(context), MAX_LAYERS) {
+        it.bitmap.recycle()
+    }
+    private var rasterScratch: Buffer? = null
     private val rasterGroupPaint = Paint()
     private var rasterGroupHits = 0
-    private var captureRasterGroups = false
-    private var rasterGroupsDisabled = false
+    private var groupRastersDisabled = false
 
     private var lastRenderMemory: RenderMemoryReading? = null
     private var openRenderMemory: RenderMemoryReading? = null
@@ -3908,37 +3921,94 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
     }
 
     private fun drawEditorGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers) {
-        val saved = rasterGroups.get(group)
-        val raster = saved ?: if (captureRasterGroups && !rasterGroupsDisabled) {
-            val w = target.bitmap.width
-            val h = target.bitmap.height
-            rasterGroups.admit(group, group.rasterCacheScore(), w.toLong() * h * 4) {
-                val scratch = try { Buffer(w, h) } catch (_: OutOfMemoryError) {
-                    rasterGroups.clear()
-                    rasterGroupsDisabled = true
-                    return@admit null
-                }
-                // Store the isolated source, applying base opacity exactly once at the final blit.
-                scratch.bitmap.density = target.bitmap.density
-                try {
-                    clipWork(scratch.canvas)
-                    bandReplay.compositeGroup(group.copy(base = group.base.copy(opacity = 100)), scratch, workspace)
-                    scratch to scratch.bitmap.allocationByteCount.toLong()
-                } catch (_: OutOfMemoryError) {
-                    scratch.bitmap.recycle()
-                    rasterGroups.clear()
-                    rasterGroupsDisabled = true
-                    null
-                }
-            }
-        } else null
+        val cached = groupRasters.get(group)
+        if (cached != null) rasterGroupHits++
+        val raster = cached ?: rasterizeGroup(group, target, workspace)
         if (raster == null) {
             bandReplay.compositeGroup(group, target, workspace)
-        } else {
-            if (saved != null) rasterGroupHits++
-            rasterGroupPaint.alpha = layerAlpha(group.base.opacity)
-            target.canvas.drawBitmap(raster.bitmap, 0f, 0f, rasterGroupPaint)
+            return
         }
+        rasterGroupPaint.alpha = layerAlpha(group.base.opacity)
+        target.canvas.drawBitmap(raster.bitmap, raster.left.toFloat(), raster.top.toFloat(), rasterGroupPaint)
+    }
+
+    /** Replay a group once into a cropped raster at 100% opacity; null means draw it directly. */
+    private fun rasterizeGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers): GroupRaster? {
+        if (groupRastersDisabled) return null
+        val w = target.bitmap.width
+        val h = target.bitmap.height
+        val region = groupRasterRegion(group, workScale, w, h) ?: return null
+        if (region.width.toLong() * region.height * 4 > groupRasters.budget) return null
+        try {
+            val scratch = rasterScratch?.takeIf { it.bitmap.width == w && it.bitmap.height == h }
+                ?: Buffer(w, h).also { rasterScratch?.bitmap?.recycle(); rasterScratch = it }
+            scratch.bitmap.density = target.bitmap.density
+            val c = scratch.canvas
+            val save = c.save()
+            try {
+                clipWork(c)
+                c.clipRect(region.left, region.top, region.right, region.bottom)
+                c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                bandReplay.compositeGroup(group.copy(base = group.base.copy(opacity = 100)), scratch, workspace)
+            } finally {
+                c.restoreToCount(save)
+            }
+            val bitmap = Bitmap.createBitmap(scratch.bitmap, region.left, region.top, region.width, region.height)
+            if (bitmap === scratch.bitmap) rasterScratch = null // ownership moved to the cache
+            bitmap.density = target.bitmap.density
+            val raster = GroupRaster(bitmap, region.left, region.top)
+            return if (groupRasters.put(group, raster, bitmap.allocationByteCount.toLong())) raster else null
+        } catch (_: OutOfMemoryError) {
+            releaseGroupRasters()
+            groupRastersDisabled = true
+            return null
+        }
+    }
+
+    private fun releaseRasterScratch() {
+        rasterScratch?.bitmap?.recycle()
+        rasterScratch = null
+    }
+
+    private fun releaseGroupRasters() {
+        groupRasters.clear()
+        releaseRasterScratch()
+    }
+
+    /** Keep the outgoing active layer's raw pixels so it joins a band as a blit, not a replay. */
+    private fun keepOutgoingActive(before: ClipBands, middle: Buffer) {
+        val group = before.activeGroup
+        if (groupRastersDisabled || selecting || pending != null || !before.activeIsBase ||
+            !group.base.hasPixels() || !group.rasterMatchesRawBase() ||
+            currentStrokes !== group.base.strokes || currentImage !== group.base.image ||
+            groupRasters.contains(group)) return
+        val w = middle.bitmap.width
+        val h = middle.bitmap.height
+        val region = groupRasterRegion(group, workScale, w, h) ?: return
+        if (region.width.toLong() * region.height * 4 > groupRasters.budget) return
+        val bitmap = try {
+            Bitmap.createBitmap(middle.bitmap, region.left, region.top, region.width, region.height)
+        } catch (_: OutOfMemoryError) { return }
+        if (bitmap === middle.bitmap) return
+        bitmap.density = middle.bitmap.density
+        groupRasters.put(group, GroupRaster(bitmap, region.left, region.top), bitmap.allocationByteCount.toLong())
+    }
+
+    /** The incoming active layer's raw pixels, if a plain base layer already has a raster. */
+    private fun restoreActiveFromRaster(middle: Buffer, now: ClipBands): Boolean {
+        val group = now.activeGroup
+        if (now.middle == null || !now.activeIsBase || !group.rasterMatchesRawBase()) return false
+        val raster = groupRasters.get(group) ?: return false
+        middle.bitmap.eraseColor(Color.TRANSPARENT)
+        val save = middle.canvas.save()
+        try {
+            clipWork(middle.canvas)
+            middle.canvas.drawBitmap(raster.bitmap, raster.left.toFloat(), raster.top.toFloat(), null)
+        } finally {
+            middle.canvas.restoreToCount(save)
+        }
+        rasterGroupHits++
+        return true
     }
 
     private fun renderGroupRange(buffer: Buffer, groups: List<ClipGroup>, workspace: ComposeBuffers,
@@ -4015,8 +4085,8 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
         upperCheckpoint?.bitmap?.recycle()
         upperCheckpoint = null
         upperCheckpointGroups = emptyList()
-        rasterGroups.clear()
-        rasterGroupsDisabled = false
+        releaseGroupRasters()
+        groupRastersDisabled = false
     }
 
     fun cancelLowerWarmup() {
@@ -4225,7 +4295,7 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
     }
 
     private fun residentBufferBytes() = listOfNotNull(low, current, high, liveStroke, clipUnderlay, clipOverlay, currentMask)
-        .sumOf { it.bitmap.allocationByteCount.toLong() } + lowerCheckpointBytes() + upperCheckpointBytes() + rasterGroups.bytes
+        .sumOf { it.bitmap.allocationByteCount.toLong() } + lowerCheckpointBytes() + upperCheckpointBytes() + groupRasters.bytes
 
     private fun lowerCheckpointBytes() = lowerCheckpoint?.bitmap?.allocationByteCount?.toLong() ?: 0L
     private fun upperCheckpointBytes() = upperCheckpoint?.bitmap?.allocationByteCount?.toLong() ?: 0L
@@ -4259,6 +4329,8 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
         }
         append("\nLower-layer checkpoint: ").append(mib(lowerCheckpointBytes())).append('\n')
         append("Background warmup: ").append(lastWarmup).append('\n')
+        append("Layer rasters: ").append(mib(groupRasters.bytes)).append(" · ")
+            .append(groupRasters.size).append(" held · budget ").append(mib(groupRasters.budget)).append('\n')
         append("\nScratch shows the first request per buffer, or largest bounded layer if no full layer was needed. It excludes other app or GPU memory.")
     }
 
@@ -4274,10 +4346,10 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
         refreshActiveMask()
         val now = ClipBands.from(history.state)
         val before = rendered
-        if (rasterGroups.size != 0) rasterGroups.retain(clipGroups(history.state.layers))
         rasterGroupHits = 0
-        // No extra capture on project open, stroke, zoom or Undo/Redo.
-        captureRasterGroups = action == "Layer selected"
+        // Only a pure selection change guarantees the view's raw pixels match the old active layer.
+        if (before != null && action == "Layer selected") keepOutgoingActive(before, middle)
+        if (groupRasters.size != 0) groupRasters.retain(clipGroups(history.state.layers))
         var belowReused = 0
         var aboveReused = 0
         ComposeBuffers(w, h).use { workspace ->
@@ -4307,7 +4379,7 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
             val visible = history.state.layer.visible
             when (val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full else planActiveReplay(currentStrokes, strokes, visible)) {
                 ActiveReplay.Keep -> Unit
-                ActiveReplay.Full -> renderMiddle(middle, now.middle)
+                ActiveReplay.Full -> if (!restoreActiveFromRaster(middle, now)) renderMiddle(middle, now.middle)
                 is ActiveReplay.Repair -> repairMiddle(now.middle, replay.removed.bounds)
                 is ActiveReplay.Append -> {
                     val save = middle.canvas.save()
@@ -4325,13 +4397,13 @@ private class PenCanvas(context: Context, private val report: (Boolean, Float) -
             lastRenderMemory = reading
             if (projectOpen) openRenderMemory = reading
         }
-        captureRasterGroups = false
+        releaseRasterScratch()
         rendered = now
         invalidate()
         return times?.let {
             LayerRebuildTiming(it[2] - it[1], it[3] - it[2], it[5] - it[4],
                 (it[1] - it[0]) + (it[4] - it[3]), belowReused, now.below.size,
-                aboveReused, now.above.size, rasterGroupHits, rasterGroups.size)
+                aboveReused, now.above.size, rasterGroupHits, groupRasters.size)
         }
     }
 
