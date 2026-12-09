@@ -1,4 +1,10 @@
-# Creatiq Gallery • 0.26.6
+# Creatiq Gallery • 0.27.0
+
+## Faster layer select, hide and show
+
+Every visible layer group (a layer plus anything clipped to it) is now kept as a ready-made picture, cropped to where it has ink. Selecting another layer, hiding or showing a layer, or changing a layer's opacity now pastes these pictures together instead of redrawing every stroke of every layer. The first time a layer is drawn it is captured; the layer you just left is captured straight from the screen. A picture is only reused while that layer's strokes, photo, mask and clipped layers are unchanged, so edits and Undo/Redo always redraw correctly. The memory used grows with the phone's RAM (about 1/32, between 24 and 160 MiB), old pictures are dropped first, and everything is released when the system asks for memory. Artwork, saved files and PNG export are unchanged.
+
+Phone check: open a drawing with many layers, select a few different layers, then hide and show some. After the first pass, Layer timing should show far lower Below/Above times and a non-zero cached count. Layers → Memory details shows the "Layer rasters" size. Also check that drawing, Undo/Redo, masks, clipping and opacity still look right.
 
 ## Layers panel
 
