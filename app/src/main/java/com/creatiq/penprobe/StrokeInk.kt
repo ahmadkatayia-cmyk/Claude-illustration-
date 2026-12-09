@@ -247,3 +247,4 @@ internal fun paintSegment(c: Canvas, ink: StrokeInk, tip: BrushTip, scale: Float
         ink.dab(c, tip, startX + dx * t, startY + dy * t, r0 + dr * t, a.force + (b.force - a.force) * t)
     }
 
+}
