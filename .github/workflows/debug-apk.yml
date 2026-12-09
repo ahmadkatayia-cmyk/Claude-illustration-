@@ -1,0 +1,42 @@
+name: Build Creatiq debug APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Install Android SDK components
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0" > /dev/null
+      - name: Build APK
+        run: |
+          gradle --no-daemon :app:assembleDebug
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/debug/app-debug.apk "Creatiq-$VERSION.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Creatiq-Test
+          path: Creatiq-*.apk
+          if-no-files-found: error
+      # A release gives a direct download link that works from a phone browser.
+      - name: Publish APK as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" "Creatiq-$VERSION.apk" \
+            --title "Creatiq $VERSION (build ${{ github.run_number }})" \
+            --notes "$(git log -1 --pretty=%s)" \
+            --target "${{ github.sha }}" --prerelease

@@ -1,0 +1,135 @@
+package com.creatiq.penprobe
+
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+internal const val MAX_LASSO_POINTS = 1536
+internal const val MAX_SELECTION_PARTS = 16
+internal const val MAX_SELECTION_PATH_POINTS = 4096
+internal const val MAX_TRANSFORM_PIXELS = 4_194_304L
+internal const val MIN_TRANSFORM_PERCENT = 25
+internal const val MAX_TRANSFORM_PERCENT = 300
+internal enum class SelectionShape { RECTANGLE, LASSO }
+internal enum class SelectionMode(val label: String) { REPLACE("New"), ADD("Add"), SUBTRACT("Subtract"), MOVE("Move") }
+internal data class SelectionPoint(val x: Int, val y: Int)
+internal data class SelectionPart(val subtract: Boolean, val shape: SelectionMove)
+
+/** Coordinates are half-open document pixels. The source and destination stay on the canvas. */
+internal data class SelectionMove(val left: Int, val top: Int, val right: Int, val bottom: Int,
+                                  val dx: Int = 0, val dy: Int = 0,
+                                  val outline: List<SelectionPoint> = emptyList(),
+                                  val factor: Float = 1f, val degrees: Float = 0f,
+                                  val parts: List<SelectionPart> = emptyList()) {
+    val width get() = right - left
+    val height get() = bottom - top
+    val transformed get() = factor != 1f || degrees != 0f
+    val moved get() = dx != 0 || dy != 0 || transformed
+    val centerX get() = (left + right) * .5f
+    val centerY get() = (top + bottom) * .5f
+    val canTransform get() = width.toLong() * height <= MAX_TRANSFORM_PIXELS
+    val isLasso get() = outline.isNotEmpty()
+    val hasPath get() = isLasso || parts.isNotEmpty()
+
+    private fun validParts(w: Int, h: Int): Boolean {
+        if (parts.isEmpty()) return true
+        if (isLasso || parts.size !in 2..MAX_SELECTION_PARTS || parts.first().subtract ||
+            parts.sumOf { it.shape.outline.size } > MAX_SELECTION_PATH_POINTS) return false
+        if (parts.any { it.shape.parts.isNotEmpty() || it.shape.moved || !it.shape.valid(w, h) }) return false
+        val added = parts.filterNot { it.subtract }
+        return left >= added.minOf { it.shape.left } && right <= added.maxOf { it.shape.right } &&
+            top >= added.minOf { it.shape.top } && bottom <= added.maxOf { it.shape.bottom }
+    }
+
+    fun combinedWith(shape: SelectionMove, subtract: Boolean): SelectionMove? {
+        if (moved || shape.moved || shape.parts.isNotEmpty()) return null
+        val old = parts.ifEmpty { listOf(SelectionPart(false, this)) }
+        val next = old + SelectionPart(subtract, shape)
+        if (next.size > MAX_SELECTION_PARTS || next.sumOf { it.shape.outline.size } > MAX_SELECTION_PATH_POINTS) return null
+        val added = next.filterNot { it.subtract }
+        return SelectionMove(added.minOf { it.shape.left }, added.minOf { it.shape.top },
+            added.maxOf { it.shape.right }, added.maxOf { it.shape.bottom }, parts = next)
+    }
+
+    fun valid(w: Int, h: Int): Boolean =
+        left in 0 until w && right in (left + 1)..w &&
+        top in 0 until h && bottom in (top + 1)..h &&
+        dx in -left..(w - right) && dy in -top..(h - bottom) &&
+        factor in (MIN_TRANSFORM_PERCENT / 100f)..(MAX_TRANSFORM_PERCENT / 100f) &&
+        degrees in -180f..180f && (!transformed || canTransform) &&
+        (!isLasso || polygon(outline)?.let {
+            it.left == left && it.top == top && it.right == right && it.bottom == bottom
+        } == true) && validParts(w, h)
+
+    fun translate(x: Int, y: Int, w: Int, h: Int) =
+        copy(dx = x.coerceIn(-left, w - right), dy = y.coerceIn(-top, h - bottom))
+
+    fun containsDestination(x: Float, y: Float): Boolean {
+        var px = x - dx
+        var py = y - dy
+        if (transformed) {
+            val rx = px - centerX
+            val ry = py - centerY
+            val radians = Math.toRadians(degrees.toDouble())
+            val c = cos(radians).toFloat()
+            val s = sin(radians).toFloat()
+            px = centerX + (rx * c + ry * s) / factor
+            py = centerY + (ry * c - rx * s) / factor
+        }
+        return containsSource(px, py)
+    }
+
+    private fun containsSource(px: Float, py: Float): Boolean {
+        if (px < left || px >= right || py < top || py >= bottom) return false
+        if (parts.isNotEmpty()) {
+            var inside = false
+            for (part in parts) if (part.shape.containsSource(px, py)) inside = !part.subtract
+            return inside
+        }
+        if (!isLasso) return true
+        var inside = false
+        var a = outline.last()
+        for (b in outline) {
+            if ((a.y > py) != (b.y > py)) {
+                val crossX = a.x + (b.x - a.x) * (py - a.y) / (b.y - a.y)
+                if (px < crossX) inside = !inside
+            }
+            a = b
+        }
+        return inside
+    }
+
+    fun raster(scale: Float, w: Int, h: Int): SelectionMove {
+        fun start(v: Int) = if (hasPath) floor(v * scale).toInt() else (v * scale).roundToInt()
+        fun end(v: Int) = if (hasPath) ceil(v * scale).toInt() else (v * scale).roundToInt()
+        val l = start(left).coerceIn(0, w - 1)
+        val t = start(top).coerceIn(0, h - 1)
+        val r = end(right).coerceIn(l + 1, w)
+        val b = end(bottom).coerceIn(t + 1, h)
+        return SelectionMove(l, t, r, b).translate((dx * scale).roundToInt(), (dy * scale).roundToInt(), w, h)
+    }
+
+    /** Source blocks are visited in memmove order so overlap never reads moved pixels. */
+    fun blockTop(processed: Int, rows: Int) =
+        if (dy > 0) bottom - processed - rows else top + processed
+
+    companion object {
+        fun polygon(points: List<SelectionPoint>): SelectionMove? {
+            if (points.size !in 3..MAX_LASSO_POINTS) return null
+            if (points.any { it.x !in 0..8192 || it.y !in 0..8192 }) return null
+            val first = points.first()
+            val second = points.firstOrNull { it != first } ?: return null
+            if (points.none { (second.x - first.x) * (it.y - first.y) !=
+                    (second.y - first.y) * (it.x - first.x) }) return null
+            return SelectionMove(points.minOf { it.x }, points.minOf { it.y },
+                points.maxOf { it.x }, points.maxOf { it.y }, outline = points.toList())
+        }
+
+
+        fun between(x0: Int, y0: Int, x1: Int, y1: Int): SelectionMove? =
+            if (x0 == x1 || y0 == y1) null
+            else SelectionMove(minOf(x0, x1), minOf(y0, y1), maxOf(x0, x1), maxOf(y0, y1))
+    }
+}

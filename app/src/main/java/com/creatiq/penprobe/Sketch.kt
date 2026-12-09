@@ -1,0 +1,631 @@
+package com.creatiq.penprobe
+
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import kotlin.math.abs
+
+internal data class Dot(val x: Float, val y: Float, val radius: Float, val force: Float = 1f)
+internal const val DEFAULT_INK = 0xff23273e.toInt()
+internal const val MAX_POINTS = 100_000
+internal const val MAX_ACTIONS = 1_500
+internal const val MAX_LAYERS = 16
+internal const val MAX_LAYER_NAME = 32
+private val LEGACY_LAYER_NAME = Regex("Layer [1-8]")
+
+internal fun validLayerName(name: String) = name.length in 1..MAX_LAYER_NAME &&
+    name == name.trim() && name.none { it.isISOControl() }
+internal const val MAX_MOVES = 96
+
+/** Colors below encode hidden coverage, not the UI-facing mask shade. */
+internal enum class MaskShade(val label: String, val coverageColor: Int) {
+    BLACK("Black · Hide", 0xffffffff.toInt()),
+    GRAY("Gray · 50%", 0xff808080.toInt()),
+    WHITE("White · Reveal", 0xff000000.toInt());
+}
+
+internal fun Stroke.validMaskStroke() =
+    points.isNotEmpty() && selection == null && !erase && tip == BrushTip.CLASSIC &&
+        recipe == BrushRecipe.BASE && !alphaLocked && MaskShade.entries.any { it.coverageColor == color }
+
+
+internal data class InkBounds(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+internal data class Stroke(val points: List<Dot>, val color: Int = DEFAULT_INK, val erase: Boolean = false,
+                           val tip: BrushTip = BrushTip.CLASSIC, val selection: SelectionMove? = null,
+                           val recipe: BrushRecipe = BrushRecipe.BASE, val alphaLocked: Boolean = false,
+                           val retainSelection: Boolean = false) {
+    // A cutout only clears local pixels; a move can read from different rows.
+    val readsOtherRows get() = selection != null && !retainSelection
+    // The sketch can be rendered by gallery IO and the editor at the same time.
+    val bounds by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var l = Float.POSITIVE_INFINITY
+        var t = Float.POSITIVE_INFINITY
+        var r = Float.NEGATIVE_INFINITY
+        var b = Float.NEGATIVE_INFINITY
+        for (p in points) {
+            l = minOf(l, p.x - p.radius); t = minOf(t, p.y - p.radius)
+            r = maxOf(r, p.x + p.radius); b = maxOf(b, p.y + p.radius)
+        }
+        InkBounds(l, t, r, b)
+    }
+}
+
+internal data class RenderBands(val below: List<SketchLayer>, val middle: SketchLayer?, val above: List<SketchLayer>) {
+    companion object {
+        fun from(state: LayerState) = RenderBands(
+            state.layers.subList(0, state.active).filter { it.visible && it.opacity > 0 && it.hasPixels() },
+            state.layer.takeIf { it.visible && it.hasPixels() },
+            state.layers.subList(state.active + 1, state.layers.size).filter { it.visible && it.opacity > 0 && it.hasPixels() })
+    }
+}
+
+internal fun sameBand(a: List<SketchLayer>, b: List<SketchLayer>): Boolean =
+    a.size == b.size && a.indices.all { a[it].opacity == b[it].opacity && a[it].image === b[it].image && a[it].strokes === b[it].strokes && a[it].mask === b[it].mask }
+
+/** Return only a true tail edit, comparing shared immutable strokes by reference. */
+internal fun addedTail(before: List<Stroke>, after: List<Stroke>): Stroke? =
+    if (after.size == before.size + 1 && before.indices.all { before[it] === after[it] }) after.last() else null
+
+/** Tracks what is in the existing active artwork bitmap, independently of visibility. */
+internal sealed interface ActiveReplay {
+    data object Keep : ActiveReplay
+    data object Full : ActiveReplay
+    data class Append(val stroke: Stroke) : ActiveReplay
+    data class Repair(val removed: Stroke) : ActiveReplay
+}
+
+internal fun planActiveReplay(previous: List<Stroke>?, next: List<Stroke>, visible: Boolean): ActiveReplay {
+    if (!visible || previous === next) return ActiveReplay.Keep
+    if (previous == null) return ActiveReplay.Full
+    val removed = addedTail(next, previous)
+    if (removed != null) return if (removed.selection != null) ActiveReplay.Full else ActiveReplay.Repair(removed)
+    return addedTail(previous, next)?.let(ActiveReplay::Append) ?: ActiveReplay.Full
+}
+
+internal fun layerAlpha(percent: Int): Int = (percent.coerceIn(0, 100) * 255 + 50) / 100
+
+internal data class SketchLayer(
+    val name: String = "Layer 1",
+    val visible: Boolean = true,
+    val strokes: List<Stroke> = emptyList(),
+    val opacity: Int = 100,
+    val clipped: Boolean = false,
+    val mask: List<Stroke>? = null,
+    val alphaLock: Boolean = false,
+    val image: LayerImage? = null
+)
+internal fun SketchLayer.hasPixels() = image != null || strokes.isNotEmpty()
+internal const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
+internal const val MAX_IMAGE_PIXELS = 12_000_000L
+internal class LayerImage(val png: ByteArray) {
+    val width get() = java.nio.ByteBuffer.wrap(png, 16, 8).int
+    val height get() = java.nio.ByteBuffer.wrap(png, 20, 4).int
+    override fun equals(other: Any?) = this === other || (other is LayerImage && png.contentEquals(other.png))
+    override fun hashCode() = png.contentHashCode()
+}
+internal data class Sketch(
+    val width: Float,
+    val height: Float,
+    val layers: List<SketchLayer> = listOf(SketchLayer()),
+    val active: Int = 0
+)
+
+/** Closing a clean saved document does not rewrite it or change its gallery order. */
+internal fun needsGalleryExitSave(savedId: String?, dirty: Boolean, persistedActive: Int?, active: Int) =
+    savedId == null || dirty || persistedActive != active
+
+internal data class LayerState(val layers: List<SketchLayer> = listOf(SketchLayer()), val active: Int = 0) {
+    val layer get() = layers[active]
+    val strokes get() = layers.sumOf { it.strokes.size + (it.mask?.size ?: 0) }
+    val points get() = layers.sumOf { l -> l.strokes.sumOf { it.points.size } + (l.mask?.sumOf { it.points.size } ?: 0) }
+    val moves get() = layers.sumOf { l -> l.strokes.count { it.selection != null } }
+}
+
+/** A reopened project may reuse in-memory compositing only for the exact saved document and active layer. */
+internal fun retainOpenLayerState(loaded: Sketch, currentWidth: Float, currentHeight: Float,
+                                  current: LayerState, canReuse: Boolean): Sketch? =
+    if (canReuse && loaded.width == currentWidth && loaded.height == currentHeight &&
+        loaded.active == current.active && loaded.layers == current.layers) {
+        // Render cache keys use immutable stroke and mask list identity.
+        loaded.copy(layers = current.layers)
+    } else null
+
+internal class LayerHistory {
+    private val before = ArrayDeque<LayerState>()
+    private val after = ArrayDeque<LayerState>()
+    var state = LayerState()
+        private set
+    val canUndo get() = before.isNotEmpty()
+    val canRedo get() = after.isNotEmpty()
+
+    private fun commit(next: LayerState): Boolean {
+        if (next == state) return false
+        before.addLast(state)
+        if (before.size > 72) before.removeFirst()
+        state = next
+        after.clear()
+        return true
+    }
+
+    private fun edit(index: Int = state.active, change: (SketchLayer) -> SketchLayer): Boolean {
+        if (index !in state.layers.indices) return false
+        val next = state.layers.toMutableList()
+        next[index] = change(next[index])
+        return commit(state.copy(layers = next))
+    }
+
+    fun select(index: Int): Boolean {
+        if (index !in state.layers.indices || index == state.active) return false
+        state = state.copy(active = index)
+        return true
+    }
+
+    private fun nameAvailable(name: String, ignoreIndex: Int = -1): Boolean =
+        state.layers.indices.none { i -> i != ignoreIndex && state.layers[i].name.equals(name, ignoreCase = true) }
+
+    private fun insertAbove(layer: SketchLayer, afterIndex: Int = state.active): Boolean {
+        if (state.layers.size >= MAX_LAYERS) return false
+        val next = state.layers.toMutableList()
+        // New independent layers go above the group so existing clipping links don't change.
+        var target = afterIndex + 1
+        if (!layer.clipped) while (target < next.size && next[target].clipped) target++
+        next.add(target, layer)
+        return commit(LayerState(next, target))
+    }
+
+    fun addLayer(): Boolean {
+        if (state.layers.size >= MAX_LAYERS) return false
+        val unused = (1..MAX_LAYERS).first { nameAvailable("Layer $it") }
+        return insertAbove(SketchLayer(name = "Layer $unused"))
+    }
+
+    fun canRename(name: String): Boolean = validLayerName(name) && nameAvailable(name, state.active)
+
+    fun renameLayer(name: String): Boolean =
+        canRename(name) && edit { it.copy(name = name) }
+
+    private fun insertCopy(source: SketchLayer, selection: SelectionMove? = null, sourceIndex: Int = state.active): Boolean {
+        if (state.layers.size >= MAX_LAYERS) return false
+        val sourceImage = source.image
+        if (sourceImage != null && state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } + sourceImage.png.size > MAX_IMAGE_BYTES) return false
+        val extra = if (selection == null) 0 else 1
+        if (state.strokes + source.strokes.size + (source.mask?.size ?: 0) + extra > MAX_ACTIONS ||
+            state.points + source.strokes.sumOf { it.points.size } + (source.mask?.sumOf { it.points.size } ?: 0) > MAX_POINTS ||
+            state.moves + source.strokes.count { it.selection != null } + extra > MAX_MOVES) return false
+        for (i in 1..MAX_LAYERS + 1) {
+            val suffix = if (i == 1) " Copy" else " Copy $i"
+            var stem = source.name.take(MAX_LAYER_NAME - suffix.length)
+            if (stem.lastOrNull()?.isHighSurrogate() == true) stem = stem.dropLast(1)
+            val name = stem.trimEnd() + suffix
+            if (nameAvailable(name)) {
+                val copy = if (selection == null) source.copy(name = name) else source.copy(
+                    name = name, alphaLock = false,
+                    strokes = source.strokes + Stroke(emptyList(), selection = selection, retainSelection = true))
+                return insertAbove(copy, sourceIndex)
+            }
+        }
+        return false
+    }
+
+    fun duplicateLayer(index: Int = state.active): Boolean =
+        state.layers.getOrNull(index)?.let { insertCopy(it, sourceIndex = index) } ?: false
+
+    /** The snapshot shares immutable strokes and mask data, not subsequent edits. */
+    fun copySelection(selection: SelectionMove, width: Int, height: Int): Boolean {
+        val source = state.layer
+        if (!source.visible || !source.hasPixels() || selection.moved || !selection.valid(width, height)) return false
+        return insertCopy(source, selection)
+    }
+
+    fun move(delta: Int): Boolean {
+        if (delta !in listOf(-1, 1)) return false
+        val active = state.active
+        val target = active + delta
+        if (target !in state.layers.indices) return false
+        val next = state.layers.toMutableList()
+        if (state.layer.clipped) {
+            // Moving a clipped layer to immediately above another base reassigns it.
+            // It can never move beneath every base.
+            if (target == 0) return false
+            val moved = next.removeAt(active)
+            next.add(target, moved)
+            return commit(LayerState(next, target))
+        }
+        val groups = clipGroups(state.layers)
+        val from = groups.indexOfFirst { it.first == active }
+        val to = from + delta
+        if (to !in groups.indices) return false
+        val blocks = groups.map { listOf(it.base) + it.children }.toMutableList()
+        val moved = blocks.removeAt(from)
+        blocks.add(to, moved)
+        return commit(LayerState(blocks.flatten(), blocks.take(to).sumOf { it.size }))
+    }
+
+    fun removeActive(): Boolean = removeLayer(state.active)
+
+    fun removeLayer(index: Int): Boolean {
+        if (state.layers.size <= 1 || index !in state.layers.indices) return false
+        val next = state.layers.toMutableList()
+        val deleted = next.removeAt(index)
+        if (!deleted.clipped) {
+            var i = index
+            while (i < next.size && next[i].clipped) {
+                next[i] = next[i].copy(clipped = false)
+                i++
+            }
+        }
+        val active = when {
+            index < state.active -> state.active - 1
+            else -> state.active.coerceAtMost(next.lastIndex)
+        }
+        return commit(LayerState(next, active))
+    }
+
+    fun toggleClip(): Boolean =
+        state.active > 0 && edit { it.copy(clipped = !it.clipped) }
+
+    fun toggle(index: Int = state.active) = edit(index) { it.copy(visible = !it.visible) }
+    fun clear() = !state.layer.alphaLock && edit { it.copy(strokes = emptyList(), image = null) }
+    fun toggleAlphaLock() = edit { it.copy(alphaLock = !it.alphaLock) }
+    fun setOpacity(percent: Int): Boolean =
+        percent in 0..100 && edit { it.copy(opacity = percent) }
+
+    fun addStroke(stroke: Stroke): Boolean {
+        val locked = state.layer.alphaLock
+        if (stroke.points.isEmpty() || stroke.selection != null || !state.layer.visible ||
+            (locked && stroke.erase) || state.strokes >= MAX_ACTIONS ||
+            state.points + stroke.points.size > MAX_POINTS) return false
+        return edit { it.copy(strokes = it.strokes + stroke.copy(alphaLocked = locked)) }
+    }
+
+    fun addMask(): Boolean = state.layer.mask == null && edit { it.copy(mask = emptyList()) }
+    fun removeMask(): Boolean = state.layer.mask != null && edit { it.copy(mask = null) }
+    fun clearMask(): Boolean = state.layer.mask?.isNotEmpty() == true && edit { it.copy(mask = emptyList()) }
+    fun paintMask(stroke: Stroke): Boolean {
+        val mask = state.layer.mask ?: return false
+        if (!state.layer.visible || !stroke.validMaskStroke() || state.strokes >= MAX_ACTIONS ||
+            state.points + stroke.points.size > MAX_POINTS) return false
+        return edit { it.copy(mask = mask + stroke) }
+    }
+
+    fun moveSelection(move: SelectionMove, width: Int, height: Int): Boolean {
+        if (!move.moved || !move.valid(width, height) || !state.layer.visible || state.layer.alphaLock ||
+            !state.layer.hasPixels() || state.strokes >= MAX_ACTIONS || state.moves >= MAX_MOVES) return false
+        return edit { it.copy(strokes = it.strokes + Stroke(emptyList(), selection = move)) }
+    }
+
+    fun undo(): Boolean {
+        if (!canUndo) return false
+        after.addLast(state)
+        state = before.removeLast()
+        return true
+    }
+
+    fun redo(): Boolean {
+        if (!canRedo) return false
+        before.addLast(state)
+        state = after.removeLast()
+        return true
+    }
+
+    fun replace(sketch: Sketch) {
+        state = LayerState(sketch.layers, sketch.active)
+        before.clear()
+        after.clear()
+    }
+}
+
+internal class SketchTypeException(val isImage: Boolean) :
+    IOException(if (isImage) "Image, not an editable project" else "Unsupported project signature")
+
+internal object SketchCodec {
+    private const val LEGACY = 0x43525132
+    private const val LAYERED = 0x43525133
+    private const val COLORED = 0x43525134
+    private const val OPACITY = 0x43525135
+    private const val TIPS = 0x43525136
+    private const val MOVES = 0x43525137
+    private const val LASSO = 0x43525138
+    private const val TRANSFORM = 0x43525139
+    private const val RECIPES = 0x43525141
+    private const val LAYER_ALPHA = 0x43525142
+    private const val LAYER_NAMES = 0x43525143
+    private const val CLIPPING = 0x43525144
+    private const val MASKS = 0x43525145
+    private const val ALPHA_LOCK = 0x43525146
+    private const val COMPOUND_SELECTION = 0x43525147
+
+    private const val SELECTION_COPY = 0x43525148
+
+    private const val PHOTO_LAYER = 0x43525149
+
+    fun readSize(input: DataInputStream): Pair<Int, Int> {
+        val signature = input.readInt()
+        require(signature == LEGACY || signature in LAYERED..PHOTO_LAYER)
+        val width = input.readFloat()
+        val height = input.readFloat()
+        require(width in 1f..8192f && height in 1f..8192f)
+        return Math.round(width) to Math.round(height)
+    }
+
+    private fun validateImage(png: ByteArray, width: Float, height: Float) {
+        require(png.size >= 33)
+        val header = java.nio.ByteBuffer.wrap(png)
+        require(header.long == 0x89504e470d0a1a0aUL.toLong())
+        require(header.int == 13 && header.int == 0x49484452)
+        val w = header.int
+        val h = header.int
+        require(w in 1..8192 && h in 1..8192 && w.toLong() * h <= MAX_IMAGE_PIXELS)
+        require(w.toFloat() == width && h.toFloat() == height)
+    }
+
+    fun write(out: DataOutputStream, sketch: Sketch) {
+        // Retain backwards readability for projects that only contain classic strokes.
+        val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
+        val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
+        val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
+        val hasPhoto = sketch.layers.any { it.image != null }
+        require(sketch.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } <= MAX_IMAGE_BYTES)
+        val hasLock = hasPhoto || hasCopy || hasCompound || sketch.layers.any { it.alphaLock || it.strokes.any(Stroke::alphaLocked) }
+        val hasMask = hasLock || sketch.layers.any { it.mask != null }
+        val hasClip = hasMask || sketch.layers.any { it.clipped }
+        val hasNames = hasClip || sketch.layers.any { !it.name.matches(LEGACY_LAYER_NAME) }
+        val hasLayerAlpha = hasNames || sketch.layers.any { it.opacity != 100 }
+        val hasRecipes = hasLayerAlpha || sketch.layers.any { l -> l.strokes.any { it.recipe != BrushRecipe.BASE } }
+        val hasTips = hasRecipes || hasMoves || sketch.layers.any { l -> l.strokes.any { it.tip != BrushTip.CLASSIC } }
+        val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
+        val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
+        out.writeInt(when {
+            hasPhoto -> PHOTO_LAYER
+            hasCopy -> SELECTION_COPY
+            hasCompound -> COMPOUND_SELECTION
+            hasLock -> ALPHA_LOCK
+            hasMask -> MASKS
+            hasClip -> CLIPPING
+            hasNames -> LAYER_NAMES
+            hasLayerAlpha -> LAYER_ALPHA
+            hasRecipes -> RECIPES
+            hasTransform -> TRANSFORM
+            hasLasso -> LASSO
+            hasMoves -> MOVES
+            hasTips -> TIPS
+            else -> OPACITY
+        })
+        out.writeFloat(sketch.width)
+        out.writeFloat(sketch.height)
+        out.writeInt(sketch.layers.size)
+        out.writeInt(sketch.active)
+        fun writeStrokes(strokes: List<Stroke>) {
+            out.writeInt(strokes.size)
+            for (stroke in strokes) {
+                val move = stroke.selection
+                if (stroke.retainSelection) {
+                    check(move != null && !move.moved && !stroke.alphaLocked)
+                    out.writeByte(7)
+                }
+                if (hasMoves || hasRecipes) out.writeByte(when {
+                    stroke.alphaLocked -> 5
+                    move == null -> 0
+                    move.parts.isNotEmpty() -> 6
+                    move.transformed && move.isLasso -> 4
+                    move.transformed -> 3
+                    move.isLasso -> 2
+                    else -> 1
+                })
+                if (move != null) {
+                    out.writeInt(move.left); out.writeInt(move.top); out.writeInt(move.right)
+                    out.writeInt(move.bottom); out.writeInt(move.dx); out.writeInt(move.dy)
+                    if (move.transformed || move.parts.isNotEmpty()) {
+                        out.writeFloat(move.factor); out.writeFloat(move.degrees)
+                    }
+                    if (move.parts.isNotEmpty()) {
+                        out.writeByte(move.parts.size)
+                        for ((subtract, shape) in move.parts) {
+                            out.writeBoolean(subtract)
+                            out.writeShort(shape.left); out.writeShort(shape.top)
+                            out.writeShort(shape.right); out.writeShort(shape.bottom)
+                            out.writeShort(shape.outline.size)
+                            shape.outline.forEach { out.writeShort(it.x); out.writeShort(it.y) }
+                        }
+                    } else if (move.isLasso) {
+                        out.writeShort(move.outline.size)
+                        move.outline.forEach { out.writeShort(it.x); out.writeShort(it.y) }
+                    }
+                    continue
+                }
+                out.writeInt(stroke.color)
+                out.writeBoolean(stroke.erase)
+                if (hasTips) out.writeByte(stroke.tip.id)
+                if (hasRecipes) {
+                    out.writeByte(stroke.recipe.grain)
+                    out.writeByte(stroke.recipe.spacing)
+                    out.writeByte(stroke.recipe.pressure)
+                }
+                out.writeInt(stroke.points.size)
+                for (dot in stroke.points) {
+                    out.writeFloat(dot.x)
+                    out.writeFloat(dot.y)
+                    out.writeFloat(dot.radius)
+                    if (hasTips) out.writeFloat(if (stroke.tip.hasGrain) dot.force else 1f)
+                }
+            }
+        }
+        for (layer in sketch.layers) {
+            out.writeUTF(layer.name)
+            out.writeBoolean(layer.visible)
+            if (hasLayerAlpha) out.writeByte(layer.opacity)
+            if (hasClip) out.writeBoolean(layer.clipped)
+            if (hasLock) out.writeBoolean(layer.alphaLock)
+            if (hasPhoto) {
+                val png = layer.image?.png
+                out.writeInt(png?.size ?: 0)
+                if (png != null) {
+                    validateImage(png, sketch.width, sketch.height)
+                    out.write(png)
+                }
+            }
+            writeStrokes(layer.strokes)
+            if (hasMask) {
+                val mask = layer.mask
+                out.writeBoolean(mask != null)
+                if (mask != null) writeStrokes(mask)
+            }
+        }
+    }
+
+    fun read(input: DataInputStream): Sketch {
+        val signature = input.readInt()
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER) {
+            val isImage = signature == 0x89504e47.toInt() ||
+                signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
+            throw SketchTypeException(isImage)
+        }
+        val width = input.readFloat()
+        val height = input.readFloat()
+        require(width in 1f..8192f && height in 1f..8192f)
+        var remainingImageBytes = MAX_IMAGE_BYTES
+        var remainingPoints = MAX_POINTS
+        var remainingStrokes = MAX_ACTIONS
+        var remainingMoves = MAX_MOVES
+        val hasLock = signature == ALPHA_LOCK || signature == COMPOUND_SELECTION || signature == SELECTION_COPY || signature == PHOTO_LAYER
+        val hasMask = signature == MASKS || hasLock
+        val hasClip = signature == CLIPPING || hasMask
+        val hasNames = signature == LAYER_NAMES || hasClip
+        val hasLayerAlpha = signature == LAYER_ALPHA || hasNames
+        val hasRecipes = signature == RECIPES || hasLayerAlpha
+        val hasMoves = signature == MOVES || signature == LASSO || signature == TRANSFORM || hasRecipes
+        val hasTips = signature == TIPS || hasMoves
+        fun readStrokes(legacyColor: Int = DEFAULT_INK): List<Stroke> {
+            val count = input.readInt()
+            require(count in 0..remainingStrokes)
+            remainingStrokes -= count
+            return List(count) {
+                var locked = false
+                if (hasMoves) {
+                    val tag = input.readUnsignedByte()
+                    val highestKind = when (signature) {
+                        SELECTION_COPY, PHOTO_LAYER -> 7
+                        COMPOUND_SELECTION -> 6
+                        ALPHA_LOCK -> 5
+                        TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
+                        LASSO -> 2
+                        else -> 1
+                    }
+                    require(tag in 0..highestKind)
+                    val retain = tag == 7
+                    val kind = if (retain) input.readUnsignedByte().also { require(it == 1 || it == 2 || it == 6) } else tag
+                    locked = kind == 5
+                    if (kind in 1..4 || kind == 6) {
+                        var base = SelectionMove(input.readInt(), input.readInt(), input.readInt(),
+                            input.readInt(), input.readInt(), input.readInt())
+                        if (kind >= 3) {
+                            base = base.copy(factor = input.readFloat(), degrees = input.readFloat())
+                            require(kind == 6 || base.transformed)
+                        }
+                        val move = if (kind == 6) {
+                            val n = input.readUnsignedByte()
+                            require(n in 2..MAX_SELECTION_PARTS)
+                            var pointsLeft = MAX_SELECTION_PATH_POINTS
+                            val parts = List(n) {
+                                val subtract = input.readBoolean()
+                                val left = input.readUnsignedShort(); val top = input.readUnsignedShort()
+                                val right = input.readUnsignedShort(); val bottom = input.readUnsignedShort()
+                                val count = input.readUnsignedShort()
+                                require(count == 0 || count in 3..minOf(pointsLeft, MAX_LASSO_POINTS))
+                                pointsLeft -= count
+                                val outline = List(count) { SelectionPoint(input.readUnsignedShort(), input.readUnsignedShort()) }
+                                SelectionPart(subtract, SelectionMove(left, top, right, bottom, outline = outline))
+                            }
+                            base.copy(parts = parts)
+                        } else if (kind == 2 || kind == 4) {
+                            val n = input.readUnsignedShort()
+                            require(n in 3..MAX_LASSO_POINTS)
+                            base.copy(outline = List(n) { SelectionPoint(input.readUnsignedShort(), input.readUnsignedShort()) })
+                        } else base
+                        require(--remainingMoves >= 0 && move.moved != retain && move.valid(width.toInt(), height.toInt()))
+                        return@List Stroke(emptyList(), selection = move, retainSelection = retain)
+                    }
+                }
+                val perStroke = signature == COLORED || signature == OPACITY || hasTips
+                val color = if (perStroke) input.readInt() else legacyColor
+                val erase = perStroke && input.readBoolean()
+                require(!locked || !erase)
+                val tip = if (hasTips) requireNotNull(BrushTip.fromId(input.readUnsignedByte()))
+                    else BrushTip.CLASSIC
+                val recipe = if (hasRecipes) BrushRecipe(input.readUnsignedByte(), input.readUnsignedByte(),
+                    input.readUnsignedByte()) else BrushRecipe.BASE
+                require(recipe.valid() && (!erase || (tip == BrushTip.CLASSIC && recipe == BrushRecipe.BASE)))
+                require(tip != BrushTip.CLASSIC || recipe == BrushRecipe.BASE)
+                if ((signature == OPACITY || hasTips) && !erase) require(color ushr 24 > 0)
+                else require(color ushr 24 == 255)
+                val n = input.readInt()
+                require(n in 1..remainingPoints)
+                remainingPoints -= n
+                val points = List(n) {
+                    val x = input.readFloat()
+                    val y = input.readFloat()
+                    val radius = input.readFloat()
+                    require(abs(x) <= 32768f && abs(y) <= 32768f && radius in 0.01f..512f)
+                    val force = if (hasTips) input.readFloat() else 1f
+                    require(force in 0f..1f && (tip.hasGrain || force == 1f))
+                    Dot(x, y, radius, force)
+                }
+                Stroke(points, color, erase, tip, recipe = recipe, alphaLocked = locked)
+            }
+        }
+        val active: Int
+        val layers = if (signature == LEGACY) {
+            active = 0
+            listOf(SketchLayer(strokes = readStrokes()))
+        } else {
+            val n = input.readInt()
+            require(n in 1..MAX_LAYERS)
+            active = input.readInt()
+            require(active in 0 until n)
+            List(n) {
+                val name = input.readUTF()
+                require(if (hasNames) validLayerName(name) else name.matches(LEGACY_LAYER_NAME))
+                val visible = input.readBoolean()
+                val opacity = if (hasLayerAlpha) input.readUnsignedByte() else 100
+                require(opacity in 0..100)
+                val clipped = hasClip && input.readBoolean()
+                require(it != 0 || !clipped)
+                val alphaLock = hasLock && input.readBoolean()
+                val color = if (signature == LAYERED) input.readInt() else DEFAULT_INK
+                require(color ushr 24 == 255)
+                val image = if (signature == PHOTO_LAYER) {
+                    val size = input.readInt()
+                    require(size == 0 || size in 33..remainingImageBytes)
+                    remainingImageBytes -= size
+                    if (size == 0) null else {
+                        val png = ByteArray(size)
+                        input.readFully(png)
+                        validateImage(png, width, height)
+                        LayerImage(png)
+                    }
+                } else null
+                val strokes = readStrokes(color)
+                val mask = if (hasMask && input.readBoolean())
+                    readStrokes().also { require(it.all(Stroke::validMaskStroke)) } else null
+                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image)
+            }.also { layers ->
+                require(layers.indices.all { i -> (0 until i).none { j ->
+                    layers[i].name.equals(layers[j].name, ignoreCase = true)
+                } })
+            }
+        }
+        require(input.read() == -1)
+        return Sketch(width, height, layers, active)
+    }
+}
+
+internal class ExportSizeException : IllegalArgumentException("Unsupported PNG dimensions")
+
+internal fun exportDimensions(width: Float, height: Float): Pair<Int, Int> {
+    if (width !in 1f..8192f || height !in 1f..8192f) throw ExportSizeException()
+    val w = Math.round(width)
+    val h = Math.round(height)
+    if (w.toLong() * h > 16_777_216L) throw ExportSizeException()
+    return w to h
+}
