@@ -308,6 +308,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun noteRasterEvent(reason: String) { rasterEvents[reason] = (rasterEvents[reason] ?: 0) + 1 }
     private var layerStack: List<StackGroup>? = null
     private val stackClipPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
+    private val stackGroupPaint = Paint()
+    private val blendChildPaint = Paint()
+    private val stackBlendPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val baseClipPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
     private val rasterGroupPaint = Paint()
     private var rasterGroupHits = 0
     private var captureRasterGroups = false
@@ -526,7 +532,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val groupAlpha = if (group.activeIsBase) activeAlpha else group.baseAlpha
             if (groupAlpha <= 0) continue
             val only = group.members.singleOrNull()
-            if (only != null && only.mask == null) {
+            if (only != null && only.mask == null && group.blend == LayerBlend.NORMAL) {
                 if (only.active) drawCurrent(canvas, groupAlpha, clipped = false)
                 else only.raster?.let {
                     stackPaint.alpha = groupAlpha
@@ -534,9 +540,15 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 }
                 continue
             }
-            groupDisplayPaint.alpha = groupAlpha
-            val saved = canvas.saveLayer(documentBounds, groupDisplayPaint)
+            // The group is isolated, then blended onto everything below with the base layer's mode.
+            stackGroupPaint.alpha = groupAlpha
+            stackGroupPaint.applyBlend(group.blend)
+            val saved = canvas.saveLayer(documentBounds, stackGroupPaint)
             for (member in group.members) {
+                if (member.clipped && member.blend != LayerBlend.NORMAL) {
+                    drawBlendedChild(canvas, group, member, activeAlpha)
+                    continue
+                }
                 if (member.active) {
                     drawCurrent(canvas, if (member.clipped) activeAlpha else 255, clipped = member.clipped)
                     continue
@@ -561,6 +573,30 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
             canvas.restoreToCount(saved)
         }
+    }
+
+    /**
+     * A clipped layer with its own blend mode: draw it alone, cut it to the base layer's coverage
+     * (base pixels, then the base mask), and blend the result onto the group.
+     */
+    private fun drawBlendedChild(canvas: Canvas, group: StackGroup, member: StackMember, activeAlpha: Int) {
+        val alpha = if (member.active) activeAlpha else member.alpha
+        if (alpha <= 0) return
+        blendChildPaint.alpha = alpha
+        blendChildPaint.applyBlend(member.blend)
+        val saved = canvas.saveLayer(documentBounds, blendChildPaint)
+        if (member.active) drawCurrent(canvas, 255, clipped = false)
+        else member.raster?.let {
+            stackBlendPaint.alpha = 255
+            canvas.drawBitmap(it, null, displayBounds, stackBlendPaint)
+            member.mask?.let { mask -> canvas.drawBitmap(mask, null, displayBounds, maskDisplayPaint) }
+        }
+        val base = if (group.activeIsBase) current?.bitmap else group.baseRaster
+        if (base != null) canvas.drawBitmap(base, null, displayBounds, baseClipPaint)
+        else canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        val baseMask = if (group.activeIsBase) currentMask?.bitmap else group.baseMask
+        baseMask?.let { canvas.drawBitmap(it, null, displayBounds, maskDisplayPaint) }
+        canvas.restoreToCount(saved)
     }
 
     private fun renderLayerRaster(a: Any, b: Any?, density: Int, draw: (Buffer) -> Unit): Buffer? {
@@ -641,10 +677,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val activeIsBase = group.first == state.active
             if (!activeIsBase && !baseLayer.drawsInk()) continue
             val members = ArrayList<StackMember>(1 + group.children.size)
+            var baseRaster: Bitmap? = null
+            var baseMask: Bitmap? = null
             for ((offset, layer) in (listOf(baseLayer) + group.children).withIndex()) {
                 val clipped = offset > 0
                 if (group.first + offset == state.active) {
-                    members += StackMember(true, null, null, 0, clipped)
+                    members += StackMember(true, null, null, 0, clipped, layer.blend)
                     continue
                 }
                 if (!layer.drawsInk()) continue
@@ -652,10 +690,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     bandReplay.rawInto(it, layer, masked = false)
                 } ?: return null
                 val mask = layer.mask?.takeIf { it.isNotEmpty() }?.let { maskRaster(it, density) ?: return null }
+                if (!clipped) { baseRaster = raster.bitmap; baseMask = mask?.bitmap }
                 members += StackMember(false, raster.bitmap, mask?.bitmap,
-                    if (clipped) layerAlpha(layer.opacity) else 255, clipped)
+                    if (clipped) layerAlpha(layer.opacity) else 255, clipped, layer.blend)
             }
-            plan += StackGroup(activeIsBase, layerAlpha(baseLayer.opacity), members)
+            plan += StackGroup(activeIsBase, layerAlpha(baseLayer.opacity), members, baseLayer.blend,
+                baseRaster, baseMask)
         }
         return plan
     }
@@ -1766,6 +1806,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         postInvalidateOnAnimation()
     }
     fun setLayerOpacity(percent: Int) = change { history.setOpacity(percent) }
+    fun setLayerBlend(blend: LayerBlend) = change { history.setBlend(blend) }
     fun moveLayer(delta: Int) = change { history.move(delta) }
     fun setBrushSettings(settings: BrushSettings) {
         finishStroke()

@@ -804,6 +804,7 @@ class MainActivity : Activity() {
             val items = mutableListOf<Pair<String, () -> Unit>>()
             items += "Rename" to { showLayerRename { redraw() } }
             items += "Opacity · ${layer.opacity}%" to { closeLayersPanel(); beginLayerOpacity() }
+            items += "Blend mode · ${layer.blend.label}" to { blendOptions() }
             items += (if (layer.alphaLock) "Turn Alpha Lock off" else "Alpha Lock") to {
                 drawing.toggleAlphaLock()
                 redraw()
@@ -861,6 +862,116 @@ class MainActivity : Activity() {
             layerOptionsOverlay = sideMenu
         }
 
+        /** Opacity and blend mode for the active layer, applied live. */
+        fun blendOptions() {
+            if (closeLayerOptions()) return
+            val index = drawing.layerState.active
+            val start = drawing.layerState.layer
+            val card = column().apply {
+                isClickable = true
+                setPadding(dp(12), dp(10), dp(12), dp(8))
+            }
+            val title = row()
+            title.addView(label("Opacity").apply {
+                textSize = 14f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            val percent = label("${start.opacity}%").apply {
+                textSize = 14f
+                setTextColor(0xff8fc6ff.toInt())
+            }
+            title.addView(percent)
+            card.addView(title)
+            val slider = SeekBar(this).apply {
+                max = 100
+                progress = start.opacity
+                contentDescription = "Layer opacity"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                        percent.text = "$value%"
+                        if (fromUser) drawing.previewLayerOpacity(value)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar) {}
+                    override fun onStopTrackingTouch(bar: SeekBar) {
+                        drawing.previewLayerOpacity(null)
+                        if (drawing.layerState.active == index && bar.progress != drawing.layerState.layer.opacity) {
+                            drawing.setLayerOpacity(bar.progress)
+                            redraw()
+                        }
+                    }
+                })
+            }
+            card.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
+            card.addView(View(this).apply { setBackgroundColor(0xff3b4350.toInt()) },
+                LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(4); bottomMargin = dp(4) })
+            val modes = column()
+            val rows = LinkedHashMap<LayerBlend, Button>()
+            fun paintRows() {
+                val current = drawing.layerState.layers.getOrNull(index)?.blend ?: return
+                for ((mode, button) in rows) {
+                    val chosen = mode == current
+                    button.background = gallerySurface(if (chosen) 0xff2f6fb5.toInt() else Color.TRANSPARENT, 9)
+                    button.setTextColor(if (!mode.supported) 0xff6c7380.toInt()
+                        else if (chosen) Color.WHITE else 0xffdde3ec.toInt())
+                }
+            }
+            var section = ""
+            for (mode in LayerBlend.entries) {
+                if (mode.section != section && mode != LayerBlend.NORMAL) {
+                    modes.addView(View(this).apply { setBackgroundColor(0xff2e3540.toInt()) },
+                        LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(3); bottomMargin = dp(3) })
+                }
+                section = mode.section
+                val button = galleryButton(mode.label) {
+                    if (drawing.layerState.active != index) return@galleryButton
+                    if (drawing.setLayerBlend(mode)) {
+                        status.text = "${drawing.layerState.layer.name} · ${mode.label}"
+                        redraw()
+                    }
+                    paintRows()
+                }.apply {
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+                    setPadding(dp(12), 0, dp(10), 0)
+                    textSize = 14f
+                    isEnabled = mode.supported
+                    contentDescription = mode.label + if (mode.supported) "" else ", needs Android 10"
+                }
+                val line = FrameLayout(this)
+                line.addView(button, FrameLayout.LayoutParams(-1, -1))
+                line.addView(label(mode.letter).apply {
+                    textSize = 12f
+                    setTextColor(0xff8a94a3.toInt())
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT or Gravity.CENTER_VERTICAL).apply { rightMargin = dp(12) })
+                modes.addView(line, LinearLayout.LayoutParams(-1, dp(38)))
+                rows[mode] = button
+            }
+            paintRows()
+            val list = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                addView(modes)
+            }
+            card.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+            val popover = FrameLayout(this).apply {
+                isClickable = true
+                elevation = dp(16).toFloat()
+                clipToOutline = true
+                background = galleryShape(0xf5212731.toInt(), 19, 0xff455265.toInt())
+                addView(card, FrameLayout.LayoutParams(-1, -1))
+            }
+            val popWidth = minOf(dp(250), (workspaceWidth * .7f).toInt()).coerceAtLeast(1)
+            val popHeight = minOf(dp(520), (workspaceHeight - dp(16)).coerceAtLeast(1))
+            overlay.addView(popover, FrameLayout.LayoutParams(popWidth, popHeight, Gravity.TOP or Gravity.LEFT).apply {
+                topMargin = dp(4)
+                leftMargin = dp(4)
+            })
+            layerOptionsOverlay = popover
+            list.post {
+                val selected = rows[drawing.layerState.layer.blend] ?: return@post
+                list.scrollTo(0, ((selected.parent as View).top - dp(80)).coerceAtLeast(0))
+            }
+        }
+
         redraw = {
             val state = drawing.layerState
             val offset = scroll.scrollY
@@ -903,18 +1014,21 @@ class MainActivity : Activity() {
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     })
                 }
-                val opacity = galleryButton("N") {
-                    if (drawing.layerState.active != index) drawing.selectLayer(index)
-                    closeLayersPanel()
-                    beginLayerOpacity()
+                val opacity = galleryButton(layer.blend.letter) {
+                    revealed?.close(); revealed = null
+                    if (drawing.layerState.active != index) {
+                        drawing.selectLayer(index)
+                        updateRowSelection.values.forEach { it() }
+                    }
+                    blendOptions()
                 }.apply {
                     textSize = 13f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     setTextColor(0xff66adee.toInt())
                     setPadding(0, 0, 0, 0)
                     background = gallerySurface(0xff1d2733.toInt(), 9, 0xff495364.toInt())
-                    contentDescription = "${layer.name}, Normal, opacity ${layer.opacity} percent"
-                    tooltipText = "Opacity ${layer.opacity}%"
+                    contentDescription = "${layer.name}, ${layer.blend.label}, opacity ${layer.opacity} percent. Change blend mode and opacity"
+                    tooltipText = "${layer.blend.label} · ${layer.opacity}%"
                 }
                 val visible = galleryButton("") {}.apply { setPadding(0, 0, 0, 0); textSize = 16f }
                 fun updateVisibility() {

@@ -55,7 +55,9 @@ internal class IdentityRasterCache<T>(private val budget: Long) {
 
 /** One drawable layer of the GPU stack. The active layer is drawn live from the editor bitmap. */
 internal class StackMember(val active: Boolean, val raster: Bitmap?, val mask: Bitmap?,
-                           val alpha: Int, val clipped: Boolean)
+                           val alpha: Int, val clipped: Boolean, val blend: LayerBlend = LayerBlend.NORMAL)
 
 /** A base layer and the layers clipped to it, blended as one unit with the base opacity. */
-internal class StackGroup(val activeIsBase: Boolean, val baseAlpha: Int, val members: List<StackMember>)
+internal class StackGroup(val activeIsBase: Boolean, val baseAlpha: Int, val members: List<StackMember>,
+                          val blend: LayerBlend = LayerBlend.NORMAL,
+                          val baseRaster: Bitmap? = null, val baseMask: Bitmap? = null)

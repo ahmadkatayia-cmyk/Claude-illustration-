@@ -86,6 +86,8 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
     val ink = StrokeInk()
     val over = Paint()
     val atop = Paint().apply { xfermode = CLIP_BLEND }
+    val blended = Paint()
+    val toBase = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     val coveragePaint by lazy(LazyThreadSafetyMode.NONE) { maskCoveragePaint() }
     val w = bitmap.width
     val h = bitmap.height
@@ -114,24 +116,41 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
                 val baseMoves = group.base.strokes.any(Stroke::readsOtherRows)
                 val childMoves = children.any { l -> l.strokes.any(Stroke::readsOtherRows) }
                 over.alpha = layerAlpha(group.base.opacity)
+                over.applyBlend(group.base.blend)
+                /** Draw a clipped layer: Normal uses SRC_ATOP; other modes are cut to the base, then blended. */
+                fun clipOnto(dest: Canvas, baseBitmap: Bitmap, child: SketchLayer, layer: Bitmap, src: Rect?, dst: Rect?) {
+                    if (child.blend == LayerBlend.NORMAL) {
+                        atop.alpha = layerAlpha(child.opacity)
+                        tracePngBlend(profile) {
+                            if (src == null) dest.drawBitmap(layer, 0f, 0f, atop) else dest.drawBitmap(layer, src, dst!!, atop)
+                        }
+                        return
+                    }
+                    val cut = Canvas(layer)
+                    if (src == null) cut.drawBitmap(baseBitmap, 0f, 0f, toBase) else cut.drawBitmap(baseBitmap, dst, src, toBase)
+                    blended.alpha = layerAlpha(child.opacity)
+                    blended.applyBlend(child.blend)
+                    tracePngBlend(profile) {
+                        if (src == null) dest.drawBitmap(layer, 0f, 0f, blended) else dest.drawBitmap(layer, src, dst!!, blended)
+                    }
+                }
                 if (baseMoves || childMoves) {
                     if (childMoves && w.toLong() * h > 8_388_608L) throw ExportSizeException()
                     val base = fullBase ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { fullBase = it }
                     replay(base, group.base, 0, h)
                     val dest = Canvas(base)
                     for (child in children) {
-                        atop.alpha = layerAlpha(child.opacity)
                         if (child.strokes.any(Stroke::readsOtherRows)) {
                             val layer = fullChild ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { fullChild = it }
                             replay(layer, child, 0, h)
-                            tracePngBlend(profile) { dest.drawBitmap(layer, 0f, 0f, atop) }
+                            clipOnto(dest, base, child, layer, null, null)
                         } else {
                             val layer = smallChild ?: Bitmap.createBitmap(w, stripRows, Bitmap.Config.ARGB_8888).also { smallChild = it }
                             for (y in 0 until h step stripRows) {
                                 val rows = minOf(stripRows, h - y)
                                 replay(layer, child, y, rows)
                                 from.set(0, 0, w, rows); to.set(0, y, w, y + rows)
-                                tracePngBlend(profile) { dest.drawBitmap(layer, from, to, atop) }
+                                clipOnto(dest, base, child, layer, from, to)
                             }
                         }
                     }
@@ -147,8 +166,7 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
                         val dest = Canvas(base)
                         for (child in children) {
                             replay(temp, child, y, rows)
-                            atop.alpha = layerAlpha(child.opacity)
-                            tracePngBlend(profile) { dest.drawBitmap(temp, 0f, 0f, atop) }
+                            clipOnto(dest, base, child, temp, null, null)
                         }
                     }
                     from.set(0, 0, w, rows); to.set(0, y, w, y + rows)
@@ -167,7 +185,7 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
 
 internal fun renderFlattened(sketch: Sketch, bitmap: Bitmap, scale: Float, maxStripRows: Int = 256,
                             profile: PngRenderProfile? = null) {
-    if (sketch.layers.any { it.clipped }) {
+    if (sketch.layers.any { it.clipped || it.blend != LayerBlend.NORMAL }) {
         renderClippedProject(sketch, bitmap, scale, profile)
         return
     }
