@@ -706,7 +706,90 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         drawTransformHandles(canvas)
     }
 
+    // GPU composite cache (Android 10+): groups below the active one, and runs of Normal groups above it,
+    // are recorded into RenderNodes with their own GPU layer. The GPU merges them once per change; each
+    // frame then draws a few cached textures plus the live active group instead of every layer.
+    private var compositePlan: List<StackGroup>? = null
+    private var compositeKey: Any? = null
+    private var compositePaper = 0
+    private var compositeBelow: Any? = null // RenderNode
+    private var compositeActive: StackGroup? = null
+    private var compositeAbove: List<Any> = emptyList() // RenderNode or StackGroup drawn live
+    var compositeRebuilds = 0
+        private set
+
     private fun drawLayerStack(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
+        if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated) {
+            drawComposite(canvas, stack, activeAlpha)
+            return
+        }
+        drawGroups(canvas, stack, activeAlpha)
+    }
+
+    @android.annotation.TargetApi(29)
+    private fun drawComposite(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
+        val base = current ?: return drawGroups(canvas, stack, activeAlpha)
+        if (compositePlan !== stack || compositeKey !== base || compositePaper != paper.color) {
+            buildComposite(stack, base.bitmap.width, base.bitmap.height)
+            compositePlan = stack
+            compositeKey = base
+            compositePaper = paper.color
+        }
+        val unscale = 1f / backingScale
+        fun drawNode(node: android.graphics.RenderNode) {
+            val save = canvas.save()
+            canvas.scale(unscale, unscale)
+            canvas.drawRenderNode(node)
+            canvas.restoreToCount(save)
+        }
+        (compositeBelow as? android.graphics.RenderNode)?.let(::drawNode)
+        compositeActive?.let { drawGroups(canvas, listOf(it), activeAlpha) }
+        for (item in compositeAbove) {
+            if (item is StackGroup) drawGroups(canvas, listOf(item), activeAlpha)
+            else drawNode(item as android.graphics.RenderNode)
+        }
+    }
+
+    @android.annotation.TargetApi(29)
+    private fun buildComposite(stack: List<StackGroup>, w: Int, h: Int) {
+        (compositeBelow as? android.graphics.RenderNode)?.discardDisplayList()
+        compositeAbove.forEach { (it as? android.graphics.RenderNode)?.discardDisplayList() }
+        compositeRebuilds++
+        val activeIndex = stack.indexOfFirst { g -> g.activeIsBase || g.members.any { it.active } }
+        val below = if (activeIndex < 0) stack else stack.subList(0, activeIndex)
+        fun record(groups: List<StackGroup>, withPaper: Boolean) = android.graphics.RenderNode("creatiq-layers").apply {
+            setPosition(0, 0, w, h)
+            setUseCompositingLayer(true, null)
+            val c = beginRecording(w, h)
+            try {
+                c.scale(backingScale, backingScale)
+                if (withPaper) c.drawRect(documentBounds, paper)
+                drawGroups(c, groups, 0)
+            } finally {
+                endRecording()
+            }
+        }
+        // The paper goes into the lower node so lower blend modes blend with it, exactly as on screen.
+        compositeBelow = record(below, withPaper = true)
+        compositeActive = if (activeIndex < 0) null else stack[activeIndex]
+        val above = ArrayList<Any>()
+        if (activeIndex >= 0) {
+            // Normal groups merge in any order (source-over is associative); other modes must see
+            // what is beneath them, so they are drawn live between cached runs.
+            val run = ArrayList<StackGroup>()
+            for (group in stack.subList(activeIndex + 1, stack.size)) {
+                if (group.blend == LayerBlend.NORMAL) run += group
+                else {
+                    if (run.isNotEmpty()) { above += record(run.toList(), false); run.clear() }
+                    above += group
+                }
+            }
+            if (run.isNotEmpty()) above += record(run, false)
+        }
+        compositeAbove = above
+    }
+
+    private fun drawGroups(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
         for (group in stack) {
             val groupAlpha = if (group.activeIsBase) activeAlpha else group.baseAlpha
             if (groupAlpha <= 0) continue
@@ -1708,7 +1791,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun mib(bytes: Long) = String.format(Locale.US, "%.1f MiB", bytes / 1048576.0)
 
-    fun renderBufferSummary(): String = "Layer stack: " + (layerStack?.let { "${it.sumOf { g -> g.members.size }} layers in ${it.size} groups · ${layerRasters.size} rasters" } ?: "off") + "\n" +
+    fun renderBufferSummary(): String = "GPU composite: " + (if (compositePlan != null)
+        "${compositeAbove.size} cached/live items above active · rebuilt $compositeRebuilds×" else "off") + "\n" +
+        "Layer stack: " + (layerStack?.let { "${it.sumOf { g -> g.members.size }} layers in ${it.size} groups · ${layerRasters.size} rasters" } ?: "off") + "\n" +
         "GPU bands: " + (if (belowStack != null || aboveStack != null)
         "${belowStack?.size ?: 0} below · ${aboveStack?.size ?: 0} above" else "off") + "\n" +
         "Render buffers: ${mib(residentBufferBytes())} · " +
@@ -1861,6 +1946,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     /** End the editor session without retaining the open project behind Gallery. */
     fun closeSketch() {
+        compositePlan = null
+        compositeKey = null
+        compositeBelow = null
+        compositeActive = null
+        compositeAbove = emptyList()
         cancelLoading()
         cancelBake()
         bakeBlocked = false
