@@ -30,7 +30,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 2. ✅ Stroke stabilization (StreamLine), one setting for all brushes for now (0.37). Pen event → draw measured at 2 ms median in 0.36.
 3. ✅ Eyedropper: touch and hold (or hold the S Pen button) picks the color on screen, with a ring showing new and current color (0.38).
 4. ✅ ColorDrop fill (0.39): drag the color onto the canvas, hold and slide for the threshold (live GPU preview, map built in steps), Continue filling, 1 px edge under lines. Note 9, 4K/48 layers: fill 1200 → 231 ms after the fast PNG writer and raster seeding (0.39.1). Reference layer (0.40) ✅.
-5. 🟡 Pen pressure curve (0.41): four draggable points, monotone curve, Soft/Linear/Firm presets, live test pad with a pen pressure marker.
+5. ✅ Pen pressure curve (0.41, Reset in 0.41.1): four draggable points, monotone curve, Soft/Linear/Firm presets, live test pad with a pen pressure marker.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
