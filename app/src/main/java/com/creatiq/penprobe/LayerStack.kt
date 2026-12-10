@@ -41,6 +41,14 @@ internal class IdentityRasterCache<T>(private val budget: Long) {
         entries.add(Entry(a, b, bytes, item, ++clock))
     }
 
+    /** The same pixels now belong to a new (strokes, image) identity. */
+    fun rekey(a: Any, b: Any?, newA: Any, newB: Any?) {
+        val e = entries.firstOrNull { it.a === a && it.b === b } ?: return
+        entries.remove(e)
+        entries.removeAll { it.a === newA && it.b === newB }
+        entries.add(Entry(newA, newB, e.bytes, e.item, e.used))
+    }
+
     /** Keep only rasters whose layer content or mask still exists in [layers]. */
     fun retain(layers: List<SketchLayer>) {
         entries.removeAll { e ->

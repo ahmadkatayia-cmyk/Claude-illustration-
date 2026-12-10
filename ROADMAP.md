@@ -1,0 +1,34 @@
+# Creatiq roadmap
+
+Goal: a professional illustration app on Android (reference apps: Procreate, ibisPaint X, Clip Studio Paint, Krita).
+Reference device: Samsung Galaxy Note 9 (SM-N960F, Android 10, 6 GB). Measure with **Actions → Stress benchmark**.
+
+Status: ✅ done · 🟡 in progress · ⬜ not started
+
+| Phase | Goal | Status |
+|---|---|---|
+| 0 | Targets and measurement: stress project, in-app benchmark | ✅ 0.27 |
+| 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
+| 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 started in 0.32 |
+| 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping done (0.29–0.31); layer groups to do |
+| 4 | GPU brush engine and low-latency S Pen drawing | ⬜ |
+| 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
+| 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
+| 7 | PSD export, Arabic translation, Google Play requirements | ⬜ |
+
+## Phase 2 steps
+
+1. 🟡 Long stroke histories are baked into layer pixels in the background (0.32). Stroke and point limits stop blocking work.
+2. ⬜ Undo stored as changed pixels (tiles) instead of whole-layer states.
+3. ⬜ Open projects in the background: decode layer pixels in parallel, show the canvas first.
+4. ⬜ Raise the 16-layer limit based on device memory.
+5. ⬜ Tiles: layers split into blocks so empty areas cost nothing.
+
+## Benchmarks on Note 9 (4K, 16 layers, median ms)
+
+| Version | Select (jump) | Hide | Show | Open |
+|---|---|---|---|---|
+| 0.27 (start) | 804 | 1908 | 787 | — |
+| 0.28 layer cache | 40 | 37 | 17 | 3146 |
+| 0.29 GPU bands | 2.9 | 1.3 | 1.0 | 3006 |
+| 0.30.1 per-layer GPU stack | 2.7 | 7.3 | 7.4 | 3021 |

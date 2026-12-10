@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:allowBackup="false" android:enableOnBackInvokedCallback="false" android:label="@string/app_name"
+    <application android:allowBackup="false" android:largeHeap="true" android:enableOnBackInvokedCallback="false" android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name="com.creatiq.penprobe.MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">

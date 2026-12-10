@@ -97,7 +97,7 @@ internal data class SketchLayer(
     val blend: LayerBlend = LayerBlend.NORMAL
 )
 internal fun SketchLayer.hasPixels() = image != null || strokes.isNotEmpty()
-internal const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
+internal const val MAX_IMAGE_BYTES = 192 * 1024 * 1024
 internal const val MAX_IMAGE_PIXELS = 12_000_000L
 internal class LayerImage(val png: ByteArray) {
     val width get() = java.nio.ByteBuffer.wrap(png, 16, 8).int
@@ -154,6 +154,12 @@ internal class LayerHistory {
         val next = state.layers.toMutableList()
         next[index] = change(next[index])
         return commit(state.copy(layers = next))
+    }
+
+    /** Swap a layer for one that draws the same pixels (baked strokes). Not an undo step. */
+    fun replaceEquivalent(index: Int, layer: SketchLayer) {
+        if (index !in state.layers.indices) return
+        state = state.copy(layers = state.layers.toMutableList().also { it[index] = layer })
     }
 
     fun select(index: Int): Boolean {

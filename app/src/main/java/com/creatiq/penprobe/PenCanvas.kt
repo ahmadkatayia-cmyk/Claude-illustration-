@@ -411,6 +411,81 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     var tapFeedback: (CanvasTap) -> Unit = {}
     var locked = false
     var historyChanged: () -> Unit = {}
+    var bakeFinished: (layerName: String) -> Unit = {}
+
+    // Background baking: long stroke histories become layer pixels, so the stroke limits stop mattering.
+    private val bakeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run() },
+            "creatiq-bake")
+    }
+    private var bakeCancel: java.util.concurrent.atomic.AtomicBoolean? = null
+    private var bakeBlocked = false
+    var bakesDone = 0
+        private set
+    val baking get() = bakeCancel != null
+    /** Benchmarks pause baking so background work does not skew their timings. */
+    var bakingPaused = false
+        set(value) {
+            field = value
+            if (value) cancelBake() else scheduleBake()
+        }
+
+    private fun afterHistoryChange() {
+        historyChanged()
+        scheduleBake()
+    }
+
+    private fun cancelBake() {
+        bakeCancel?.set(true)
+        bakeCancel = null
+    }
+
+    private fun scheduleBake() {
+        if (bakeCancel != null || bakeBlocked || bakingPaused || docWidth == 0f) return
+        val state = history.state
+        val imageBytes = state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L }
+        val index = bakeCandidate(state, docWidth, docHeight, imageBytes) ?: return
+        val source = state.layers[index]
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        bakeCancel = cancel
+        bakeExecutor.execute {
+            val image = try {
+                bakeLayerPixels(source, w, h, cancel::get)
+            } catch (_: CancellationException) { null } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
+            post { finishBake(cancel, source, image) }
+        }
+    }
+
+    private fun finishBake(cancel: java.util.concurrent.atomic.AtomicBoolean, source: SketchLayer, image: LayerImage?) {
+        if (cancel.get() || bakeCancel !== cancel) return
+        bakeCancel = null
+        if (image == null) {
+            bakeBlocked = true // Do not retry in a loop; a new document resets this.
+            return
+        }
+        val state = history.state
+        val index = state.layers.indexOfFirst { startsWithBaked(it, source) }
+        if (index < 0) { scheduleBake(); return }
+        val old = state.layers[index]
+        val others = state.layers.sumOf { if (it === old) 0L else it.image?.png?.size?.toLong() ?: 0L }
+        if (others + image.png.size > MAX_IMAGE_BYTES) { bakeBlocked = true; return }
+        val baked = old.copy(image = image, strokes = old.strokes.subList(source.strokes.size, old.strokes.size).toList())
+        history.replaceEquivalent(index, baked)
+        if (index == state.active && currentStrokes === old.strokes && currentImage === old.image) {
+            // The live bitmap already shows these pixels.
+            currentStrokes = baked.strokes
+            currentImage = baked.image
+        } else {
+            layerRasters.rekey(old.strokes, old.image, baked.strokes, baked.image)
+        }
+        rendered = ClipBands.from(history.state)
+        bakesDone++
+        historyChanged()
+        bakeFinished(baked.name)
+        scheduleBake()
+    }
     val canUndo get() = history.canUndo
     val canRedo get() = history.canRedo
     val hasInk get() = history.state.layer.hasPixels()
@@ -962,7 +1037,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (!canCopySelection || !history.copySelection(m, docWidth.toInt(), docHeight.toInt())) return false
         cancelSelection()
         rebuild("Copy to New Layer")
-        historyChanged()
+        afterHistoryChange()
         return true
     }
 
@@ -973,7 +1048,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             !history.moveSelection(m, docWidth.toInt(), docHeight.toInt())) return false
         cancelSelection()
         rebuild()
-        historyChanged()
+        afterHistoryChange()
         return true
     }
 
@@ -1665,6 +1740,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     /** End the editor session without retaining the open project behind Gallery. */
     fun closeSketch() {
+        cancelBake()
+        bakeBlocked = false
         stopNavigation()
         cancelLowerWarmup()
         releaseRenderCheckpoints()
@@ -1709,6 +1786,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun openSketch(sketch: Sketch, measurePhases: Boolean = false,
                    allowRetainedCanvas: Boolean = false, diskBitmap: Bitmap? = null): CanvasOpenResult {
         cancelLowerWarmup()
+        cancelBake()
+        bakeBlocked = false
         val retained = retainOpenLayerState(sketch, docWidth, docHeight, history.state,
             allowRetainedCanvas && current != null && rendered != null && pending == null)
         if (retained == null) {
@@ -1747,7 +1826,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             lowerCheckpoint = LowerCheckpoint(diskBitmap, below.take(LOWER_CHECKPOINT_GROUPS))
         } else diskBitmap?.recycle()
         val phases = rebuild("Project open", projectOpen = true, measurePhases = measurePhases)
-        historyChanged()
+        afterHistoryChange()
         return CanvasOpenResult(phases, reused, diskUsed)
     }
 
@@ -1756,7 +1835,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         finishStroke()
         if (!action()) return false
         rebuild()
-        historyChanged()
+        afterHistoryChange()
         return true
     }
 
@@ -1774,7 +1853,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun toggleAlphaLock() = change { history.toggleAlphaLock() }
     fun enterMask(shade: MaskShade, create: Boolean = false) {
         finishStroke()
-        if (create && history.addMask()) { rebuild(); historyChanged() }
+        if (create && history.addMask()) { rebuild(); afterHistoryChange() }
         if (history.state.layer.mask == null) return
         cancelSelection()
         maskShade = shade
@@ -1798,7 +1877,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (!history.toggle(index)) return null
         val timing = rebuild(if (history.state.layers[index].visible) "Layer shown" else "Layer hidden",
             measurePhases = true)
-        historyChanged()
+        afterHistoryChange()
         return timing
     }
     fun previewLayerOpacity(percent: Int?) {
@@ -1860,7 +1939,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         strokeBudget = MAX_POINTS - state.points
         if (state.strokes >= MAX_ACTIONS || strokeBudget <= 0) {
-            Toast.makeText(context, "Test sketch limit reached. Undo, clear a layer, or open a new canvas.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (baking) "Saving strokes into the layer… try again in a moment."
+                else "Sketch limit reached. Undo, clear a layer, or open a new canvas.", Toast.LENGTH_SHORT).show()
             return
         }
         active = event.getPointerId(index)
@@ -1911,7 +1991,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 if (history.paintMask(Stroke(stroke, strokeColor))) {
                     maskSnapshot = history.state.layer.mask
                     rendered = ClipBands.from(history.state)
-                    historyChanged()
+                    afterHistoryChange()
                 } else refreshActiveMask(force = true)
                 invalidate()
                 return
@@ -1925,7 +2005,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 currentStrokes = history.state.layer.strokes
                 currentImage = history.state.layer.image
                 rendered = ClipBands.from(history.state)
-                historyChanged()
+                afterHistoryChange()
             } else {
                 if (!hasStrokeOverlay) repairMiddle(history.state.layer, Stroke(stroke).bounds)
                 invalidate()
@@ -2023,7 +2103,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         if (changed && tap != null) {
             rebuild()
-            historyChanged()
+            afterHistoryChange()
             tapFeedback(tap)
         }
     }

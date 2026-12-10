@@ -277,6 +277,9 @@ class MainActivity : Activity() {
         button(opacityToolbar, "Cancel") { endLayerOpacity(false) }.apply {
             layoutParams = LinearLayout.LayoutParams(dp(68), dp(48))
         }
+        drawing.bakeFinished = { name ->
+            if (!busy && drawing.maskShade == null) status.text = "$name: strokes stored as pixels · no stroke limit"
+        }
         drawing.historyChanged = {
             dirty = true
             refreshButtons()
@@ -1151,6 +1154,7 @@ class MainActivity : Activity() {
         openFrames.cancel()
         lastOpenTiming = null
         val memoryBefore = BenchmarkReport.memory(this)
+        drawing.bakingPaused = true
         val sketch = stressProject(MAX_LAYERS)
         val openStart = SystemClock.elapsedRealtimeNanos()
         val opened = drawing.openSketch(sketch, measurePhases = true)
@@ -1181,6 +1185,7 @@ class MainActivity : Activity() {
                 benchmark = null
                 setBusy(false)
                 dirty = false
+                drawing.bakingPaused = false
                 val report = BenchmarkReport.build(this, "4K · $n layers", openNs, opened.phases, results,
                     drawing.renderBufferSummary() + "\n" + drawing.rasterEventSummary(), memoryBefore)
                 showBenchmarkReport(report)
@@ -1204,6 +1209,7 @@ class MainActivity : Activity() {
         val run = benchmark ?: return
         run.cancel()
         benchmark = null
+        drawing.bakingPaused = false
         setBusy(false)
         status.text = "Benchmark cancelled"
     }
