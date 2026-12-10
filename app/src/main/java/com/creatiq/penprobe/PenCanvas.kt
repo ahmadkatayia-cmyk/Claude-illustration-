@@ -3156,7 +3156,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
     }
 
-    private fun addPoint(x: Float, y: Float, p: Float, keepRadius: Boolean = false) {
+    /** S Pen pressure curve, applied to new strokes. */
+    var pressureCurve = PressureCurve.LINEAR
+
+    private fun addPoint(x: Float, y: Float, rawPressure: Float, keepRadius: Boolean = false) {
+        val p = if (stylus) pressureCurve.map(rawPressure) else rawPressure
         val stroke = pending ?: return
         if (stroke.size >= strokeBudget) {
             finishStroke()

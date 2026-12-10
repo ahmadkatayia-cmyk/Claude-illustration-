@@ -215,6 +215,7 @@ class MainActivity : Activity() {
         drawing = PenCanvas(this) { _, _ -> }
         drawing.setBrushSettings(toolSettings)
         drawing.streamline = preferences.getInt("streamline", 0).coerceIn(0, 100)
+        drawing.pressureCurve = PressureCurve.decode(preferences.getString("pressureCurve", null))
         drawing.fillThreshold = preferences.getInt("fillThreshold", 40).coerceIn(0, 100)
         drawing.fillThresholdChanged = { percent ->
             getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit().putInt("fillThreshold", percent).apply()
@@ -1574,6 +1575,48 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
+    /** Edit how S Pen pressure maps to brush pressure, with a pad to test it live. */
+    private fun showPressureCurve() {
+        drawing.completeCurrentStroke()
+        val body = column().apply { setPadding(dp(18), dp(6), dp(18), dp(4)) }
+        val scroll = ScrollView(this).apply { addView(body) }
+        var curve = drawing.pressureCurve
+        val pad = BrushTrial(this, brushTip, toolSettings, activeInk.argb, customBrush?.recipe ?: BrushRecipe.BASE)
+        pad.curve = curve
+        val editor = PressureCurveEditor(this, curve) { next ->
+            curve = next
+            pad.curve = next
+        }
+        pad.pressureSeen = { p -> editor.marker = p }
+        body.addView(label("Drag the points. Light pressure is on the left, hard on the right."))
+        body.addView(editor, LinearLayout.LayoutParams(-1, -2))
+        val presets = row()
+        fun preset(name: String, value: PressureCurve) = button(presets, name) {
+            curve = value
+            editor.curve = value
+            pad.curve = value
+        }
+        preset("Soft", PressureCurve.SOFT)
+        preset("Linear", PressureCurve.LINEAR)
+        preset("Firm", PressureCurve.FIRM)
+        body.addView(presets)
+        body.addView(label("Test with the S Pen:"))
+        body.addView(pad, LinearLayout.LayoutParams(-1, dp(112)))
+        val clearRow = row()
+        button(clearRow, "Clear test") { pad.clear() }
+        body.addView(clearRow)
+        AlertDialog.Builder(this)
+            .setTitle("Pressure curve")
+            .setView(scroll)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Done") { _, _ ->
+                drawing.pressureCurve = curve
+                getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+                    .putString("pressureCurve", curve.encode()).apply()
+                status.text = if (curve.isLinear) "Pressure curve: linear" else "Pressure curve: custom"
+            }.show()
+    }
+
     private fun showBrushStudio() {
         drawing.completeCurrentStroke()
         val base = brushTip
@@ -1711,6 +1754,11 @@ class MainActivity : Activity() {
             })
         }
         body.addView(streamline, LinearLayout.LayoutParams(-1, dp(46)))
+        val curveRow = row()
+        button(curveRow, "Pressure curve…" + if (drawing.pressureCurve.isLinear) "" else " (custom)") {
+            showPressureCurve()
+        }
+        body.addView(curveRow)
         val dialog = AlertDialog.Builder(this)
             .setTitle("Brush & eraser")
             .setView(body)

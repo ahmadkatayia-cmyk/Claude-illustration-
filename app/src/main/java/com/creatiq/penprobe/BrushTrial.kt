@@ -95,6 +95,17 @@ internal class BrushTrial(context: Context, private val tip: BrushTip, private v
             }
         }
 
+    /** The pen pressure curve to test; raw pressure is kept so a new curve redraws the same strokes. */
+    var curve = PressureCurve.LINEAR
+        set(value) {
+            if (field != value) {
+                field = value
+                postInvalidateOnAnimation()
+            }
+        }
+    /** Raw pen pressure while drawing on the pad, -1 when lifted. */
+    var pressureSeen: (Float) -> Unit = {}
+
     init {
         setLayerType(LAYER_TYPE_SOFTWARE, null)
         contentDescription = "Brush preview drawing pad"
@@ -107,9 +118,11 @@ internal class BrushTrial(context: Context, private val tip: BrushTip, private v
         invalidate()
     }
 
-    private fun stylize(p: Sample) = Dot(p.x, p.y,
-        settings.radius(p.force, p.pen, false, tip, recipe),
-        if (p.pen) recipe.grainForce(p.force) else 1f)
+    private fun stylize(p: Sample): Dot {
+        val force = if (p.pen) curve.map(p.force) else p.force
+        return Dot(p.x, p.y, settings.radius(force, p.pen, false, tip, recipe),
+            if (p.pen) recipe.grainForce(force) else 1f)
+    }
 
     private fun render(canvas: Canvas, points: List<Sample>) {
         if (points.isEmpty()) return
@@ -148,6 +161,7 @@ internal class BrushTrial(context: Context, private val tip: BrushTip, private v
             val points = active ?: return
             val point = Sample(x.coerceIn(0f, width.toFloat()), y.coerceIn(0f, height.toFloat()),
                 if (force.isFinite()) force.coerceIn(0f, 1f) else 0f, pen)
+            if (pen) pressureSeen(point.force)
             if (points.lastOrNull() == point) return
             if (points.size < 300) points.add(point)
             else points[points.lastIndex] = point
@@ -171,6 +185,7 @@ internal class BrushTrial(context: Context, private val tip: BrushTip, private v
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(index) == pointer) {
+                pressureSeen(-1f)
                 active?.let {
                     if (samples.size >= 6) samples.removeFirst()
                     samples.addLast(it)
