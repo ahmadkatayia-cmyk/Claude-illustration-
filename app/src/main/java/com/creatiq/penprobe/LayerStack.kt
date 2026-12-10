@@ -69,3 +69,6 @@ internal class StackMember(val active: Boolean, val raster: Bitmap?, val mask: B
 internal class StackGroup(val activeIsBase: Boolean, val baseAlpha: Int, val members: List<StackMember>,
                           val blend: LayerBlend = LayerBlend.NORMAL,
                           val baseRaster: Bitmap? = null, val baseMask: Bitmap? = null)
+
+/** Normal-blend groups per cached GPU chunk: small enough that a change re-merges little. */
+internal const val COMPOSITE_CHUNK = 6

@@ -1187,6 +1187,12 @@ class MainActivity : Activity() {
             steps.add(BenchmarkStep("Hide", "Hide $name") { drawing.toggleLayer(i) })
             steps.add(BenchmarkStep("Show", "Show $name") { drawing.toggleLayer(i) })
         }
+        // Pan and zoom like a gesture: measures plain frames with nothing changing in the layers.
+        for (k in 0 until 60) {
+            val dx = if ((k / 15) % 2 == 0) 24f else -24f
+            val zoom = if (k % 30 < 15) 1.01f else 1f / 1.01f
+            steps.add(BenchmarkStep("Pan/zoom", "Pan/zoom $k") { drawing.benchmarkNudge(dx, zoom); null })
+        }
         val run = StressBenchmark(steps,
             onProgress = { done, total -> status.text = "Stress benchmark · $done / $total" },
             onFinished = { results ->

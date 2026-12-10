@@ -34,3 +34,4 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0.30.1 per-layer GPU stack | 2.7 | 7.3 | 7.4 | 3021 |
 | 0.33 background open | 2.6 | 7.2 | 8.3 | 290 (screen free), layers ready 1060 |
 | 0.34, 48 layers | 6.7 | 11.1 | 10.5 | 326, layers ready 4618; frames ~145 ms (GPU draws 48 textures) |
+| 0.35, 48 layers | 3.9 | 6.3 | 9.1 | 199, layers ready 3743; frame after a change ~175 ms (two big GPU merges) |
