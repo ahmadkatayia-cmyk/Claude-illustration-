@@ -1597,7 +1597,7 @@ class MainActivity : Activity() {
             pad.curve = value
         }
         preset("Soft", PressureCurve.SOFT)
-        preset("Linear", PressureCurve.LINEAR)
+        preset("Default", PressureCurve.LINEAR)
         preset("Firm", PressureCurve.FIRM)
         body.addView(presets)
         body.addView(label("Test with the S Pen:"))
@@ -1605,16 +1605,23 @@ class MainActivity : Activity() {
         val clearRow = row()
         button(clearRow, "Clear test") { pad.clear() }
         body.addView(clearRow)
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Pressure curve")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
+            .setNeutralButton("Reset", null)
             .setPositiveButton("Done") { _, _ ->
                 drawing.pressureCurve = curve
                 getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
                     .putString("pressureCurve", curve.encode()).apply()
-                status.text = if (curve.isLinear) "Pressure curve: linear" else "Pressure curve: custom"
+                status.text = if (curve.isLinear) "Pressure curve: default" else "Pressure curve: custom"
             }.show()
+        // Back to the original pen response; the dialog stays open so it can be tried before Done.
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            curve = PressureCurve.LINEAR
+            editor.curve = curve
+            pad.curve = curve
+        }
     }
 
     private fun showBrushStudio() {
