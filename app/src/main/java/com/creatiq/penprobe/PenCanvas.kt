@@ -291,7 +291,13 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private val rasterGroups = RasterGroupCache<Buffer>(budget = rasterCacheBudget(
         android.app.ActivityManager.MemoryInfo().also {
             (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it)
-        }.totalMem)) { it.bitmap.recycle() }
+        }.totalMem)) { /* May still be in a display list: drop the reference, never recycle. */ }
+    // GPU stack: band groups are drawn one by one on the hardware canvas instead of CPU-merged bands.
+    private val gpuStack = true
+    private class StackItem(val bitmap: Bitmap, val alpha: Int)
+    private var belowStack: List<StackItem>? = null
+    private var aboveStack: List<StackItem>? = null
+    private val stackPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val rasterGroupPaint = Paint()
     private var rasterGroupHits = 0
     private var captureRasterGroups = false
@@ -435,12 +441,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             lowerCheckpointDisabled = false
             upperCheckpointDisabled = false
             low = null
+            belowStack = null
             current = Buffer(w, h)
             currentStrokes = null
             currentImage = null
             currentMask = null
             maskSnapshot = null
             high = null
+            aboveStack = null
             rendered = null
             clipUnderlay = null
             clipOverlay = null
@@ -462,7 +470,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.scale(scale, scale)
         canvas.clipRect(documentBounds)
         canvas.drawRect(documentBounds, paper)
-        low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+        belowStack?.let { drawStack(canvas, it) } ?: low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
         val active = history.state.layer
         val alpha = if (active.visible) layerAlpha(layerOpacityDraft ?: active.opacity) else 0
         val plan = rendered
@@ -487,7 +495,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 canvas.restoreToCount(group)
             }
         }
-        high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+        aboveStack?.let { drawStack(canvas, it) } ?: high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
         drawMarquee(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
@@ -939,35 +947,55 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return true
     }
 
-    private fun drawEditorGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers) {
-        val saved = rasterGroups.get(group)
-        val raster = saved ?: if (captureRasterGroups && !rasterGroupsDisabled) {
-            val w = target.bitmap.width
-            val h = target.bitmap.height
-            rasterGroups.admit(group, group.rasterCacheScore(), w.toLong() * h * 4) {
-                val scratch = try { Buffer(w, h) } catch (_: OutOfMemoryError) {
-                    rasterGroups.clear()
-                    rasterGroupsDisabled = true
-                    return@admit null
-                }
-                // Store the isolated source, applying base opacity exactly once at the final blit.
-                scratch.bitmap.density = target.bitmap.density
-                try {
-                    clipWork(scratch.canvas)
-                    bandReplay.compositeGroup(group.copy(base = group.base.copy(opacity = 100)), scratch, workspace)
-                    scratch to scratch.bitmap.allocationByteCount.toLong()
-                } catch (_: OutOfMemoryError) {
-                    scratch.bitmap.recycle()
-                    rasterGroups.clear()
-                    rasterGroupsDisabled = true
-                    null
-                }
+    /** Cached isolated raster for a group (base opacity 100), rendered once on a miss. */
+    private fun groupRaster(group: ClipGroup, w: Int, h: Int, density: Int, workspace: ComposeBuffers): Buffer? {
+        rasterGroups.get(group)?.let { rasterGroupHits++; return it }
+        if (rasterGroupsDisabled) return null
+        return rasterGroups.admit(group, group.rasterCacheScore(), w.toLong() * h * 4) {
+            val scratch = try { Buffer(w, h) } catch (_: OutOfMemoryError) {
+                rasterGroups.clear()
+                rasterGroupsDisabled = true
+                return@admit null
             }
-        } else null
+            scratch.bitmap.density = density
+            try {
+                clipWork(scratch.canvas)
+                bandReplay.compositeGroup(group.copy(base = group.base.copy(opacity = 100)), scratch, workspace)
+                scratch to scratch.bitmap.allocationByteCount.toLong()
+            } catch (_: OutOfMemoryError) {
+                scratch.bitmap.recycle()
+                rasterGroups.clear()
+                rasterGroupsDisabled = true
+                null
+            }
+        }
+    }
+
+    /** Every group as its own raster for the GPU stack, or null to fall back to a CPU-merged band. */
+    private fun stackRasters(groups: List<ClipGroup>, w: Int, h: Int, density: Int,
+                             workspace: ComposeBuffers): List<StackItem>? {
+        if (!gpuStack || rasterGroupsDisabled) return null
+        val out = ArrayList<StackItem>(groups.size)
+        for (group in groups) {
+            val raster = groupRaster(group, w, h, density, workspace) ?: return null
+            out += StackItem(raster.bitmap, layerAlpha(group.base.opacity))
+        }
+        return out
+    }
+
+    private fun drawStack(canvas: Canvas, items: List<StackItem>) {
+        for (item in items) {
+            stackPaint.alpha = item.alpha
+            canvas.drawBitmap(item.bitmap, null, displayBounds, stackPaint)
+        }
+    }
+
+    private fun drawEditorGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers) {
+        val raster = if (captureRasterGroups) groupRaster(group, target.bitmap.width, target.bitmap.height,
+            target.bitmap.density, workspace) else rasterGroups.get(group)
         if (raster == null) {
             bandReplay.compositeGroup(group, target, workspace)
         } else {
-            if (saved != null) rasterGroupHits++
             rasterGroupPaint.alpha = layerAlpha(group.base.opacity)
             target.canvas.drawBitmap(raster.bitmap, 0f, 0f, rasterGroupPaint)
         }
@@ -1063,6 +1091,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     fun scheduleLowerWarmup() {
+        if (gpuStack) return // the GPU stack never reads a merged lower band
         if (lowerCheckpoint != null || diskWriterBitmap != null || lowerCheckpointDisabled ||
             warmRequest != null || warmJob != null) return
         val backing = current?.bitmap ?: return
@@ -1264,7 +1293,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun mib(bytes: Long) = String.format(Locale.US, "%.1f MiB", bytes / 1048576.0)
 
-    fun renderBufferSummary(): String = "Render buffers: ${mib(residentBufferBytes())} · " +
+    fun renderBufferSummary(): String = "GPU stack: " + (if (belowStack != null || aboveStack != null)
+        "${belowStack?.size ?: 0} below · ${aboveStack?.size ?: 0} above" else "off") + "\n" +
+        "Render buffers: ${mib(residentBufferBytes())} · " +
         "Last rebuild scratch: ${mib(lastRenderMemory?.scratchBytes ?: 0L)}"
 
     fun renderMemoryDetails(): String = buildString {
@@ -1315,7 +1346,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var aboveReused = 0
         ComposeBuffers(w, h).use { workspace ->
             mark(1)
-            if (now.below.isEmpty()) low = null
+            val density = middle.bitmap.density
+            belowStack = stackRasters(now.below, w, h, density, workspace)
+            if (belowStack != null) {
+                low = null
+                belowReused = now.below.size
+            } else if (now.below.isEmpty()) low = null
             else {
                 val original = low
                 val target = original ?: Buffer(w, h).also { low = it }
@@ -1325,7 +1361,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 } else belowReused = now.below.size
             }
             mark(2)
-            if (now.above.isEmpty()) high = null
+            aboveStack = stackRasters(now.above, w, h, density, workspace)
+            if (aboveStack != null) {
+                high = null
+                aboveReused = now.above.size
+            } else if (now.above.isEmpty()) high = null
             else {
                 val original = high
                 val target = original ?: Buffer(w, h).also { high = it }
@@ -1409,8 +1449,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         // Drop display refcounts rather than explicitly recycling bitmaps while
         // a hardware display list may still be using them.
         low = null
+        belowStack = null
         current = null
         high = null
+        aboveStack = null
         currentMask = null
         maskSnapshot = null
         currentStrokes = null
