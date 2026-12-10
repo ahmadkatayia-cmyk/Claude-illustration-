@@ -706,6 +706,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (stack != null) {
             drawLayerStack(canvas, stack, alpha)
             drawDropPreview(canvas)
+            drawAdjustFocus(canvas)
             drawMarquee(canvas)
             canvas.restore()
             drawTransformHandles(canvas)
@@ -738,6 +739,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         aboveStack?.let { drawStack(canvas, it) } ?: high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
         drawDropPreview(canvas)
+        drawAdjustFocus(canvas)
         drawMarquee(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
@@ -2882,6 +2884,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         private set
     /** Horizontal drags on the canvas while adjusting: the change as a fraction of the view width. */
     var adjustDragged: (Float) -> Unit = {}
+    /** The whole drag so far in view pixels (for Motion Blur's direction and length). */
+    var adjustDraggedFrom: (Float, Float) -> Unit = { _, _ -> }
+    /** A tap on the canvas while adjusting, as fractions of the canvas (for Perspective Blur's focal point). */
+    var adjustTapped: (Float, Float) -> Unit = { _, _ -> }
 
     /** Start adjusting the active layer. Returns a reason when it cannot. */
     fun beginAdjust(kind: AdjustKind): String? {
@@ -2920,7 +2926,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val scale = backingScale
         adjustExecutor.execute {
             if (a.token != token || a.cancelled) return@execute
-            val out = try { processAdjust(source, params, scale, keep) { a.token != token || a.cancelled } }
+            val out = try { processAdjust(source, params, scale, keep, preview = true) { a.token != token || a.cancelled } }
                 catch (_: OutOfMemoryError) { null }
             post {
                 if (out == null) return@post
@@ -2937,6 +2943,48 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         AdjustKind.CURVES -> p.lut == null
         AdjustKind.BLUR -> blurSigma(p.amount, maxOf(docWidth, docHeight)) < .3f
         AdjustKind.SHARPEN -> p.amount <= 0f
+        AdjustKind.BALANCE -> p.balance?.all { it == 0f } != false
+        AdjustKind.GRADIENT -> p.gradient == null || p.amount <= 0f
+        AdjustKind.MOTION -> motionLength(p.amount) < 1f
+        AdjustKind.PERSPECTIVE -> p.amount <= 0f
+    }
+
+    /** Motion Blur streak length in document pixels for 0..100%. */
+    private fun motionLength(percent: Float): Float {
+        val t = (percent / 100f).coerceIn(0f, 1f)
+        return t * t * maxOf(docWidth, docHeight) * .12f
+    }
+
+    /**
+     * Run a pixel operation on [source], optionally on a copy [factor] times smaller that is scaled back
+     * (for wide blurs: the same look for a fraction of the work). Alpha lock keeps the original transparency.
+     */
+    private fun pixelOp(source: Bitmap, factor: Int, keepAlpha: Boolean,
+                        op: (IntArray, Int, Int) -> Boolean): Bitmap? {
+        val small = if (factor > 1) Bitmap.createScaledBitmap(source, (source.width / factor).coerceAtLeast(1),
+            (source.height / factor).coerceAtLeast(1), true) else source
+        val w = small.width
+        val h = small.height
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (!op(px, w, h)) { if (small !== source) small.recycle(); return null }
+        val done = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.setPixels(px, 0, w, 0, 0, w, h) }
+        if (small !== source) small.recycle()
+        val out = if (factor > 1) Bitmap.createScaledBitmap(done, source.width, source.height, true).also { done.recycle() }
+            else done
+        if (!keepAlpha) return out
+        val n = source.width * source.height
+        val orig = IntArray(n)
+        val got = IntArray(n)
+        source.getPixels(orig, 0, source.width, 0, 0, source.width, source.height)
+        out.getPixels(got, 0, out.width, 0, 0, out.width, out.height)
+        for (i in 0 until n) {
+            val a = orig[i] ushr 24
+            got[i] = if (a == 0 || got[i] ushr 24 == 0) 0 else (got[i] and 0xffffff) or (a shl 24)
+        }
+        val result = if (out.isMutable) out else out.copy(Bitmap.Config.ARGB_8888, true).also { out.recycle() }
+        result.setPixels(got, 0, result.width, 0, 0, result.width, result.height)
+        return result
     }
 
     /** Sharpening detail size in document pixels. */
@@ -2947,13 +2995,29 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
      * 1 for the full-size result), so the preview and the result are the same operation.
      */
     private fun processAdjust(source: Bitmap, p: AdjustParams, scale: Float, keepAlpha: Boolean,
-                              cancelled: () -> Boolean): Bitmap? = when (p.kind) {
+                              preview: Boolean = false, cancelled: () -> Boolean): Bitmap? = when (p.kind) {
         AdjustKind.HSL -> Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
             Canvas(it).drawBitmap(source, 0f, 0f, Paint().apply {
                 colorFilter = ColorMatrixColorFilter(hslMatrix(p.hue, p.saturation, p.brightness))
             })
         }
         AdjustKind.BLUR -> blurBitmap(source, blurSigma(p.amount, maxOf(docWidth, docHeight)) * scale, keepAlpha, cancelled)
+        AdjustKind.BALANCE -> pixelOp(source, 1, false) { px, _, _ -> p.balance?.let { colorBalance(px, it) }; true }
+        AdjustKind.GRADIENT -> pixelOp(source, 1, false) { px, _, _ ->
+            p.gradient?.let { gradientMap(px, it, p.amount / 100f) }; true
+        }
+        AdjustKind.MOTION -> {
+            val length = motionLength(p.amount) * scale
+            val factor = (length / 48f).toInt().coerceIn(1, 8)
+            pixelOp(source, factor, keepAlpha) { px, w, h -> motionBlur(px, w, h, length / factor, p.angle, cancelled) }
+        }
+        AdjustKind.PERSPECTIVE -> {
+            // The preview works on a smaller copy; Apply uses every pixel.
+            val factor = if (preview) (maxOf(source.width, source.height) / 1024).coerceIn(1, 4) else 1
+            pixelOp(source, factor, keepAlpha) { px, w, h ->
+                zoomBlur(px, w, h, p.centerX * w, p.centerY * h, p.amount, cancelled)
+            }
+        }
         AdjustKind.CURVES, AdjustKind.SHARPEN -> {
             val w = source.width
             val h = source.height
@@ -3056,6 +3120,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.CURVES -> "Curves"
             AdjustKind.BLUR -> "Gaussian Blur ${params.amount.roundToInt()}%"
             AdjustKind.SHARPEN -> "Sharpen ${params.amount.roundToInt()}%"
+            AdjustKind.BALANCE -> "Color Balance"
+            AdjustKind.GRADIENT -> "Gradient Map ${params.amount.roundToInt()}%"
+            AdjustKind.MOTION -> "Motion Blur ${params.amount.roundToInt()}%"
+            AdjustKind.PERSPECTIVE -> "Perspective Blur ${params.amount.roundToInt()}%"
         }
         adjustExecutor.execute {
             val started = SystemClock.uptimeMillis()
@@ -3119,6 +3187,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 }
                 if (adjustMoved) {
                     adjustDragged((event.x - adjustLastX) / width.coerceAtLeast(1))
+                    adjustDraggedFrom(event.x - adjustDownX, event.y - adjustDownY)
                     adjustLastX = event.x
                 }
             }
@@ -3129,11 +3198,34 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(adjustHold)
+                val wasComparing = adjust?.comparing == true
                 compareAdjust(false)
+                if (event.actionMasked == MotionEvent.ACTION_UP && !adjustMoved && !wasComparing && docWidth > 0f) {
+                    val fx = viewport.documentX(event.x, event.y) / docWidth
+                    val fy = viewport.documentY(event.x, event.y) / docHeight
+                    if (fx in 0f..1f && fy in 0f..1f) adjustTapped(fx, fy)
+                }
             }
         }
         return true
     }
+
+    /** Perspective Blur's focal point, drawn as a ring on the canvas. */
+    private fun drawAdjustFocus(canvas: Canvas) {
+        val a = adjust ?: return
+        if (a.kind != AdjustKind.PERSPECTIVE || a.comparing) return
+        val x = a.params.centerX * docWidth
+        val y = a.params.centerY * docHeight
+        val r = 22f * density / scale
+        adjustFocusPaint.strokeWidth = 3f * density / scale
+        adjustFocusPaint.color = 0xcc000000.toInt()
+        canvas.drawCircle(x, y, r, adjustFocusPaint)
+        adjustFocusPaint.strokeWidth = 1.5f * density / scale
+        adjustFocusPaint.color = 0xffffffff.toInt()
+        canvas.drawCircle(x, y, r, adjustFocusPaint)
+        canvas.drawCircle(x, y, 3f * density / scale, adjustFocusPaint)
+    }
+    private val adjustFocusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     private fun isPen(event: MotionEvent, index: Int): Boolean =
         event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS

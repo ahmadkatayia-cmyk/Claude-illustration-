@@ -741,6 +741,8 @@ class MainActivity : Activity() {
         }
         val sliders = ArrayList<Pair<SeekBar, Int>>()
         var curvesReset: (() -> Unit)? = null
+        drawing.adjustDraggedFrom = { _, _ -> }
+        drawing.adjustTapped = { _, _ -> }
         fun slider(name: String, min: Int, max: Int, suffix: String, changed: () -> Unit): SeekBar {
             val title = label("$name · 0$suffix").apply { textSize = 12f }
             panel.addView(title)
@@ -785,6 +787,103 @@ class MainActivity : Activity() {
                 amount = slider("Sharpen", 0, 100, "%") { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat())) }
                 adjustMain = amount
             }
+            AdjustKind.BALANCE -> {
+                val values = FloatArray(9)
+                var range = 1
+                var loading = false
+                lateinit var cr: SeekBar
+                lateinit var mg: SeekBar
+                lateinit var yb: SeekBar
+                val update = {
+                    if (!loading) {
+                        values[range * 3] = (cr.progress - 100).toFloat()
+                        values[range * 3 + 1] = (mg.progress - 100).toFloat()
+                        values[range * 3 + 2] = (yb.progress - 100).toFloat()
+                        drawing.setAdjust(AdjustParams(kind, balance = values.copyOf()))
+                    }
+                }
+                val tabs = row()
+                val tabButtons = ArrayList<Button>()
+                for ((i, name) in listOf("Shadows", "Midtones", "Highlights").withIndex()) {
+                    tabButtons += button(tabs, name) {
+                        range = i
+                        loading = true
+                        cr.progress = values[i * 3].toInt() + 100
+                        mg.progress = values[i * 3 + 1].toInt() + 100
+                        yb.progress = values[i * 3 + 2].toInt() + 100
+                        loading = false
+                        tabButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
+                    }.also { it.alpha = if (i == 1) 1f else .55f }
+                }
+                panel.addView(tabs)
+                cr = slider("Cyan ↔ Red", -100, 100, "") { update() }
+                mg = slider("Magenta ↔ Green", -100, 100, "") { update() }
+                yb = slider("Yellow ↔ Blue", -100, 100, "") { update() }
+                curvesReset = {
+                    values.fill(0f)
+                    drawing.setAdjust(AdjustParams(kind, balance = values.copyOf()))
+                }
+                adjustMain = cr
+            }
+            AdjustKind.GRADIENT -> {
+                lateinit var bar: GradientBar
+                lateinit var strength: SeekBar
+                val update = { drawing.setAdjust(AdjustParams(kind, amount = strength.progress.toFloat(), gradient = bar.table())) }
+                bar = GradientBar(this) { update() }
+                val first = GRADIENT_PRESETS.first()
+                bar.set(first.second, first.third)
+                val presets = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for ((name, positions, colors) in GRADIENT_PRESETS) {
+                    presets.addView(galleryButton(name) {
+                        bar.set(positions, colors)
+                        update()
+                    }.apply {
+                        textSize = 12f
+                        setPadding(dp(12), 0, dp(12), 0)
+                        background = gallerySurface(0xff2a313b.toInt(), 10)
+                    }, LinearLayout.LayoutParams(-2, dp(36)).apply { rightMargin = dp(6) })
+                }
+                panel.addView(HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(presets)
+                })
+                panel.addView(bar, LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(6) })
+                val colorRow = row()
+                button(colorRow, "Use brush color for the stop") { bar.setSelectedColor(activeInk.argb) }
+                panel.addView(colorRow)
+                strength = slider("Strength", 0, 100, "%") { update() }
+                strength.progress = 100
+                curvesReset = { bar.set(first.second, first.third); strength.progress = 100; update() }
+                adjustMain = strength
+            }
+            AdjustKind.MOTION -> {
+                lateinit var amount: SeekBar
+                lateinit var angle: SeekBar
+                val update = { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), angle = angle.progress.toFloat())) }
+                amount = slider("Motion Blur", 0, 100, "%") { update() }
+                angle = slider("Direction", 0, 180, "°") { update() }
+                drawing.adjustDraggedFrom = { dx, dy ->
+                    val length = kotlin.math.hypot(dx, dy)
+                    if (length > dp(16)) {
+                        var deg = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble()).toFloat()
+                        if (deg < 0) deg += 180f
+                        if (deg >= 180f) deg -= 180f
+                        angle.progress = deg.roundToInt()
+                        amount.progress = (length / editorWorkspace.width.coerceAtLeast(1) * 160f).roundToInt().coerceIn(0, 100)
+                    }
+                }
+                adjustMain = null
+            }
+            AdjustKind.PERSPECTIVE -> {
+                lateinit var amount: SeekBar
+                var cx = .5f
+                var cy = .5f
+                val update = { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), centerX = cx, centerY = cy)) }
+                amount = slider("Perspective Blur", 0, 100, "%") { update() }
+                drawing.adjustTapped = { fx, fy -> cx = fx; cy = fy; update() }
+                update()
+                adjustMain = amount
+            }
             AdjustKind.CURVES -> {
                 lateinit var editor: CurvesEditor
                 editor = CurvesEditor(this) {
@@ -824,6 +923,9 @@ class MainActivity : Activity() {
         panel.addView(buttons)
         panel.addView(label(when (kind) {
             AdjustKind.CURVES -> "Touch the curve to add a point · drag a point out to remove it · hold the canvas to compare"
+            AdjustKind.MOTION -> "Drag across the canvas: the direction sets the angle, the length the amount · hold to compare"
+            AdjustKind.PERSPECTIVE -> "Tap the canvas to place the focal point · slide to change the amount · hold to compare"
+            AdjustKind.GRADIENT -> "Tap the bar to add a stop · drag a stop down to remove it · hold the canvas to compare"
             AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
             else -> "Slide across the canvas to change the amount · hold to compare"
         }).apply {

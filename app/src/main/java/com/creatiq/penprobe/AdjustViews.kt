@@ -81,6 +81,51 @@ internal class AdjustTile(context: android.content.Context, val kind: AdjustKind
                 path.close()
                 canvas.drawPath(path, paint)
             }
+            AdjustKind.BALANCE -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                val cols = intArrayOf(0xffff5a5a.toInt(), 0xff4fd36b.toInt(), 0xff4d9dff.toInt())
+                for (i in 0..2) {
+                    val ang = Math.toRadians((i * 120 - 90).toDouble())
+                    paint.color = cols[i]
+                    paint.alpha = 210
+                    canvas.drawCircle(cx + (s * .38f * kotlin.math.cos(ang)).toFloat(), cy + (s * .38f * kotlin.math.sin(ang)).toFloat(), s * .62f, paint)
+                }
+                paint.alpha = 255
+            }
+            AdjustKind.GRADIENT -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.shader = android.graphics.LinearGradient(cx - s, cy, cx + s, cy,
+                    0xff1b1f26.toInt(), if (isSelected) 0xff8cc4ff.toInt() else 0xfff4f6f8.toInt(), android.graphics.Shader.TileMode.CLAMP)
+                box.set(cx - s, cy - s * .8f, cx + s, cy + s * .8f)
+                canvas.drawRoundRect(box, 4 * d, 4 * d, paint)
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 1.5f * d
+                paint.color = silver
+                canvas.drawRoundRect(box, 4 * d, 4 * d, paint)
+            }
+            AdjustKind.MOTION -> {
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeCap = android.graphics.Paint.Cap.ROUND
+                for (i in 0..2) {
+                    paint.strokeWidth = (4f - i) * d
+                    paint.alpha = 255 - i * 60
+                    val y = cy - s * .6f + i * s * .6f
+                    canvas.drawLine(cx - s + i * s * .3f, y, cx + s, y, paint)
+                }
+                paint.alpha = 255
+            }
+            AdjustKind.PERSPECTIVE -> {
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 1.6f * d
+                for (i in 0..3) {
+                    val f = i / 3f
+                    canvas.drawLine(cx - s * .35f + f * s * .7f, cy - s * .7f, cx - s * 1.1f + f * s * 2.2f, cy + s * .8f, paint)
+                    val y = cy - s * .7f + f * f * s * 1.5f
+                    val half = s * (.35f + .75f * (y - (cy - s * .7f)) / (s * 1.5f))
+                    canvas.drawLine(cx - half, y, cx + half, y, paint)
+                }
+            }
             AdjustKind.BLUR -> {
                 paint.style = android.graphics.Paint.Style.FILL
                 paint.shader = android.graphics.LinearGradient(cx - s, cy - s, cx + s, cy + s,
@@ -209,6 +254,97 @@ internal class CurvesEditor(context: android.content.Context, private val change
                 }
                 dragging = null
                 changed()
+                invalidate()
+            }
+        }
+        return true
+    }
+}
+
+
+/**
+ * The Gradient Map editor: a gradient bar with stops below it. Tap a stop to choose it, drag it along,
+ * tap the bar to add one, drag a stop down off the bar to remove it (two always stay).
+ */
+internal class GradientBar(context: android.content.Context, private val changed: () -> Unit) : android.view.View(context) {
+    val positions = ArrayList<Float>()
+    val colors = ArrayList<Int>()
+    var selected = 0
+        private set
+    private val d = resources.displayMetrics.density
+    private val pad = 16f * d
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val box = android.graphics.RectF()
+    private var dragging = -1
+    private var downY = 0f
+
+    fun set(newPositions: FloatArray, newColors: IntArray) {
+        positions.clear(); colors.clear()
+        newPositions.forEach { positions += it }
+        newColors.forEach { colors += it }
+        selected = 0
+        invalidate()
+    }
+
+    fun setSelectedColor(color: Int) {
+        if (selected in colors.indices) { colors[selected] = color or (0xff shl 24); invalidate(); changed() }
+    }
+
+    fun table(): IntArray = gradientTable(positions.toFloatArray(), colors.toIntArray())
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val barTop = 6 * d
+        val barBottom = height * .55f
+        val tab = table()
+        val w = width - 2 * pad
+        for (i in 0 until 256) {
+            paint.color = tab[i]
+            canvas.drawRect(pad + w * i / 256f, barTop, pad + w * (i + 1) / 256f + 1, barBottom, paint)
+        }
+        for (i in positions.indices) {
+            val x = pad + positions[i] * w
+            box.set(x - 9 * d, barBottom + 6 * d, x + 9 * d, barBottom + 26 * d)
+            paint.style = android.graphics.Paint.Style.FILL
+            paint.color = colors[i]
+            canvas.drawRoundRect(box, 5 * d, 5 * d, paint)
+            paint.style = android.graphics.Paint.Style.STROKE
+            paint.strokeWidth = (if (i == selected) 3f else 1.5f) * d
+            paint.color = if (i == selected) 0xff2f80ff.toInt() else 0xffdfe4ea.toInt()
+            canvas.drawRoundRect(box, 5 * d, 5 * d, paint)
+            paint.style = android.graphics.Paint.Style.FILL
+        }
+    }
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        val w = width - 2 * pad
+        val x = ((event.x - pad) / w).coerceIn(0f, 1f)
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                downY = event.y
+                dragging = positions.indices.minByOrNull { kotlin.math.abs(positions[it] - x) }
+                    ?.takeIf { kotlin.math.abs(positions[it] - x) * w < 22 * d } ?: -1
+                if (dragging < 0) {
+                    positions += x
+                    colors += table()[(x * 255).toInt().coerceIn(0, 255)]
+                    dragging = positions.lastIndex
+                    changed()
+                }
+                selected = dragging
+                invalidate()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> if (dragging >= 0) {
+                positions[dragging] = x
+                changed()
+                invalidate()
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (dragging >= 0 && event.y - downY > 60 * d && positions.size > 2) {
+                    positions.removeAt(dragging); colors.removeAt(dragging)
+                    selected = 0
+                    changed()
+                }
+                dragging = -1
                 invalidate()
             }
         }

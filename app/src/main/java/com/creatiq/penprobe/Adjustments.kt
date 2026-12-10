@@ -8,8 +8,12 @@ import kotlin.math.sqrt
 /** The adjustments and filters, in the dock's order. Only finished ones are listed in the dock. */
 internal enum class AdjustKind(val label: String) {
     HSL("HSL"),
+    BALANCE("Balance"),
     CURVES("Curves"),
+    GRADIENT("Gradient"),
     BLUR("Blur"),
+    MOTION("Motion"),
+    PERSPECTIVE("Perspective"),
     SHARPEN("Sharpen")
 }
 
@@ -19,7 +23,15 @@ internal data class AdjustParams(
     val hue: Float = 0f, val saturation: Float = 0f, val brightness: Float = 0f,
     val amount: Float = 0f,
     /** Curves: 256 entries each for red, green and blue (0..255), or null when unchanged. */
-    val lut: IntArray? = null
+    val lut: IntArray? = null,
+    /** Motion Blur direction in degrees. */
+    val angle: Float = 0f,
+    /** Perspective Blur focal point, as fractions of the canvas. */
+    val centerX: Float = .5f, val centerY: Float = .5f,
+    /** Color Balance: cyan–red, magenta–green, yellow–blue (−100..100) for shadows, midtones, highlights. */
+    val balance: FloatArray? = null,
+    /** Gradient Map: 256 ARGB colors from dark to light. */
+    val gradient: IntArray? = null
 )
 
 /**
@@ -240,3 +252,159 @@ private fun boxPass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizo
     }
 }
 
+
+
+/** Color Balance in place: each tone range shifts toward red/green/blue (or away), keeping brightness. */
+internal fun colorBalance(px: IntArray, balance: FloatArray) {
+    // Weights of shadows, midtones and highlights by luminance; they always add up to 1.
+    val shiftR = FloatArray(256); val shiftG = FloatArray(256); val shiftB = FloatArray(256)
+    for (l in 0..255) {
+        val t = l / 255f
+        val w = floatArrayOf((1 - t) * (1 - t), 2 * t * (1 - t), t * t)
+        var r = 0f; var g = 0f; var b = 0f
+        for (range in 0..2) {
+            r += w[range] * balance[range * 3]
+            g += w[range] * balance[range * 3 + 1]
+            b += w[range] * balance[range * 3 + 2]
+        }
+        val mean = (r + g + b) / 3f
+        shiftR[l] = (r - mean) * 1.2f; shiftG[l] = (g - mean) * 1.2f; shiftB[l] = (b - mean) * 1.2f
+    }
+    for (i in px.indices) {
+        val c = px[i]
+        if (c ushr 24 == 0) continue
+        val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+        val l = (r * 54 + g * 183 + b * 19) shr 8
+        val nr = (r + shiftR[l]).roundToInt().coerceIn(0, 255)
+        val ng = (g + shiftG[l]).roundToInt().coerceIn(0, 255)
+        val nb = (b + shiftB[l]).roundToInt().coerceIn(0, 255)
+        px[i] = (c and -0x1000000) or (nr shl 16) or (ng shl 8) or nb
+    }
+}
+
+/** A gradient (stops: positions 0..1 with colors) as 256 colors from dark to light. */
+internal fun gradientTable(positions: FloatArray, colors: IntArray): IntArray {
+    val order = positions.indices.sortedBy { positions[it] }
+    return IntArray(256) { i ->
+        val t = i / 255f
+        val upper = order.firstOrNull { positions[it] >= t } ?: order.last()
+        val lowerIdx = order.lastOrNull { positions[it] <= t } ?: order.first()
+        if (upper == lowerIdx) colors[upper] else {
+            val span = (positions[upper] - positions[lowerIdx]).coerceAtLeast(1e-4f)
+            val f = ((t - positions[lowerIdx]) / span).coerceIn(0f, 1f)
+            val a = colors[lowerIdx]; val b = colors[upper]
+            fun mix(shift: Int) = (((a shr shift) and 255) * (1 - f) + ((b shr shift) and 255) * f).roundToInt()
+            (0xff shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+        }
+    }
+}
+
+/** Gradient Map in place: each pixel's brightness picks a gradient color, mixed in by [strength] 0..1. */
+internal fun gradientMap(px: IntArray, table: IntArray, strength: Float) {
+    val k = strength.coerceIn(0f, 1f)
+    for (i in px.indices) {
+        val c = px[i]
+        if (c ushr 24 == 0) continue
+        val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+        val m = table[(r * 54 + g * 183 + b * 19) shr 8]
+        val nr = (r + (((m shr 16) and 255) - r) * k).roundToInt()
+        val ng = (g + (((m shr 8) and 255) - g) * k).roundToInt()
+        val nb = (b + ((m and 255) - b) * k).roundToInt()
+        px[i] = (c and -0x1000000) or (nr shl 16) or (ng shl 8) or nb
+    }
+}
+
+private fun premultiply(px: IntArray) {
+    for (i in px.indices) {
+        val c = px[i]; val a = c ushr 24
+        if (a == 255) continue
+        px[i] = if (a == 0) 0 else (a shl 24) or ((((c shr 16) and 255) * a + 127) / 255 shl 16) or
+            ((((c shr 8) and 255) * a + 127) / 255 shl 8) or (((c and 255) * a + 127) / 255)
+    }
+}
+
+private fun unpremultiply(px: IntArray) {
+    for (i in px.indices) {
+        val c = px[i]; val a = c ushr 24
+        if (a == 255) continue
+        if (a == 0) { px[i] = 0; continue }
+        val r = ((((c shr 16) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        val g = ((((c shr 8) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        val b = (((c and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        px[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
+
+/** Motion blur in place: the average along a line of [length] pixels at [angle] degrees. */
+internal fun motionBlur(px: IntArray, w: Int, h: Int, length: Float, angle: Float, cancelled: () -> Boolean = { false }): Boolean {
+    val taps = (length / 2f).roundToInt().coerceIn(1, 24)
+    if (length < 1f) return true
+    premultiply(px)
+    val rad = Math.toRadians(angle.toDouble())
+    val step = length / (2 * taps)
+    val ox = IntArray(2 * taps + 1) { ((it - taps) * step * cos(rad)).roundToInt() }
+    val oy = IntArray(2 * taps + 1) { ((it - taps) * step * sin(rad)).roundToInt() }
+    val src = px.copyOf()
+    val n = ox.size
+    for (y in 0 until h) {
+        if (y and 63 == 0 && cancelled()) return false
+        for (x in 0 until w) {
+            var sa = 0; var sr = 0; var sg = 0; var sb = 0
+            for (k in 0 until n) {
+                val c = src[(y + oy[k]).coerceIn(0, h - 1) * w + (x + ox[k]).coerceIn(0, w - 1)]
+                sa += c ushr 24; sr += (c shr 16) and 255; sg += (c shr 8) and 255; sb += c and 255
+            }
+            px[y * w + x] = ((sa / n) shl 24) or ((sr / n) shl 16) or ((sg / n) shl 8) or (sb / n)
+        }
+    }
+    unpremultiply(px)
+    return true
+}
+
+/**
+ * Perspective (zoom) blur in place around (cx, cy) in pixels: each pixel averages samples on the line
+ * toward the focal point; [amount] 0..100%. Three passes of four samples, each pass four times longer,
+ * give a smooth streak for the cost of twelve samples.
+ */
+internal fun zoomBlur(px: IntArray, w: Int, h: Int, cx: Float, cy: Float, amount: Float,
+                      cancelled: () -> Boolean = { false }): Boolean {
+    val total = (amount / 100f).coerceIn(0f, 1f) * .35f
+    if (total <= .001f) return true
+    premultiply(px)
+    var src = px.copyOf()
+    var dst = px
+    var step = total / 63f
+    for (pass in 0..2) {
+        for (y in 0 until h) {
+            if (y and 63 == 0 && cancelled()) return false
+            val dy = y - cy
+            for (x in 0 until w) {
+                val dx = x - cx
+                var sa = 0; var sr = 0; var sg = 0; var sb = 0
+                for (k in 0..3) {
+                    val f = 1f - k * step
+                    val sx = (cx + dx * f).roundToInt().coerceIn(0, w - 1)
+                    val sy = (cy + dy * f).roundToInt().coerceIn(0, h - 1)
+                    val c = src[sy * w + sx]
+                    sa += c ushr 24; sr += (c shr 16) and 255; sg += (c shr 8) and 255; sb += c and 255
+                }
+                dst[y * w + x] = ((sa shr 2) shl 24) or ((sr shr 2) shl 16) or ((sg shr 2) shl 8) or (sb shr 2)
+            }
+        }
+        step *= 4f
+        if (pass < 2) { val t = src; src = dst; dst = t }
+    }
+    if (dst !== px) System.arraycopy(dst, 0, px, 0, px.size)
+    unpremultiply(px)
+    return true
+}
+
+/** Ready-made gradients for Gradient Map: name, stop positions, colors. */
+internal val GRADIENT_PRESETS: List<Triple<String, FloatArray, IntArray>> = listOf(
+    Triple("Noir", floatArrayOf(0f, 1f), intArrayOf(0xff000000.toInt(), 0xffffffff.toInt())),
+    Triple("Sunset", floatArrayOf(0f, .35f, .7f, 1f), intArrayOf(0xff1a0b2e.toInt(), 0xffc0392b.toInt(), 0xfff39c12.toInt(), 0xfffff1c1.toInt())),
+    Triple("Neon", floatArrayOf(0f, .45f, .8f, 1f), intArrayOf(0xff0b0033.toInt(), 0xff7b2ff7.toInt(), 0xff00e5ff.toInt(), 0xffeaffff.toInt())),
+    Triple("Ocean", floatArrayOf(0f, .5f, 1f), intArrayOf(0xff021526.toInt(), 0xff1f7a8c.toInt(), 0xffbfeaf5.toInt())),
+    Triple("Vintage", floatArrayOf(0f, .5f, 1f), intArrayOf(0xff2b1d0e.toInt(), 0xffa0522d.toInt(), 0xfff5deb3.toInt())),
+    Triple("Mint", floatArrayOf(0f, .55f, 1f), intArrayOf(0xff0f2a24.toInt(), 0xff3fb68b.toInt(), 0xffe6fff5.toInt()))
+)
