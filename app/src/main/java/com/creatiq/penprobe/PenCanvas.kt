@@ -836,7 +836,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.drawCircle(pickX, pickY, inner, ringPaint)
         ringPaint.color = 0xccffffff.toInt()
         canvas.drawCircle(pickX, pickY, outer + 1.5f * density, ringPaint)
-    } (Android 10+): runs of Normal-blend groups are cut into small chunks, and each
+    }
+
+    // GPU composite cache (Android 10+): runs of Normal-blend groups are cut into small chunks, and each
     // chunk is a RenderNode with its own GPU layer. A chunk is merged once and reused while its layers are
     // unchanged, so a change re-merges one or two chunks, and each frame draws a few cached textures plus
     // the live active group and any non-Normal groups (which must blend with what is beneath them).
