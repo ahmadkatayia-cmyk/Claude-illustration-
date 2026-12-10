@@ -101,3 +101,6 @@ internal class Stabilizer {
         y += (py - y) * a
     }
 }
+
+/** Touch and hold this long without moving to pick a color. */
+internal const val HOLD_TO_PICK_MS = 380L

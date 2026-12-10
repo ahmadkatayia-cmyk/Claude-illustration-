@@ -708,6 +708,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             drawMarquee(canvas)
             canvas.restore()
             drawTransformHandles(canvas)
+            drawPickerRing(canvas)
             return
         }
         belowStack?.let { drawStack(canvas, it) } ?: low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
@@ -737,9 +738,105 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         drawMarquee(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
+        drawPickerRing(canvas)
     }
 
-    // GPU composite cache (Android 10+): runs of Normal-blend groups are cut into small chunks, and each
+    // ---- Eyedropper: touch and hold (or hold the S Pen button) to pick the color under the pen. ----
+    var colorPicked: (argb: Int) -> Unit = {}
+    private var picking = false
+    private var pickX = 0f
+    private var pickY = 0f
+    private var pickColor = 0
+    private var pickReady = false
+    private var pickInFlight = false
+    private var pickAgain = false
+    private val pickPixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    private var holdX = 0f
+    private var holdY = 0f
+    private val holdToPick = Runnable { startPicking() }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val ringOval = RectF()
+
+    private fun scheduleHold(x: Float, y: Float) {
+        holdX = x
+        holdY = y
+        removeCallbacks(holdToPick)
+        postDelayed(holdToPick, HOLD_TO_PICK_MS)
+    }
+
+    private fun cancelHold() = removeCallbacks(holdToPick)
+
+    private fun startPicking() {
+        if (picking || maskShade != null || selecting) return
+        // The hold started a stroke; take it back before picking.
+        if (pending != null) cancelPending()
+        picking = true
+        pickReady = false
+        pickX = holdX
+        pickY = holdY
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        samplePick()
+        invalidate()
+    }
+
+    /** Copy the one screen pixel under the pen: exactly the color the artist sees. */
+    private fun samplePick() {
+        if (pickInFlight) { pickAgain = true; return }
+        val window = (context as? android.app.Activity)?.window ?: return
+        val where = IntArray(2)
+        getLocationInWindow(where)
+        val x = (where[0] + pickX).toInt()
+        val y = (where[1] + pickY).toInt()
+        if (x < 0 || y < 0) return
+        pickInFlight = true
+        try {
+            android.view.PixelCopy.request(window, android.graphics.Rect(x, y, x + 1, y + 1), pickPixel, { result ->
+                pickInFlight = false
+                if (result == android.view.PixelCopy.SUCCESS && picking) {
+                    pickColor = pickPixel.getPixel(0, 0) or 0xff000000.toInt()
+                    pickReady = true
+                    invalidate()
+                }
+                if (pickAgain) { pickAgain = false; if (picking) samplePick() }
+            }, handler ?: android.os.Handler(android.os.Looper.getMainLooper()))
+        } catch (_: IllegalArgumentException) {
+            pickInFlight = false
+        }
+    }
+
+    private fun movePick(x: Float, y: Float) {
+        pickX = x
+        pickY = y
+        samplePick()
+        invalidate()
+    }
+
+    private fun endPicking(commit: Boolean) {
+        if (!picking) return
+        picking = false
+        if (commit && pickReady) colorPicked(pickColor)
+        invalidate()
+    }
+
+    /** A ring around the pen: the picked color on top, the current color below, open in the middle. */
+    private fun drawPickerRing(canvas: Canvas) {
+        if (!picking) return
+        val outer = 58f * density
+        val inner = 30f * density
+        val mid = (outer + inner) / 2f
+        ringOval.set(pickX - mid, pickY - mid, pickX + mid, pickY + mid)
+        ringPaint.strokeWidth = outer - inner
+        ringPaint.color = if (pickReady) pickColor else color or 0xff000000.toInt()
+        canvas.drawArc(ringOval, 180f, 180f, false, ringPaint)
+        ringPaint.color = color or 0xff000000.toInt()
+        canvas.drawArc(ringOval, 0f, 180f, false, ringPaint)
+        ringPaint.strokeWidth = 1.5f * density
+        ringPaint.color = 0x99000000.toInt()
+        canvas.drawCircle(pickX, pickY, outer, ringPaint)
+        canvas.drawCircle(pickX, pickY, inner, ringPaint)
+        ringPaint.color = 0xccffffff.toInt()
+        canvas.drawCircle(pickX, pickY, outer + 1.5f * density, ringPaint)
+    } (Android 10+): runs of Normal-blend groups are cut into small chunks, and each
     // chunk is a RenderNode with its own GPU layer. A chunk is merged once and reused while its layers are
     // unchanged, so a change re-merges one or two chunks, and each frame draws a few cached textures plus
     // the live active group and any non-Normal groups (which must blend with what is beneath them).
@@ -2535,6 +2632,34 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (selecting) return trackSelection(event)
         val action = event.actionMasked
         val index = event.actionIndex
+        if (picking) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    movePick(event.getX(0), event.getY(0))
+                }
+                MotionEvent.ACTION_UP -> endPicking(commit = true)
+                MotionEvent.ACTION_CANCEL -> endPicking(commit = false)
+            }
+            return true
+        }
+        when (action) {
+            MotionEvent.ACTION_DOWN -> if (maskShade == null) {
+                // Holding the S Pen side button picks a color at once.
+                if (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0 && isPen(event, index)) {
+                    holdX = event.getX(index); holdY = event.getY(index)
+                    startPicking()
+                    return true
+                }
+                scheduleHold(event.getX(index), event.getY(index))
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val slop = 10f * density
+                for (p in 0 until event.pointerCount) {
+                    if (hypot(event.getX(p) - holdX, event.getY(p) - holdY) > slop) { cancelHold(); break }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelHold()
+        }
         val tap = trackTap(event)
         if (navigation) {
             when (action) {

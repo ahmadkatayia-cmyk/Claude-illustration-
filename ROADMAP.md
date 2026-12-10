@@ -11,7 +11,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
 | 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1, 3 and 4 done (0.32–0.34) |
 | 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); layer groups to do |
-| 4 | GPU brush engine and low-latency S Pen drawing | 🟡 pen prediction and unbuffered input (0.36), StreamLine (0.37) |
+| 4 | GPU brush engine and low-latency S Pen drawing | 🟡 pen prediction and unbuffered input (0.36), StreamLine (0.37), eyedropper (0.38) |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
 | 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
 | 7 | PSD export, Arabic translation, Google Play requirements | ⬜ |
@@ -27,8 +27,8 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 ## Phase 4 steps (pen feel)
 
 1. ✅ Lower S Pen latency: pen samples delivered unbuffered, a short predicted segment drawn ahead of the pen, event → draw latency in Diagnostics (0.36).
-2. 🟡 Stroke stabilization (StreamLine), one setting for all brushes for now (0.37). Pen event → draw measured at 2 ms median in 0.36.
-3. ⬜ Eyedropper: long press picks a color, with a preview ring.
+2. ✅ Stroke stabilization (StreamLine), one setting for all brushes for now (0.37). Pen event → draw measured at 2 ms median in 0.36.
+3. 🟡 Eyedropper: touch and hold (or hold the S Pen button) picks the color on screen, with a ring showing new and current color (0.38).
 4. ⬜ Fill tool with tolerance, current layer or all layers.
 5. ⬜ Pen pressure curve.
 

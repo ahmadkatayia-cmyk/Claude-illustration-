@@ -213,6 +213,22 @@ class MainActivity : Activity() {
         drawing = PenCanvas(this) { _, _ -> }
         drawing.setBrushSettings(toolSettings)
         drawing.streamline = preferences.getInt("streamline", 0).coerceIn(0, 100)
+        drawing.colorPicked = { argb ->
+            val picked = ArtistColor.from(argb)
+            if (picked.argb != activeInk.argb) {
+                previousInk = activeInk
+                activeInk = picked
+                drawing.setTool(drawing.erasing, activeInk.argb)
+                updateColorChrome()
+                getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+                    .putFloat("inkHue", activeInk.hue)
+                    .putFloat("inkSaturation", activeInk.saturation)
+                    .putFloat("inkBrightness", activeInk.brightness)
+                    .putInt("previousInk", previousInk.argb)
+                    .apply()
+            }
+            status.text = String.format(Locale.US, "Color picked · #%06X", argb and 0xffffff)
+        }
         drawing.setTool(false, activeInk.argb)
         drawing.setBrushTip(brushTip, customBrush?.recipe ?: BrushRecipe.BASE)
         applySelection = button(selectionToolbar, "Apply") {
