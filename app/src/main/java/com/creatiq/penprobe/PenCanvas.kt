@@ -288,7 +288,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var upperCheckpoint: Buffer? = null
     private var upperCheckpointGroups: List<ClipGroup> = emptyList()
     private var upperCheckpointDisabled = false
-    private val rasterGroups = RasterGroupCache<Buffer> { it.bitmap.recycle() }
+    private val rasterGroups = RasterGroupCache<Buffer>(budget = rasterCacheBudget(
+        android.app.ActivityManager.MemoryInfo().also {
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it)
+        }.totalMem)) { it.bitmap.recycle() }
     private val rasterGroupPaint = Paint()
     private var rasterGroupHits = 0
     private var captureRasterGroups = false
@@ -901,6 +904,41 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         c.restore()
     }
 
+    /** A layer drawn alone with no mask: its isolated group raster equals its raw pixels. */
+    private fun soloKey(layer: SketchLayer?): ClipGroup? =
+        if (layer == null || !layer.mask.isNullOrEmpty()) null else ClipGroup(0, layer, emptyList())
+
+    /** Before re-splitting bands, keep the outgoing active layer's pixels instead of replaying them later. */
+    private fun seedActiveRaster(before: ClipBands?) {
+        if (rasterGroupsDisabled || before == null || before.activeGroup.children.any { it.drawsInk() }) return
+        val layer = before.middle ?: return
+        val key = soloKey(layer) ?: return
+        val source = current ?: return
+        if (currentStrokes !== layer.strokes || currentImage !== layer.image || rasterGroups.get(key) != null) return
+        val w = source.bitmap.width
+        val h = source.bitmap.height
+        rasterGroups.admit(key, key.rasterCacheScore(), w.toLong() * h * 4) {
+            val copy = try { Buffer(w, h) } catch (_: OutOfMemoryError) {
+                rasterGroups.clear()
+                rasterGroupsDisabled = true
+                return@admit null
+            }
+            copy.bitmap.density = source.bitmap.density
+            copy.canvas.drawBitmap(source.bitmap, 0f, 0f, checkpointCopyPaint)
+            copy to copy.bitmap.allocationByteCount.toLong()
+        }
+    }
+
+    /** Fill the active bitmap from a cached raster when the layer was already rendered in a band. */
+    private fun restoreActiveRaster(middle: Buffer, layer: SketchLayer?): Boolean {
+        val key = soloKey(layer) ?: return false
+        val raster = rasterGroups.get(key) ?: return false
+        if (raster.bitmap.width != middle.bitmap.width || raster.bitmap.height != middle.bitmap.height) return false
+        middle.canvas.drawBitmap(raster.bitmap, 0f, 0f, checkpointCopyPaint)
+        rasterGroupHits++
+        return true
+    }
+
     private fun drawEditorGroup(group: ClipGroup, target: Buffer, workspace: ComposeBuffers) {
         val saved = rasterGroups.get(group)
         val raster = saved ?: if (captureRasterGroups && !rasterGroupsDisabled) {
@@ -1271,7 +1309,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (rasterGroups.size != 0) rasterGroups.retain(clipGroups(history.state.layers))
         rasterGroupHits = 0
         // No extra capture on project open, stroke, zoom or Undo/Redo.
-        captureRasterGroups = action == "Layer selected"
+        captureRasterGroups = true
+        seedActiveRaster(before)
         var belowReused = 0
         var aboveReused = 0
         ComposeBuffers(w, h).use { workspace ->
@@ -1301,7 +1340,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val visible = history.state.layer.visible
             when (val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full else planActiveReplay(currentStrokes, strokes, visible)) {
                 ActiveReplay.Keep -> Unit
-                ActiveReplay.Full -> renderMiddle(middle, now.middle)
+                ActiveReplay.Full -> if (!restoreActiveRaster(middle, now.middle)) renderMiddle(middle, now.middle)
                 is ActiveReplay.Repair -> repairMiddle(now.middle, replay.removed.bounds)
                 is ActiveReplay.Append -> {
                     val save = middle.canvas.save()

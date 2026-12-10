@@ -85,7 +85,6 @@ internal fun SketchLayer.needsBandIsolation(): Boolean =
 internal fun ClipGroup.rasterCacheScore(): Long {
     if (!base.drawsInk()) return 0
     val visible = children.filter { it.drawsInk() }
-    if (visible.isEmpty() && !base.needsBandIsolation()) return 0
     fun work(layer: SketchLayer): Long {
         fun strokesCost(strokes: List<Stroke>) = strokes.sumOf {
             if (it.selection != null) 2_000L else it.points.size.toLong() * if (it.tip.hasGrain) 3L else 1L
@@ -93,36 +92,58 @@ internal fun ClipGroup.rasterCacheScore(): Long {
         return strokesCost(layer.strokes) + strokesCost(layer.mask.orEmpty()) +
             if (layer.image != null) 3_000 else 0
     }
-    return work(base) + visible.sumOf(::work)
+    return maxOf(1L, work(base) + visible.sumOf(::work))
 }
 
 internal const val RASTER_GROUP_CACHE_BYTES = 16L * 1024 * 1024
-internal const val RASTER_GROUP_CACHE_COUNT = 2
+internal const val RASTER_GROUP_CACHE_COUNT = 64
 
-/** Optional software-only preview rasters, ranked by replay cost. No allocation on a cache hit. */
+/** Cache budget for per-group rasters: a share of device RAM, kept within safe bounds. */
+internal fun rasterCacheBudget(deviceRamBytes: Long): Long =
+    (deviceRamBytes / 16).coerceIn(48L * 1024 * 1024, 384L * 1024 * 1024)
+
+/**
+ * Isolated group rasters (base opacity 100), reused instead of replaying strokes.
+ * Keys ignore base visibility and opacity, because both are applied at blit time.
+ * Least recently used entries are released first when the byte budget is reached.
+ */
 internal class RasterGroupCache<T>(private val budget: Long = RASTER_GROUP_CACHE_BYTES,
                                    private val maxCount: Int = RASTER_GROUP_CACHE_COUNT,
+                                   private val minScore: Long = 1,
                                    private val release: (T) -> Unit) {
-    private data class Entry<T>(val group: ClipGroup, val score: Long, val bytes: Long, val item: T)
+    private class Entry<T>(val group: ClipGroup, val bytes: Long, val item: T, var used: Long)
     private val entries = ArrayList<Entry<T>>()
+    private var clock = 0L
     val size get() = entries.size
     val bytes get() = entries.sumOf { it.bytes }
 
-    fun get(group: ClipGroup): T? = entries.firstOrNull { sameClipGroup(it.group, group) }?.item
+    private fun key(group: ClipGroup) = group.copy(first = 0, base = group.base.copy(visible = true, opacity = 100))
 
+    fun get(group: ClipGroup): T? {
+        val k = key(group)
+        val hit = entries.firstOrNull { sameClipGroup(it.group, k) } ?: return null
+        hit.used = ++clock
+        return hit.item
+    }
+
+    /** Drop rasters whose layer content no longer exists anywhere in the document. */
     fun retain(live: List<ClipGroup>) {
+        val layers = live.flatMap { listOf(it.base) + it.children }
+        fun alive(layer: SketchLayer) = layers.any {
+            it.strokes === layer.strokes && it.image === layer.image && it.mask === layer.mask
+        }
         for (index in entries.indices.reversed()) {
-            if (live.none { sameClipGroup(entries[index].group, it) }) release(entries.removeAt(index).item)
+            val g = entries[index].group
+            if (!alive(g.base) || !g.children.filter { it.drawsInk() }.all(::alive)) {
+                release(entries.removeAt(index).item)
+            }
         }
     }
 
     fun admit(group: ClipGroup, score: Long, estimatedBytes: Long, allocate: () -> Pair<T, Long>?): T? {
-        if (score < 1_000 || estimatedBytes !in 1..budget || maxCount < 1) return null
-        if (size == maxCount || bytes > budget - estimatedBytes) {
-            val victim = entries.indices.minByOrNull { entries[it].score } ?: return null
-            val old = entries[victim]
-            // Do not churn on a repeated traversal of similarly expensive groups.
-            if (score <= old.score || bytes - old.bytes > budget - estimatedBytes) return null
+        if (score < minScore || estimatedBytes !in 1..budget || maxCount < 1) return null
+        while (entries.isNotEmpty() && (size >= maxCount || bytes > budget - estimatedBytes)) {
+            val victim = entries.indices.minByOrNull { entries[it].used } ?: break
             release(entries.removeAt(victim).item)
         }
         val (item, actualBytes) = allocate() ?: return null
@@ -130,7 +151,7 @@ internal class RasterGroupCache<T>(private val budget: Long = RASTER_GROUP_CACHE
             release(item)
             return null
         }
-        entries.add(Entry(group, score, actualBytes, item))
+        entries.add(Entry(key(group), actualBytes, item, ++clock))
         return item
     }
 
