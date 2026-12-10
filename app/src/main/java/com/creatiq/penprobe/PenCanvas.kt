@@ -1645,6 +1645,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun drawCurrent(canvas: Canvas, alpha: Int, clipped: Boolean) {
         if (alpha <= 0) return
+        adjust?.let { drawAdjusted(canvas, it, alpha, clipped); return }
         val hasLiveInk = pending != null && hasStrokeOverlay
         val activeMask = currentMask
         val multi = hasLiveInk || selection?.moved == true || activeMask != null
@@ -2763,6 +2764,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     fun selectLayer(index: Int): LayerRebuildTiming? {
+        cancelAdjust()
         cancelLowerWarmup()
         finishStroke()
         if (!history.select(index)) return null
@@ -2860,8 +2862,243 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         afterHistoryChange()
         return timing
     }
-    fun undo() = historyStep { history.undo() }
-    fun redo() = historyStep { history.redo() }
+    fun undo(): Boolean { cancelAdjust(); return historyStep { history.undo() } }
+    fun redo(): Boolean { cancelAdjust(); return historyStep { history.redo() } }
+
+    // ---- Adjustments: a live preview of the active layer, applied to its full-size pixels on Apply. ----
+    private class AdjustSession(val kind: AdjustKind, val index: Int, val source: SketchLayer, val base: Bitmap) {
+        var hue = 0f; var saturation = 0f; var brightness = 0f
+        var blur = 0f
+        var preview: Bitmap? = null
+        var filter: ColorMatrixColorFilter? = null
+        var comparing = false
+        @Volatile var token = 0
+        @Volatile var cancelled = false
+    }
+    private var adjust: AdjustSession? = null
+    private val adjustExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val adjustPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    val adjusting get() = adjust != null
+    var adjustBusy = false
+        private set
+    /** Horizontal drags on the canvas while adjusting: the change as a fraction of the view width. */
+    var adjustDragged: (Float) -> Unit = {}
+
+    /** Start adjusting the active layer. Returns a reason when it cannot. */
+    fun beginAdjust(kind: AdjustKind): String? {
+        if (adjustBusy) return "Still applying the last adjustment"
+        adjust?.let { if (it.kind == kind) return null; cancelAdjust() }
+        if (docWidth == 0f || loadingLayers) return "The canvas is still opening"
+        if (maskShade != null) return "Leave the mask first"
+        if (selection != null) return "Adjusting a selection comes later: clear the selection first"
+        finishStroke()
+        val state = history.state
+        if (!state.layer.shown) return "Show this layer to adjust it"
+        if (!state.layer.hasPixels()) return "This layer is empty"
+        settleActivePixels()
+        val base = current?.bitmap ?: return "The canvas is not ready"
+        adjust = AdjustSession(kind, state.active, state.layer, base)
+        bakingPaused = true
+        invalidate()
+        return null
+    }
+
+    fun setHsl(hue: Float, saturation: Float, brightness: Float) {
+        val a = adjust ?: return
+        a.hue = hue; a.saturation = saturation; a.brightness = brightness
+        a.filter = if (hue == 0f && saturation == 0f && brightness == 0f) null
+            else ColorMatrixColorFilter(hslMatrix(hue, saturation, brightness))
+        invalidate()
+    }
+
+    fun setBlur(percent: Float) {
+        val a = adjust ?: return
+        a.blur = percent
+        val token = ++a.token
+        val sigma = blurSigma(percent, maxOf(docWidth, docHeight)) * backingScale
+        if (sigma < .3f) { a.preview?.let { if (it !== a.base) it.recycle() }; a.preview = null; invalidate(); return }
+        val source = a.base
+        val keep = a.source.alphaLock
+        adjustExecutor.execute {
+            if (a.token != token || a.cancelled) return@execute
+            val out = try { blurBitmap(source, sigma, keep) { a.token != token || a.cancelled } } catch (_: OutOfMemoryError) { null }
+            post {
+                if (out == null) return@post
+                if (adjust !== a || a.token != token) { out.recycle(); return@post }
+                a.preview?.recycle()
+                a.preview = out
+                invalidate()
+            }
+        }
+    }
+
+    /** Blur a bitmap; a large blur runs on a smaller copy and is scaled back, which looks the same. */
+    private fun blurBitmap(source: Bitmap, sigma: Float, keepAlpha: Boolean, cancelled: () -> Boolean): Bitmap? {
+        val factor = (sigma / 3f).toInt().coerceIn(1, 8)
+        val small = if (factor > 1) Bitmap.createScaledBitmap(source, (source.width / factor).coerceAtLeast(1),
+            (source.height / factor).coerceAtLeast(1), true) else source.copy(Bitmap.Config.ARGB_8888, true)
+        val w = small.width
+        val h = small.height
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (!gaussianBlur(px, w, h, sigma / factor, keepAlpha = false, cancelled = cancelled)) { small.recycle(); return null }
+        small.setPixels(px, 0, w, 0, 0, w, h)
+        val out = if (factor > 1) Bitmap.createScaledBitmap(small, source.width, source.height, true).also { small.recycle() }
+            else small
+        if (keepAlpha) {
+            // Alpha lock: colors from the blur, transparency from the original.
+            val n = source.width * source.height
+            val orig = IntArray(n)
+            val blurred = IntArray(n)
+            source.getPixels(orig, 0, source.width, 0, 0, source.width, source.height)
+            out.getPixels(blurred, 0, out.width, 0, 0, out.width, out.height)
+            for (i in 0 until n) {
+                val a = orig[i] ushr 24
+                blurred[i] = if (a == 0 || blurred[i] ushr 24 == 0) 0 else (blurred[i] and 0xffffff) or (a shl 24)
+            }
+            val result = if (out.isMutable) out else out.copy(Bitmap.Config.ARGB_8888, true).also { out.recycle() }
+            result.setPixels(blurred, 0, result.width, 0, 0, result.width, result.height)
+            return result
+        }
+        return out
+    }
+
+    /** Show the layer before the adjustment while held. */
+    fun compareAdjust(on: Boolean) {
+        val a = adjust ?: return
+        if (a.comparing != on) { a.comparing = on; invalidate() }
+    }
+
+    private fun drawAdjusted(canvas: Canvas, a: AdjustSession, alpha: Int, clipped: Boolean) {
+        val bitmap = if (a.comparing) a.base else a.preview ?: a.base
+        adjustPaint.colorFilter = if (a.comparing || a.kind != AdjustKind.HSL) null else a.filter
+        adjustPaint.alpha = alpha
+        adjustPaint.xfermode = if (clipped) clipDisplayPaint.xfermode else null
+        val mask = currentMask
+        if (mask == null) { canvas.drawBitmap(bitmap, null, displayBounds, adjustPaint); return }
+        val saved = canvas.saveLayer(documentBounds, if (clipped) clipDisplayPaint.apply { this.alpha = alpha } else null)
+        adjustPaint.xfermode = null
+        adjustPaint.alpha = if (clipped) 255 else alpha
+        canvas.drawBitmap(bitmap, null, displayBounds, adjustPaint)
+        canvas.drawBitmap(mask.bitmap, null, displayBounds, maskDisplayPaint)
+        canvas.restoreToCount(saved)
+    }
+
+    fun cancelAdjust() {
+        val a = adjust ?: return
+        if (adjustBusy) return
+        a.cancelled = true
+        adjust = null
+        a.preview?.recycle()
+        bakingPaused = false
+        invalidate()
+        adjustEnded()
+    }
+    /** Called when an adjustment is dropped from the canvas side (undo, another layer). */
+    var adjustEnded: () -> Unit = {}
+
+    /** Apply at full document size in the background: one undo step. */
+    fun applyAdjust(done: (String) -> Unit) {
+        val a = adjust ?: return done("")
+        if (adjustBusy) return
+        val unchanged = when (a.kind) {
+            AdjustKind.HSL -> a.filter == null
+            AdjustKind.BLUR -> blurSigma(a.blur, maxOf(docWidth, docHeight)) < .3f
+        }
+        if (unchanged) { cancelAdjust(); return done("No change") }
+        adjustBusy = true
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val rasterW = a.base.width
+        val rasterH = a.base.height
+        val matrix = if (a.kind == AdjustKind.HSL) hslMatrix(a.hue, a.saturation, a.brightness) else null
+        val sigma = blurSigma(a.blur, maxOf(docWidth, docHeight))
+        val label = when (a.kind) {
+            AdjustKind.HSL -> "HSL"
+            AdjustKind.BLUR -> "Gaussian Blur ${a.blur.roundToInt()}%"
+        }
+        adjustExecutor.execute {
+            val started = SystemClock.uptimeMillis()
+            var raster: Bitmap? = null
+            val image = try {
+                val layerPixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                drawVectorLayer(Canvas(layerPixels), a.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+                    isolated = layerPixels, documentWidth = w, documentHeight = h)
+                val result = if (matrix != null) {
+                    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    Canvas(out).drawBitmap(layerPixels, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
+                    layerPixels.recycle()
+                    out
+                } else (blurBitmap(layerPixels, sigma, a.source.alphaLock) { false } ?: layerPixels).also {
+                    if (it !== layerPixels) layerPixels.recycle()
+                }
+                val px = IntArray(w * h)
+                result.getPixels(px, 0, w, 0, 0, w, h)
+                raster = if (result.width == rasterW && result.height == rasterH) result
+                    else Bitmap.createScaledBitmap(result, rasterW, rasterH, true).also { result.recycle() }
+                LayerImage(fastPng(px, w, h))
+            } catch (_: OutOfMemoryError) { null }
+            val ms = SystemClock.uptimeMillis() - started
+            post {
+                adjustBusy = false
+                val same = adjust === a && history.state.layers.getOrNull(a.index) === a.source
+                if (image != null && same) {
+                    adjust = null
+                    a.preview?.recycle()
+                    val strokes = emptyList<Stroke>()
+                    change {
+                        history.fillLayer(a.index, image, strokes).also { ok ->
+                            if (ok) raster?.let { seedFillRaster(strokes, image, it) }
+                        }
+                    }
+                    bakingPaused = false
+                    done("$label applied · $ms ms")
+                } else {
+                    cancelAdjust()
+                    done(if (image == null) "Not enough memory for this adjustment" else "The layer changed; nothing applied")
+                }
+                raster?.recycle()
+                invalidate()
+            }
+        }
+    }
+
+    private var adjustDownX = 0f
+    private var adjustDownY = 0f
+    private var adjustLastX = 0f
+    private var adjustMoved = false
+    private val adjustHold = Runnable { compareAdjust(true) }
+
+    /** While adjusting: one finger slides the main value or, held still, shows the original. */
+    private fun adjustTouch(event: MotionEvent): Boolean? {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                adjustDownX = event.x; adjustDownY = event.y; adjustLastX = event.x
+                adjustMoved = false
+                postDelayed(adjustHold, HOLD_TO_PICK_MS)
+            }
+            MotionEvent.ACTION_MOVE -> if (!navigation) {
+                if (!adjustMoved && hypot(event.x - adjustDownX, event.y - adjustDownY) > 10f * density) {
+                    adjustMoved = true
+                    removeCallbacks(adjustHold)
+                }
+                if (adjustMoved) {
+                    adjustDragged((event.x - adjustLastX) / width.coerceAtLeast(1))
+                    adjustLastX = event.x
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                removeCallbacks(adjustHold)
+                compareAdjust(false)
+                return null // two fingers: pan and zoom as usual
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(adjustHold)
+                compareAdjust(false)
+            }
+        }
+        return true
+    }
 
     private fun isPen(event: MotionEvent, index: Int): Boolean =
         event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
@@ -3120,7 +3357,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             return true
         }
         when (action) {
-            MotionEvent.ACTION_DOWN -> if (maskShade == null && !fillMode) {
+            MotionEvent.ACTION_DOWN -> if (maskShade == null && !fillMode && adjust == null) {
                 // Holding the S Pen side button picks a color at once.
                 if (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0 && isPen(event, index)) {
                     holdX = event.getX(index); holdY = event.getY(index)
@@ -3139,6 +3376,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         val tap = trackTap(event)
         if (fillMode && !navigation) fillTouch(event)?.let { return it }
+        if (adjust != null && !navigation) adjustTouch(event)?.let { return it }
         if (navigation) {
             when (action) {
                 MotionEvent.ACTION_MOVE -> moveNavigation(event)

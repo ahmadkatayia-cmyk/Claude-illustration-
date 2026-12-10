@@ -23,7 +23,7 @@ import android.widget.SeekBar
 internal enum class EditorTool(val label: String, val asset: Rect?) {
     GALLERY("Gallery", Rect(51, 104, 265, 317)),
     ACTIONS("Actions", Rect(308, 95, 525, 306)),
-    ADJUSTMENTS("Adjustments · not available yet", Rect(562, 116, 751, 297)),
+    ADJUSTMENTS("Adjustments", Rect(562, 116, 751, 297)),
     TRANSFORM("Transform", Rect(803, 115, 1000, 306)),
     SELECTION("Selection", Rect(1050, 116, 1240, 310)),
     SIZE_OPACITY("Show or hide size and opacity", Rect(57, 442, 253, 653)),

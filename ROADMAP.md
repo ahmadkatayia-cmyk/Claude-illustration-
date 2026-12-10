@@ -58,8 +58,8 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 
 | # | Tool | Kind | Controls | Status |
 |---|---|---|---|---|
-| 1 | Hue, Saturation, Brightness | color | three sliders | ⬜ 0.46 |
-| 2 | Gaussian Blur | filter | amount (drag on canvas) | ⬜ 0.46 |
+| 1 | Hue, Saturation, Brightness | color | three sliders | 🟡 0.46 |
+| 2 | Gaussian Blur | filter | amount (drag on canvas) | 🟡 0.46 |
 | 3 | Curves | color | Gamma (all) and R/G/B curves, histogram | ⬜ |
 | 4 | Sharpen | filter | amount | ⬜ |
 | 5 | Color Balance | color | cyan–red, magenta–green, yellow–blue for shadows / midtones / highlights | ⬜ |

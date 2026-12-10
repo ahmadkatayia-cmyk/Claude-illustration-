@@ -611,6 +611,7 @@ class MainActivity : Activity() {
     private fun onEditorTool(action: EditorTool) {
         if (busy) return
         if (action != EditorTool.COLOR && action != EditorTool.SIZE_OPACITY) drawing.exitFillMode()
+        if (action != EditorTool.ADJUSTMENTS && action != EditorTool.SIZE_OPACITY && adjustDock != null) closeAdjustDock(apply = true)
         if (action != EditorTool.LAYERS) closeLayersPanel()
         if (action != EditorTool.COLOR) colorPanel?.close()
         when (action) {
@@ -642,8 +643,163 @@ class MainActivity : Activity() {
                 drawing.selecting -> status.text = "Select an area first, then tap Transform"
                 else -> chooseSelectionShape(forTransform = true)
             }
-            EditorTool.SMUDGE, EditorTool.ADJUSTMENTS -> Unit
+            EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
+            EditorTool.SMUDGE -> Unit
         }
+    }
+
+    // ---- Adjustments dock (bottom): choose a tool, tune it above the dock, Apply or Cancel. ----
+    private var adjustDock: View? = null
+    private var adjustControls: View? = null
+    private val adjustTiles = ArrayList<AdjustTile>()
+    private var adjustMain: SeekBar? = null
+
+    private fun showAdjustDock() {
+        if (adjustDock != null) return
+        closeLayersPanel()
+        colorPanel?.close()
+        drawing.exitFillMode()
+        val scroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        adjustTiles.clear()
+        for (kind in AdjustKind.entries) {
+            val tile = AdjustTile(this, kind).apply { setOnClickListener { chooseAdjust(kind) } }
+            adjustTiles += tile
+            row.addView(tile, LinearLayout.LayoutParams(dp(74), dp(74)))
+        }
+        scroller.addView(row)
+        val dock = FrameLayout(this).apply {
+            background = galleryShape(0xf0161a20.toInt(), 30, 0xff2c333d.toInt())
+            elevation = dp(10).toFloat()
+            addView(scroller, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+            isClickable = true
+        }
+        editorWorkspace.addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
+        })
+        adjustDock = dock
+        drawing.adjustEnded = {
+            adjustControls?.let { editorWorkspace.removeView(it) }
+            adjustControls = null
+            adjustMain = null
+            adjustTiles.forEach { it.isSelected = false; it.invalidate() }
+        }
+        drawing.adjustDragged = { fraction ->
+            adjustMain?.let { it.progress = (it.progress + fraction * it.max).roundToInt().coerceIn(0, it.max) }
+        }
+        status.text = "Adjustments · choose a tool"
+        refreshButtons()
+    }
+
+    private fun closeAdjustDock(apply: Boolean) {
+        val finish = {
+            adjustControls?.let { editorWorkspace.removeView(it) }
+            adjustControls = null
+            adjustMain = null
+            adjustDock?.let { editorWorkspace.removeView(it) }
+            adjustDock = null
+            refreshButtons()
+        }
+        if (apply && drawing.adjusting) applyAdjust { finish() } else { drawing.cancelAdjust(); finish() }
+    }
+
+    private fun applyAdjust(then: () -> Unit = {}) {
+        if (!drawing.adjusting) return then()
+        status.text = "Applying…"
+        drawing.applyAdjust { message ->
+            if (message.isNotEmpty()) status.text = message
+            adjustControls?.let { editorWorkspace.removeView(it) }
+            adjustControls = null
+            adjustMain = null
+            adjustTiles.forEach { it.isSelected = false; it.invalidate() }
+            refreshButtons()
+            then()
+        }
+    }
+
+    private fun chooseAdjust(kind: AdjustKind) {
+        if (drawing.adjustBusy) return
+        if (drawing.adjusting) drawing.cancelAdjust()
+        drawing.beginAdjust(kind)?.let { reason ->
+            Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
+            return
+        }
+        adjustTiles.forEach { it.isSelected = it.kind == kind; it.invalidate() }
+        adjustControls?.let { editorWorkspace.removeView(it) }
+        val panel = column().apply {
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = galleryShape(0xf0161a20.toInt(), 22, 0xff2c333d.toInt())
+            elevation = dp(10).toFloat()
+            isClickable = true
+        }
+        val sliders = ArrayList<Pair<SeekBar, Int>>()
+        fun slider(name: String, min: Int, max: Int, suffix: String, changed: () -> Unit): SeekBar {
+            val title = label("$name · 0$suffix").apply { textSize = 12f }
+            panel.addView(title)
+            val bar = SeekBar(this).apply {
+                this.max = max - min
+                progress = -min
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(b: SeekBar) { adjustMain = b }
+                    override fun onStopTrackingTouch(b: SeekBar) = Unit
+                    override fun onProgressChanged(b: SeekBar, value: Int, fromUser: Boolean) {
+                        title.text = "$name · ${value + min}$suffix"
+                        status.text = "${kind.label} · $name ${value + min}$suffix"
+                        changed()
+                    }
+                })
+            }
+            sliders += bar to min
+            panel.addView(bar, LinearLayout.LayoutParams(-1, dp(36)))
+            return bar
+        }
+        when (kind) {
+            AdjustKind.HSL -> {
+                lateinit var hue: SeekBar
+                lateinit var sat: SeekBar
+                lateinit var bright: SeekBar
+                val update = {
+                    drawing.setHsl((hue.progress - 180).toFloat(), (sat.progress - 100).toFloat(), (bright.progress - 100).toFloat())
+                }
+                hue = slider("Hue", -180, 180, "°") { update() }
+                sat = slider("Saturation", -100, 100, "%") { update() }
+                bright = slider("Brightness", -100, 100, "%") { update() }
+                adjustMain = hue
+            }
+            AdjustKind.BLUR -> {
+                lateinit var amount: SeekBar
+                amount = slider("Gaussian Blur", 0, 100, "%") { drawing.setBlur(amount.progress.toFloat()) }
+                adjustMain = amount
+            }
+        }
+        val buttons = row()
+        button(buttons, "Reset") { sliders.forEach { (bar, min) -> bar.progress = -min } }
+        button(buttons, "Cancel") {
+            drawing.cancelAdjust()
+            adjustControls?.let { editorWorkspace.removeView(it) }
+            adjustControls = null
+            adjustMain = null
+            adjustTiles.forEach { it.isSelected = false; it.invalidate() }
+            status.text = "${kind.label} cancelled"
+        }
+        button(buttons, "Apply") { applyAdjust() }
+        panel.addView(buttons)
+        panel.addView(label("Slide across the canvas to change ${if (kind == AdjustKind.HSL) "the last slider" else "the amount"} · hold to compare").apply {
+            textSize = 11f
+            setTextColor(0xff9aa4b2.toInt())
+        })
+        editorWorkspace.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10) + dp(86) + dp(8)
+        })
+        adjustControls = panel
+        status.text = "${kind.label} · ${drawing.layerState.layer.name}"
     }
 
     private fun chooseSelectionShape(forTransform: Boolean = false) {
@@ -3130,7 +3286,8 @@ class MainActivity : Activity() {
         for (tool in EditorTool.entries) {
             val icon = editorStrip[tool]
             val enabled = when (tool) {
-                EditorTool.SMUDGE, EditorTool.ADJUSTMENTS -> false
+                EditorTool.SMUDGE -> false
+                EditorTool.ADJUSTMENTS -> editing && !maskMode && !drawing.adjustBusy
                 EditorTool.GALLERY, EditorTool.SIZE_OPACITY -> !busy
                 EditorTool.SELECTION, EditorTool.TRANSFORM -> !busy && !editingOpacity && !maskMode && !alphaLock
                 EditorTool.ERASER -> editing && !maskMode
@@ -3139,8 +3296,9 @@ class MainActivity : Activity() {
             if (icon.isEnabled != enabled) { icon.isEnabled = enabled; icon.invalidate() }
             val selected = when (tool) {
                 EditorTool.LAYERS -> layerOverlay != null
-                EditorTool.BRUSH -> !erase
-                EditorTool.ERASER -> erase
+                EditorTool.ADJUSTMENTS -> adjustDock != null
+                EditorTool.BRUSH -> !erase && adjustDock == null
+                EditorTool.ERASER -> erase && adjustDock == null
                 EditorTool.SELECTION -> drawing.selecting && !drawing.canMoveSelection
                 EditorTool.TRANSFORM -> drawing.selecting && drawing.canMoveSelection
                 else -> false
