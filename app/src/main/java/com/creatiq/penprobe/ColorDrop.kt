@@ -12,50 +12,57 @@ internal fun dropLevel(percent: Int): Int = percent.coerceIn(0, 100) * 250 / 100
 /**
  * ColorDrop threshold map. For every pixel, the smallest threshold (0..254) at which a fill started at
  * (sx, sy) reaches it: the largest color difference from the seed met along the easiest path there.
- * Computed once per drop, so moving the threshold only compares this map with a number (on the GPU).
  * Buckets are processed in order, so a pixel's first cost is final and it is visited exactly once.
+ * With [maxLevel] below 254 only the area that fills at that level is explored (a plain tap fill),
+ * and everything else is left unreached.
  */
-internal fun colorDropCosts(px: IntArray, w: Int, h: Int, sx: Int, sy: Int, cancelled: () -> Boolean = { false }): ByteArray? {
+internal fun colorDropCosts(px: IntArray, w: Int, h: Int, sx: Int, sy: Int, maxLevel: Int = 254,
+                            cancelled: () -> Boolean = { false }): ByteArray? {
     val n = w * h
     val cost = ByteArray(n) // 0 = not visited yet, otherwise cost + 1
     val seed = px[sy * w + sx]
     val sa = seed ushr 24
-    val sr = (((seed shr 16) and 255) * sa + 127) / 255
-    val sg = (((seed shr 8) and 255) * sa + 127) / 255
-    val sb = ((seed and 255) * sa + 127) / 255
+    val sr = (((seed shr 16) and 255) * sa + 128) * 257 ushr 16
+    val sg = (((seed shr 8) and 255) * sa + 128) * 257 ushr 16
+    val sb = ((seed and 255) * sa + 128) * 257 ushr 16
     val buckets = arrayOfNulls<IntArray>(255)
     val sizes = IntArray(255)
-    fun push(index: Int, bucket: Int) {
-        var list = buckets[bucket]
-        if (list == null) { list = IntArray(1024); buckets[bucket] = list }
-        else if (sizes[bucket] == list.size) { list = list.copyOf(list.size * 2); buckets[bucket] = list }
-        list[sizes[bucket]++] = index
-    }
-    fun visit(q: Int, from: Int) {
-        if (cost[q].toInt() != 0) return
-        val p = px[q]
-        val a = p ushr 24
-        val r = (((p shr 16) and 255) * a + 127) / 255
-        val g = (((p shr 8) and 255) * a + 127) / 255
-        val b = ((p and 255) * a + 127) / 255
-        var d = kotlin.math.abs(a - sa)
-        d = maxOf(d, kotlin.math.abs(r - sr), kotlin.math.abs(g - sg), kotlin.math.abs(b - sb))
-        val c = minOf(maxOf(from, d), 254)
-        cost[q] = (c + 1).toByte()
-        push(q, c)
-    }
     val start = sy * w + sx
     cost[start] = 1
-    push(start, 0)
+    buckets[0] = IntArray(4096).also { it[0] = start }
+    sizes[0] = 1
+    val neighbor = IntArray(4)
     var work = 0
-    for (bucket in 0 until 255) {
+    val last = maxLevel.coerceIn(0, 254)
+    for (bucket in 0..last) {
+        var list = buckets[bucket] ?: continue
         while (sizes[bucket] > 0) {
-            val p = buckets[bucket]!![--sizes[bucket]]
+            list = buckets[bucket]!!
+            val p = list[--sizes[bucket]]
             val x = p % w
-            if (x > 0) visit(p - 1, bucket)
-            if (x < w - 1) visit(p + 1, bucket)
-            if (p >= w) visit(p - w, bucket)
-            if (p < n - w) visit(p + w, bucket)
+            var count = 0
+            if (x > 0) neighbor[count++] = p - 1
+            if (x < w - 1) neighbor[count++] = p + 1
+            if (p >= w) neighbor[count++] = p - w
+            if (p < n - w) neighbor[count++] = p + w
+            for (k in 0 until count) {
+                val q = neighbor[k]
+                if (cost[q].toInt() != 0) continue
+                val c0 = px[q]
+                val a = c0 ushr 24
+                var d = a - sa; if (d < 0) d = -d
+                var e = ((((c0 shr 16) and 255) * a + 128) * 257 ushr 16) - sr; if (e < 0) e = -e; if (e > d) d = e
+                e = ((((c0 shr 8) and 255) * a + 128) * 257 ushr 16) - sg; if (e < 0) e = -e; if (e > d) d = e
+                e = (((c0 and 255) * a + 128) * 257 ushr 16) - sb; if (e < 0) e = -e; if (e > d) d = e
+                var c = if (d > bucket) d else bucket
+                if (c > 254) c = 254
+                cost[q] = (c + 1).toByte()
+                if (c > last) continue // never expanded at this level
+                var target = buckets[c]
+                if (target == null) { target = IntArray(1024); buckets[c] = target }
+                else if (sizes[c] == target.size) { target = target.copyOf(target.size * 2); buckets[c] = target }
+                target[sizes[c]++] = q
+            }
             if (++work and 0xfffff == 0 && cancelled()) return null
         }
         buckets[bucket] = null
@@ -101,9 +108,21 @@ private fun srcOver(src: Int, dst: Int): Int {
  */
 internal fun applyColorDrop(px: IntArray, cost: ByteArray, w: Int, h: Int, level: Int, color: Int, alphaLock: Boolean) {
     fun inside(i: Int) = (cost[i].toInt() and 255) <= level
+    // Only the filled area (plus its one-pixel edge) needs work.
+    var minX = w; var minY = h; var maxX = -1; var maxY = -1
     for (y in 0 until h) {
         val row = y * w
-        for (x in 0 until w) {
+        for (x in 0 until w) if ((cost[row + x].toInt() and 255) <= level) {
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            maxY = y
+        }
+    }
+    if (maxX < 0) return
+    for (y in (minY - 1).coerceAtLeast(0)..(maxY + 1).coerceAtMost(h - 1)) {
+        val row = y * w
+        for (x in (minX - 1).coerceAtLeast(0)..(maxX + 1).coerceAtMost(w - 1)) {
             val i = row + x
             val old = px[i]
             if (inside(i)) {
@@ -127,4 +146,48 @@ internal fun applyColorDrop(px: IntArray, cost: ByteArray, w: Int, h: Int, level
             }
         }
     }
+}
+
+/**
+ * PNG of unpremultiplied ARGB pixels, written with the fastest deflate level. Much quicker than
+ * Bitmap.compress on large canvases; the file is a little larger, and any PNG reader opens it.
+ */
+internal fun fastPng(px: IntArray, w: Int, h: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream(w * h / 8 + 1024)
+    val data = java.io.DataOutputStream(out)
+    fun chunk(type: String, body: ByteArray) {
+        data.writeInt(body.size)
+        val crc = java.util.zip.CRC32()
+        val t = type.toByteArray(Charsets.US_ASCII)
+        data.write(t); data.write(body)
+        crc.update(t); crc.update(body)
+        data.writeInt(crc.value.toInt())
+    }
+    data.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
+    chunk("IHDR", java.nio.ByteBuffer.allocate(13).putInt(w).putInt(h)
+        .put(8).put(6).put(0).put(0).put(0).array())
+    val compressed = java.io.ByteArrayOutputStream(w * h / 8 + 1024)
+    val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+    java.util.zip.DeflaterOutputStream(compressed, deflater, 1 shl 16).use { z ->
+        val line = ByteArray(1 + w * 4)
+        for (y in 0 until h) {
+            line[0] = 0
+            var o = 1
+            val row = y * w
+            for (x in 0 until w) {
+                val c = px[row + x]
+                if (c ushr 24 == 0) { line[o] = 0; line[o + 1] = 0; line[o + 2] = 0; line[o + 3] = 0 }
+                else {
+                    line[o] = (c shr 16).toByte(); line[o + 1] = (c shr 8).toByte()
+                    line[o + 2] = c.toByte(); line[o + 3] = (c ushr 24).toByte()
+                }
+                o += 4
+            }
+            z.write(line)
+        }
+    }
+    deflater.end()
+    chunk("IDAT", compressed.toByteArray())
+    chunk("IEND", ByteArray(0))
+    return out.toByteArray()
 }

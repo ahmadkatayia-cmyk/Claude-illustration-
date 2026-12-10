@@ -755,7 +755,15 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var ready = false
         var commitWhenReady = false
         var prepareMs = 0L
+        var renderMs = 0L
+        var reused = false
+        var rasterW = 0
+        var rasterH = 0
     }
+
+    /** The active layer's pixels left by the last fill, so Continue filling skips rendering the layer. */
+    private class FillPixels(val strokes: List<Stroke>, val image: LayerImage, val pixels: IntArray)
+    private var fillPixels: FillPixels? = null
 
     /** Threshold in percent; the activity loads and saves it. */
     var fillThreshold = 40
@@ -886,23 +894,31 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val session = DropSession(state.active, layer, if (colorDragging) dragColor else color or 0xff000000.toInt(),
             layer.alphaLock, w, h, dx.toInt().coerceIn(0, w - 1), dy.toInt().coerceIn(0, h - 1))
         session.commitWhenReady = commit
+        current?.bitmap?.let { session.rasterW = it.width; session.rasterH = it.height }
+        val cached = fillPixels?.takeIf { it.strokes === layer.strokes && it.image === layer.image && it.pixels.size == w * h }
+        fillPixels = null
+        val maxLevel = if (commit) dropLevel(fillThreshold) else 254
         drop = session
         dropBakeWasPaused = bakingPaused
         bakingPaused = true
         fillExecutor.execute {
             val started = SystemClock.uptimeMillis()
             try {
-                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                drawVectorLayer(Canvas(bitmap), session.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
-                    isolated = bitmap, documentWidth = w, documentHeight = h, shouldCancel = { session.cancelled })
-                val pixels = IntArray(w * h)
-                bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-                bitmap.recycle()
+                val pixels = if (cached != null) {
+                    session.reused = true
+                    cached.pixels
+                } else {
+                    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    drawVectorLayer(Canvas(bitmap), session.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+                        isolated = bitmap, documentWidth = w, documentHeight = h, shouldCancel = { session.cancelled })
+                    IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h); bitmap.recycle() }
+                }
+                session.pixels = pixels
+                session.renderMs = SystemClock.uptimeMillis() - started
                 if (session.cancelled) return@execute
-                val cost = colorDropCosts(pixels, w, h, session.seedX, session.seedY) { session.cancelled }
+                val cost = colorDropCosts(pixels, w, h, session.seedX, session.seedY, maxLevel) { session.cancelled }
                     ?: return@execute
                 val preview = dropPreviewBitmap(cost, w, h)
-                session.pixels = pixels
                 session.cost = cost
                 session.prepareMs = SystemClock.uptimeMillis() - started
                 post {
@@ -939,32 +955,63 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         dropBusy = true
         fillExecutor.execute {
             val started = SystemClock.uptimeMillis()
+            var pngMs = 0L
+            var raster: Bitmap? = null
             val image = try {
                 applyColorDrop(pixels, cost, session.w, session.h, dropLevel(percent), session.color, session.alphaLock)
-                val bitmap = Bitmap.createBitmap(pixels, session.w, session.h, Bitmap.Config.ARGB_8888)
-                val out = ByteArrayOutputStream(session.w * session.h / 4)
-                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                bitmap.recycle()
-                if (ok) LayerImage(out.toByteArray()) else null
+                val pngStart = SystemClock.uptimeMillis()
+                val png = fastPng(pixels, session.w, session.h)
+                pngMs = SystemClock.uptimeMillis() - pngStart
+                // The layer raster at display size, so the canvas does not decode the new PNG again.
+                if (session.rasterW > 0) raster = try {
+                    val full = Bitmap.createBitmap(pixels, session.w, session.h, Bitmap.Config.ARGB_8888)
+                    if (full.width == session.rasterW && full.height == session.rasterH) full
+                    else Bitmap.createScaledBitmap(full, session.rasterW, session.rasterH, true).also { full.recycle() }
+                } catch (_: OutOfMemoryError) { null }
+                LayerImage(png)
             } catch (_: OutOfMemoryError) { null }
             val applyMs = SystemClock.uptimeMillis() - started
             post {
                 dropBusy = false
                 val stillSame = drop === session && history.state.layers.getOrNull(session.index) === session.source
                 if (image != null && stillSame) {
-                    change { history.fillLayer(session.index, image) }
-                    fillStatus("ColorDrop $percent% · prepare ${session.prepareMs} ms · fill $applyMs ms")
+                    val strokes = emptyList<Stroke>()
+                    change {
+                        history.fillLayer(session.index, image, strokes).also { done ->
+                            if (done) raster?.let { seedFillRaster(strokes, image, it) }
+                        }
+                    }
+                    fillPixels = FillPixels(strokes, image, pixels)
+                    fillStatus("ColorDrop $percent% · prepare ${session.prepareMs} ms" +
+                        (if (session.reused) " (layer reused)" else " (layer ${session.renderMs} ms)") +
+                        " · fill $applyMs ms (png $pngMs ms)")
                     if (!fillMode) { fillMode = true; fillModeChanged(true) }
                 } else if (image == null) fillStatus("ColorDrop: could not fill (memory)")
+                raster?.recycle()
+                session.pixels = null
                 if (drop === session) cancelDrop()
             }
         }
         invalidate()
     }
 
+    private fun seedFillRaster(strokes: List<Stroke>, image: LayerImage, bitmap: Bitmap) {
+        if (layerStack == null || layerRastersDisabled) return
+        try {
+            val copy = bitmap.copy(Bitmap.Config.HARDWARE, false) ?: bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+            layerRasters.put(strokes, image, copy, rasterBytes(copy))
+        } catch (_: OutOfMemoryError) {
+        }
+    }
+
     private fun cancelDrop() {
         val session = drop ?: return
         session.cancelled = true
+        // An unused drop leaves the layer unchanged, so its pixels stay good for the next one.
+        val pixels = session.pixels
+        val layer = history.state.layers.getOrNull(session.index)
+        if (pixels != null && session.reused && !dropBusy && layer === session.source && layer.image != null)
+            fillPixels = FillPixels(layer.strokes, layer.image, pixels)
         drop = null
         dropAdjusting = false
         session.preview?.recycle()
