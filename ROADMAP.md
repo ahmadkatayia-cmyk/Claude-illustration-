@@ -48,3 +48,29 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0.35.4, 48 layers | 63 (read-back waited for: benchmark selects every frame) | 1.3 | 1.1 | 308, layers ready 4406; pan/zoom 15.7 ms |
 | 0.35.5, 48 layers | 64 (finishStroke still waited for the read-back) | 1.4 | 1.4 | 291, layers ready 4061; pan/zoom 16.1 ms, app memory 73 MB |
 | **0.35.6, 48 layers** | **0.7** | **0.9** | **1.1** | 285, layers ready 4045; **pan/zoom 15.6 ms, app memory 72 MB, 0 memory warnings, layer limit 64** |
+
+## Phase 5: adjustments and filters (Procreate's full set as the target)
+
+UI: the Adjustments button opens a bottom dock of icon + name tiles (scrolls on phones, fits on tablets),
+the user's design. Choosing one shows only its controls above the dock with Cancel/Apply; sliding a
+finger across the canvas changes the main value; holding on the canvas shows the image before.
+Only finished tools are listed. Each applies to the active layer or the selection, and respects alpha lock.
+
+| # | Tool | Kind | Controls | Status |
+|---|---|---|---|---|
+| 1 | Hue, Saturation, Brightness | color | three sliders | ⬜ 0.46 |
+| 2 | Gaussian Blur | filter | amount (drag on canvas) | ⬜ 0.46 |
+| 3 | Curves | color | Gamma (all) and R/G/B curves, histogram | ⬜ |
+| 4 | Sharpen | filter | amount | ⬜ |
+| 5 | Color Balance | color | cyan–red, magenta–green, yellow–blue for shadows / midtones / highlights | ⬜ |
+| 6 | Gradient Map | color | gradient from dark to light, presets, editable stops | ⬜ |
+| 7 | Motion Blur | filter | amount and direction (drag sets the angle) | ⬜ |
+| 8 | Perspective Blur | filter | Positional (point) or Directional, focal point, amount | ⬜ |
+| 9 | Noise | filter | Clouds / Billows / Ridges, scale, octaves, turbulence | ⬜ |
+| 10 | Bloom | filter | amount, transition, size, burn | ⬜ |
+| 11 | Glitch | filter | Artifact / Wave / Signal / Diverge, amount, block size, zoom | ⬜ |
+| 12 | Halftone | filter | Full Color / Screen Print / Newspaper, dot size | ⬜ |
+| 13 | Chromatic Aberration | filter | Perspective (focal point) or Displace, amount, transparency, falloff | ⬜ |
+| 14 | Liquify | warp | Push, Twirl right/left, Pinch, Expand, Crystals, Edge, Reconstruct, Adjust, Reset; size, pressure, distortion, momentum | ⬜ |
+| 15 | Clone | paint | source point, any brush | ⬜ |
+| — | Pencil mode | all except Liquify and Clone | paint the adjustment on with the S Pen instead of the whole layer | ⬜ |
