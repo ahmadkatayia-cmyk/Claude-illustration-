@@ -1,0 +1,61 @@
+package com.creatiq.penprobe
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+
+internal fun deviceRamBytes(context: Context): Long =
+    ActivityManager.MemoryInfo().also {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
+    }.totalMem
+
+/** Marks a cache entry as a mask raster rather than a layer raster. */
+internal object MaskKey
+
+/**
+ * Rasters keyed by object identity: a layer by (strokes, image) and a mask by (mask strokes, MaskKey).
+ * Immutable document lists make identity a precise "unchanged" test. Least recently used entries are
+ * dropped first. Entries are never recycled here: a hardware display list may still draw them.
+ */
+internal class IdentityRasterCache<T>(private val budget: Long) {
+    private class Entry<T>(val a: Any, val b: Any?, val bytes: Long, val item: T, var used: Long)
+    private val entries = ArrayList<Entry<T>>()
+    private var clock = 0L
+    var hits = 0
+    val size get() = entries.size
+    val bytes get() = entries.sumOf { it.bytes }
+    val capacity get() = budget
+
+    fun get(a: Any, b: Any?): T? {
+        val hit = entries.firstOrNull { it.a === a && it.b === b } ?: return null
+        hit.used = ++clock
+        hits++
+        return hit.item
+    }
+
+    fun put(a: Any, b: Any?, item: T, bytes: Long) {
+        entries.removeAll { it.a === a && it.b === b }
+        while (entries.isNotEmpty() && this.bytes + bytes > budget) {
+            entries.removeAt(entries.indices.minBy { entries[it].used })
+        }
+        entries.add(Entry(a, b, bytes, item, ++clock))
+    }
+
+    /** Keep only rasters whose layer content or mask still exists in [layers]. */
+    fun retain(layers: List<SketchLayer>) {
+        entries.removeAll { e ->
+            layers.none { l ->
+                if (e.b === MaskKey) l.mask === e.a else l.strokes === e.a && l.image === e.b
+            }
+        }
+    }
+
+    fun clear() = entries.clear()
+}
+
+/** One drawable layer of the GPU stack. The active layer is drawn live from the editor bitmap. */
+internal class StackMember(val active: Boolean, val raster: Bitmap?, val mask: Bitmap?,
+                           val alpha: Int, val clipped: Boolean)
+
+/** A base layer and the layers clipped to it, blended as one unit with the base opacity. */
+internal class StackGroup(val activeIsBase: Boolean, val baseAlpha: Int, val members: List<StackMember>)

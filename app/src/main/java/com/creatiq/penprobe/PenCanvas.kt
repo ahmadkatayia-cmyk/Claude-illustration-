@@ -298,6 +298,13 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var belowStack: List<StackItem>? = null
     private var aboveStack: List<StackItem>? = null
     private val stackPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // Layer stack: every layer and mask is its own raster; clipping, masks and opacity are applied
+    // on the hardware canvas each frame. Falls back to the band pipeline if rasters cannot be held.
+    private val layerStackMode = true
+    private val layerRasters = IdentityRasterCache<Buffer>(rasterCacheBudget(deviceRamBytes(context)))
+    private var layerRastersDisabled = false
+    private var layerStack: List<StackGroup>? = null
+    private val stackClipPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
     private val rasterGroupPaint = Paint()
     private var rasterGroupHits = 0
     private var captureRasterGroups = false
@@ -442,6 +449,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             upperCheckpointDisabled = false
             low = null
             belowStack = null
+            layerStack = null
+            layerRasters.clear()
             current = Buffer(w, h)
             currentStrokes = null
             currentImage = null
@@ -470,9 +479,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.scale(scale, scale)
         canvas.clipRect(documentBounds)
         canvas.drawRect(documentBounds, paper)
-        belowStack?.let { drawStack(canvas, it) } ?: low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
         val active = history.state.layer
         val alpha = if (active.visible) layerAlpha(layerOpacityDraft ?: active.opacity) else 0
+        val stack = layerStack
+        if (stack != null) {
+            drawLayerStack(canvas, stack, alpha)
+            drawMarquee(canvas)
+            canvas.restore()
+            drawTransformHandles(canvas)
+            return
+        }
+        belowStack?.let { drawStack(canvas, it) } ?: low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
         val plan = rendered
         if (plan?.grouped != true) {
             drawCurrent(canvas, alpha, clipped = false)
@@ -499,6 +516,140 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         drawMarquee(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
+    }
+
+    private fun drawLayerStack(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
+        for (group in stack) {
+            val groupAlpha = if (group.activeIsBase) activeAlpha else group.baseAlpha
+            if (groupAlpha <= 0) continue
+            val only = group.members.singleOrNull()
+            if (only != null && only.mask == null) {
+                if (only.active) drawCurrent(canvas, groupAlpha, clipped = false)
+                else only.raster?.let {
+                    stackPaint.alpha = groupAlpha
+                    canvas.drawBitmap(it, null, displayBounds, stackPaint)
+                }
+                continue
+            }
+            groupDisplayPaint.alpha = groupAlpha
+            val saved = canvas.saveLayer(documentBounds, groupDisplayPaint)
+            for (member in group.members) {
+                if (member.active) {
+                    drawCurrent(canvas, if (member.clipped) activeAlpha else 255, clipped = member.clipped)
+                    continue
+                }
+                val raster = member.raster ?: continue
+                val mask = member.mask
+                if (mask == null) {
+                    val paint = if (member.clipped) stackClipPaint else stackPaint
+                    paint.alpha = member.alpha
+                    canvas.drawBitmap(raster, null, displayBounds, paint)
+                } else {
+                    // Isolate so the mask only removes this layer's pixels.
+                    val isolated = if (member.clipped) {
+                        stackClipPaint.alpha = member.alpha
+                        canvas.saveLayer(documentBounds, stackClipPaint)
+                    } else canvas.saveLayer(documentBounds, null)
+                    stackPaint.alpha = 255
+                    canvas.drawBitmap(raster, null, displayBounds, stackPaint)
+                    canvas.drawBitmap(mask, null, displayBounds, maskDisplayPaint)
+                    canvas.restoreToCount(isolated)
+                }
+            }
+            canvas.restoreToCount(saved)
+        }
+    }
+
+    private fun renderLayerRaster(a: Any, b: Any?, density: Int, draw: (Buffer) -> Unit): Buffer? {
+        layerRasters.get(a, b)?.let { return it }
+        val base = current ?: return null
+        return try {
+            val buffer = Buffer(base.bitmap.width, base.bitmap.height)
+            buffer.bitmap.density = density
+            draw(buffer)
+            layerRasters.put(a, b, buffer, buffer.bitmap.allocationByteCount.toLong())
+            buffer
+        } catch (_: OutOfMemoryError) {
+            layerRasters.clear()
+            layerRastersDisabled = true
+            null
+        }
+    }
+
+    private fun maskRaster(mask: List<Stroke>, density: Int): Buffer? = renderLayerRaster(mask, MaskKey, density) { buffer ->
+        buffer.bitmap.eraseColor(Color.BLACK)
+        val c = buffer.canvas
+        val save = c.save()
+        clipWork(c)
+        drawVectorLayer(c, SketchLayer(strokes = mask), maskBrush, workScale, 0f, 0f)
+        c.restoreToCount(save)
+    }
+
+    /** Keep the outgoing active layer's live pixels so it never has to be replayed. */
+    private fun seedLayerRaster() {
+        val strokes = currentStrokes ?: return
+        val source = current ?: return
+        val image = currentImage
+        val state = history.state
+        if (state.layer.strokes === strokes && state.layer.image === image) return
+        if (strokes.isEmpty() && image == null) return
+        if (state.layers.none { it.strokes === strokes && it.image === image }) return
+        if (layerRasters.get(strokes, image) != null) return
+        try {
+            val copy = Buffer(source.bitmap.width, source.bitmap.height)
+            copy.bitmap.density = source.bitmap.density
+            copy.canvas.drawBitmap(source.bitmap, 0f, 0f, checkpointCopyPaint)
+            layerRasters.put(strokes, image, copy, copy.bitmap.allocationByteCount.toLong())
+        } catch (_: OutOfMemoryError) {
+            layerRasters.clear()
+            layerRastersDisabled = true
+        }
+    }
+
+    private fun restoreFromLayerRaster(middle: Buffer, layer: SketchLayer?): Boolean {
+        if (layer == null || layerStack == null) return false
+        val raster = layerRasters.get(layer.strokes, layer.image) ?: return false
+        if (raster.bitmap.width != middle.bitmap.width || raster.bitmap.height != middle.bitmap.height) return false
+        middle.canvas.drawBitmap(raster.bitmap, 0f, 0f, checkpointCopyPaint)
+        return true
+    }
+
+    /** Build the per-layer draw plan, rendering any missing raster once. Null means use the band pipeline. */
+    private fun prepareLayerStack(density: Int): List<StackGroup>? {
+        if (!layerStackMode || layerRastersDisabled) return null
+        val base = current ?: return null
+        val state = history.state
+        val perRaster = base.bitmap.width.toLong() * base.bitmap.height * 4
+        val needed = state.layers.withIndex().sumOf { (i, l) ->
+            if (i == state.active || !l.drawsInk()) 0L else perRaster * (if (l.mask.isNullOrEmpty()) 1 else 2)
+        }
+        if (needed > layerRasters.capacity) return null
+        seedLayerRaster()
+        layerRasters.retain(state.layers)
+        val plan = ArrayList<StackGroup>()
+        for (group in clipGroups(state.layers)) {
+            val baseLayer = group.base
+            if (!baseLayer.visible) continue
+            val activeIsBase = group.first == state.active
+            if (!activeIsBase && !baseLayer.drawsInk()) continue
+            val members = ArrayList<StackMember>(1 + group.children.size)
+            for ((offset, layer) in (listOf(baseLayer) + group.children).withIndex()) {
+                val clipped = offset > 0
+                if (group.first + offset == state.active) {
+                    members += StackMember(true, null, null, 0, clipped)
+                    continue
+                }
+                if (!layer.drawsInk()) continue
+                val raster = renderLayerRaster(layer.strokes, layer.image, density) {
+                    bandReplay.rawInto(it, layer, masked = false)
+                } ?: return null
+                val mask = layer.mask?.takeIf { it.isNotEmpty() }?.let { maskRaster(it, density) ?: return null }
+                members += StackMember(false, raster.bitmap, mask?.bitmap,
+                    if (clipped) layerAlpha(layer.opacity) else 255, clipped)
+            }
+            plan += StackGroup(activeIsBase, layerAlpha(baseLayer.opacity), members)
+        }
+        return plan
     }
 
     private fun drawCurrent(canvas: Canvas, alpha: Int, clipped: Boolean) {
@@ -1077,6 +1228,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         upperCheckpointGroups = emptyList()
         rasterGroups.clear()
         rasterGroupsDisabled = false
+        layerRasters.clear()
+        layerRastersDisabled = false
     }
 
     fun cancelLowerWarmup() {
@@ -1286,14 +1439,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun residentBufferBytes() = listOfNotNull(low, current, high, liveStroke, clipUnderlay, clipOverlay, currentMask)
-        .sumOf { it.bitmap.allocationByteCount.toLong() } + lowerCheckpointBytes() + upperCheckpointBytes() + rasterGroups.bytes
+        .sumOf { it.bitmap.allocationByteCount.toLong() } + lowerCheckpointBytes() + upperCheckpointBytes() + rasterGroups.bytes +
+        layerRasters.bytes
 
     private fun lowerCheckpointBytes() = lowerCheckpoint?.bitmap?.allocationByteCount?.toLong() ?: 0L
     private fun upperCheckpointBytes() = upperCheckpoint?.bitmap?.allocationByteCount?.toLong() ?: 0L
 
     private fun mib(bytes: Long) = String.format(Locale.US, "%.1f MiB", bytes / 1048576.0)
 
-    fun renderBufferSummary(): String = "GPU stack: " + (if (belowStack != null || aboveStack != null)
+    fun renderBufferSummary(): String = "Layer stack: " + (layerStack?.let { "${it.sumOf { g -> g.members.size }} layers in ${it.size} groups · ${layerRasters.size} rasters" } ?: "off") + "\n" +
+        "GPU bands: " + (if (belowStack != null || aboveStack != null)
         "${belowStack?.size ?: 0} below · ${aboveStack?.size ?: 0} above" else "off") + "\n" +
         "Render buffers: ${mib(residentBufferBytes())} · " +
         "Last rebuild scratch: ${mib(lastRenderMemory?.scratchBytes ?: 0L)}"
@@ -1344,9 +1499,21 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         seedActiveRaster(before)
         var belowReused = 0
         var aboveReused = 0
+        layerRasters.hits = 0
         ComposeBuffers(w, h).use { workspace ->
             mark(1)
             val density = middle.bitmap.density
+            val stack = prepareLayerStack(density)
+            layerStack = stack
+            if (stack != null) {
+                // The layer stack replaces every merged band and clip companion.
+                low = null; high = null; belowStack = null; aboveStack = null
+                clipUnderlay = null; clipOverlay = null
+                rasterGroups.clear()
+                belowReused = now.below.size
+                aboveReused = now.above.size
+                mark(2); mark(3); mark(4)
+            } else {
             belowStack = stackRasters(now.below, w, h, density, workspace)
             if (belowStack != null) {
                 low = null
@@ -1375,12 +1542,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             mark(3)
             prepareClipCompanions(now, before, middle, workspace)
             mark(4)
+            }
             val strokes = now.middle?.strokes.orEmpty()
             // drawCurrent already gates visibility; keep the raw pixels alive while hidden.
             val visible = history.state.layer.visible
             when (val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full else planActiveReplay(currentStrokes, strokes, visible)) {
                 ActiveReplay.Keep -> Unit
-                ActiveReplay.Full -> if (!restoreActiveRaster(middle, now.middle)) renderMiddle(middle, now.middle)
+                ActiveReplay.Full -> if (!restoreFromLayerRaster(middle, now.middle) &&
+                    !restoreActiveRaster(middle, now.middle)) renderMiddle(middle, now.middle)
                 is ActiveReplay.Repair -> repairMiddle(now.middle, replay.removed.bounds)
                 is ActiveReplay.Append -> {
                     val save = middle.canvas.save()
@@ -1404,7 +1573,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return times?.let {
             LayerRebuildTiming(it[2] - it[1], it[3] - it[2], it[5] - it[4],
                 (it[1] - it[0]) + (it[4] - it[3]), belowReused, now.below.size,
-                aboveReused, now.above.size, rasterGroupHits, rasterGroups.size)
+                aboveReused, now.above.size,
+                if (layerStack != null) layerRasters.hits else rasterGroupHits,
+                if (layerStack != null) layerRasters.size else rasterGroups.size)
         }
     }
 
@@ -1450,6 +1621,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         // a hardware display list may still be using them.
         low = null
         belowStack = null
+        layerStack = null
+        layerRasters.clear()
         current = null
         high = null
         aboveStack = null

@@ -9,7 +9,7 @@ import android.view.Choreographer
 import java.util.Locale
 
 /** One measured step: [work] runs on the UI thread and its duration is recorded. */
-internal class BenchmarkStep(val group: String, val label: String, val work: () -> Unit)
+internal class BenchmarkStep(val group: String, val label: String, val work: () -> LayerRebuildTiming?)
 
 /**
  * Runs steps one per frame so each result includes a real chance to draw.
@@ -20,12 +20,14 @@ internal class StressBenchmark(
     private val onProgress: (done: Int, total: Int) -> Unit,
     private val onFinished: (List<Result>) -> Unit
 ) {
-    class Result(val group: String, val label: String, val workNs: Long, val frameNs: Long)
+    class Result(val group: String, val label: String, val workNs: Long, val frameNs: Long,
+                 val phases: LayerRebuildTiming?)
 
     private val results = ArrayList<Result>(steps.size)
     private var index = 0
     private var stepStart = 0L
     private var pendingWork = 0L
+    private var pendingPhases: LayerRebuildTiming? = null
     @Volatile private var cancelled = false
 
     fun start() {
@@ -39,7 +41,8 @@ internal class StressBenchmark(
         if (cancelled) return
         if (index > 0) {
             val step = steps[index - 1]
-            results += Result(step.group, step.label, pendingWork, SystemClock.elapsedRealtimeNanos() - stepStart)
+            results += Result(step.group, step.label, pendingWork, SystemClock.elapsedRealtimeNanos() - stepStart,
+                pendingPhases)
             onProgress(index, steps.size)
         }
         if (index == steps.size) {
@@ -48,7 +51,7 @@ internal class StressBenchmark(
         }
         val step = steps[index++]
         stepStart = SystemClock.elapsedRealtimeNanos()
-        step.work()
+        pendingPhases = step.work()
         pendingWork = SystemClock.elapsedRealtimeNanos() - stepStart
         Choreographer.getInstance().postFrameCallback(::next)
     }
@@ -99,7 +102,14 @@ internal object BenchmarkReport {
         }
         val slowest = results.sortedByDescending { it.workNs }.take(5)
         append("\nSlowest steps:\n")
-        for (r in slowest) append("  ").append(r.label).append(" · ").append(ms(r.workNs)).append(" ms\n")
+        for (r in slowest) {
+            append("  ").append(r.label).append(" · ").append(ms(r.workNs)).append(" ms\n")
+            r.phases?.let {
+                append("    layers ").append(ms(it.belowNs + it.aboveNs)).append(" · active ").append(ms(it.activeNs))
+                    .append(" · mask/setup ").append(ms(it.masksAndClipsNs))
+                    .append(" · cache hits ").append(it.rasterGroupHits).append('/').append(it.rasterGroupsHeld).append('\n')
+            }
+        }
         append("\nMemory before:\n").append(memoryBefore).append("\n\nMemory after:\n").append(memory(context))
         append("\n").append(buffers)
     }
