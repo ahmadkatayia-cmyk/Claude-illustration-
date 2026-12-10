@@ -325,6 +325,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** Progress of an open: done/total rasters, and total time once done == total. */
     var layerLoadProgress: (done: Int, total: Int, ms: Long) -> Unit = { _, _, _ -> }
     val layersLoading get() = loadingLayers
+    val layerLimit get() = history.layerLimit
 
     /** Run [action] once every layer of the open document is on screen (immediately if already so). */
     fun whenLayersLoaded(action: (Long) -> Unit) {
@@ -636,6 +637,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             layerStack = null
             layerRasters.clear()
             current = Buffer(w, h)
+            // Every painted layer needs one raster of this size on screen: the budget sets the layer limit.
+            history.layerLimit = (layerRasters.capacity / (w.toLong() * h * 4)).toInt()
+                .coerceIn(MIN_LAYER_LIMIT, MAX_LAYERS)
             currentStrokes = null
             currentImage = null
             currentMask = null

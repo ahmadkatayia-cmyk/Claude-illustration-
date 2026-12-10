@@ -9,7 +9,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 |---|---|---|
 | 0 | Targets and measurement: stress project, in-app benchmark | ✅ 0.27 |
 | 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
-| 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1 and 3 done (0.32–0.33) |
+| 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1, 3 and 4 done (0.32–0.34) |
 | 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping done (0.29–0.31); layer groups to do |
 | 4 | GPU brush engine and low-latency S Pen drawing | ⬜ |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
@@ -21,14 +21,15 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 1. ✅ Long stroke histories are baked into layer pixels in the background (0.32). Stroke and point limits stop blocking work.
 2. ⬜ Undo stored as changed pixels (tiles) instead of whole-layer states.
 3. ✅ Open projects in the background: layers render in parallel off the UI thread, the canvas shows as they arrive (0.33).
-4. ⬜ Raise the 16-layer limit based on device memory.
+4. ✅ The layer limit follows device memory and canvas size, up to 128 (0.34). About 61 layers for a 4K canvas on Note 9.
 5. ⬜ Tiles: layers split into blocks so empty areas cost nothing.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
-| Version | Select (jump) | Hide | Show | Open |
+| Version | Select (jump) | Hide | Show | Open (UI blocked) |
 |---|---|---|---|---|
 | 0.27 (start) | 804 | 1908 | 787 | — |
 | 0.28 layer cache | 40 | 37 | 17 | 3146 |
 | 0.29 GPU bands | 2.9 | 1.3 | 1.0 | 3006 |
 | 0.30.1 per-layer GPU stack | 2.7 | 7.3 | 7.4 | 3021 |
+| 0.33 background open | 2.6 | 7.2 | 8.3 | 290 (screen free), layers ready 1060 |

@@ -100,7 +100,7 @@ internal const val RASTER_GROUP_CACHE_COUNT = 64
 
 /** Cache budget for per-group rasters: a share of device RAM, kept within safe bounds. */
 internal fun rasterCacheBudget(deviceRamBytes: Long): Long =
-    (deviceRamBytes / 16).coerceIn(48L * 1024 * 1024, 384L * 1024 * 1024)
+    (deviceRamBytes / 12).coerceIn(48L * 1024 * 1024, 640L * 1024 * 1024)
 
 /**
  * Isolated group rasters (base opacity 100), reused instead of replaying strokes.

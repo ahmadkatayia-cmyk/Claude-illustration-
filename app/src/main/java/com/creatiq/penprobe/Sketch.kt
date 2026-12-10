@@ -9,7 +9,9 @@ internal data class Dot(val x: Float, val y: Float, val radius: Float, val force
 internal const val DEFAULT_INK = 0xff23273e.toInt()
 internal const val MAX_POINTS = 100_000
 internal const val MAX_ACTIONS = 1_500
-internal const val MAX_LAYERS = 16
+/** Hard cap for project files. The editor limit depends on device memory: see History.layerLimit. */
+internal const val MAX_LAYERS = 128
+internal const val MIN_LAYER_LIMIT = 16
 internal const val MAX_LAYER_NAME = 32
 private val LEGACY_LAYER_NAME = Regex("Layer [1-8]")
 
@@ -171,8 +173,11 @@ internal class LayerHistory {
     private fun nameAvailable(name: String, ignoreIndex: Int = -1): Boolean =
         state.layers.indices.none { i -> i != ignoreIndex && state.layers[i].name.equals(name, ignoreCase = true) }
 
+    /** How many layers this document may have on this device (set by the editor from its memory budget). */
+    var layerLimit = MIN_LAYER_LIMIT
+
     private fun insertAbove(layer: SketchLayer, afterIndex: Int = state.active): Boolean {
-        if (state.layers.size >= MAX_LAYERS) return false
+        if (state.layers.size >= layerLimit) return false
         val next = state.layers.toMutableList()
         // New independent layers go above the group so existing clipping links don't change.
         var target = afterIndex + 1
@@ -182,7 +187,7 @@ internal class LayerHistory {
     }
 
     fun addLayer(): Boolean {
-        if (state.layers.size >= MAX_LAYERS) return false
+        if (state.layers.size >= layerLimit) return false
         val unused = (1..MAX_LAYERS).first { nameAvailable("Layer $it") }
         return insertAbove(SketchLayer(name = "Layer $unused"))
     }
@@ -193,7 +198,7 @@ internal class LayerHistory {
         canRename(name) && edit { it.copy(name = name) }
 
     private fun insertCopy(source: SketchLayer, selection: SelectionMove? = null, sourceIndex: Int = state.active): Boolean {
-        if (state.layers.size >= MAX_LAYERS) return false
+        if (state.layers.size >= layerLimit) return false
         val sourceImage = source.image
         if (sourceImage != null && state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } + sourceImage.png.size > MAX_IMAGE_BYTES) return false
         val extra = if (selection == null) 0 else 1

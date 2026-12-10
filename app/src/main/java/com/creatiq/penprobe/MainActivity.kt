@@ -236,12 +236,12 @@ class MainActivity : Activity() {
         transformSelection = button(selectionToolbar, "Transform") { showSelectionTransform() }
         copySelection = button(selectionToolbar, "Copy to\nLayer") {
             val result = when {
-                drawing.layerState.layers.size >= MAX_LAYERS ->
-                    "No layer added: this project has all $MAX_LAYERS layers."
+                drawing.layerState.layers.size >= drawing.layerLimit ->
+                    "No layer added: ${drawing.layerLimit} layers is the most this canvas size allows on this device."
                 !drawing.canMoveSelection -> "Finish drawing a selection first."
                 !drawing.canCopySelection -> "Apply or cancel the move, then select an area to copy."
                 drawing.copySelectedArtwork() ->
-                    "New layer: ${drawing.layerState.layer.name} (${drawing.layerState.layers.size}/$MAX_LAYERS)"
+                    "New layer: ${drawing.layerState.layer.name} (${drawing.layerState.layers.size}/${drawing.layerLimit})"
                 else -> "No layer added: this copy exceeds the project limits."
             }
             status.text = result
@@ -585,7 +585,7 @@ class MainActivity : Activity() {
         actions += "New canvas from photo" to { pickGalleryFile(true) }
         actions += "Export…" to { chooseExport() }
         actions += "Fit canvas" to { drawing.fitCanvas(); status.text = "Canvas fitted to screen" }
-        actions += "Stress benchmark (4K · 16 layers)…" to { confirmStressBenchmark() }
+        actions += "Stress benchmark (4K)…" to { confirmStressBenchmark() }
         actions += "Brush & eraser settings" to { showBrushSettings() }
         if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) {
             actions += "Clear active layer…" to {
@@ -760,8 +760,8 @@ class MainActivity : Activity() {
 
         fun updateCapacity() {
             val n = drawing.layerState.layers.size
-            add.isEnabled = n < MAX_LAYERS
-            add.contentDescription = if (add.isEnabled) "Add layer, $n of $MAX_LAYERS used" else "Layer limit reached"
+            add.isEnabled = n < drawing.layerLimit
+            add.contentDescription = if (add.isEnabled) "Add layer, $n of ${drawing.layerLimit} used" else "Layer limit reached"
             add.background = gallerySurface(if (add.isEnabled) 0xff087bf2.toInt() else 0xff424853.toInt(), 13)
             val target = ((rowHeight + rowSpacing) * n).coerceAtMost(verticalLimit)
             if (scroll.layoutParams.height != target) scroll.layoutParams = scroll.layoutParams.apply { height = target }
@@ -947,7 +947,7 @@ class MainActivity : Activity() {
             val canDown = if (layer.clipped) index > 1 else index > 0
             if (canUp) items += "Move up" to { if (drawing.moveLayer(1)) { redraw(); scrollToActive() } }
             if (canDown) items += "Move down" to { if (drawing.moveLayer(-1)) { redraw(); scrollToActive() } }
-            if (state.layers.size < MAX_LAYERS) items += "Duplicate" to { duplicate(index) }
+            if (state.layers.size < drawing.layerLimit) items += "Duplicate" to { duplicate(index) }
             if (state.layers.size > 1) items += "Delete…" to { deletion(index, layer) }
             if (closeLayerOptions()) return
             val menuBody = column().apply {
@@ -1080,7 +1080,7 @@ class MainActivity : Activity() {
                     actions.addView(icon, LinearLayout.LayoutParams(0, rowHeight, 1f).apply { leftMargin = dp(4) })
                 }
                 actionTile(LayerGlyph.DUPLICATE, "Duplicate ${layer.name}", 0xff39424f.toInt(),
-                    state.layers.size < MAX_LAYERS) { duplicate(index) }
+                    state.layers.size < drawing.layerLimit) { duplicate(index) }
                 actionTile(LayerGlyph.DELETE, "Delete ${layer.name}", 0xffed4146.toInt(),
                     state.layers.size > 1) { drawing.layerState.layers.getOrNull(index)?.let { deletion(index, it) } }
                 entry.addView(image, LinearLayout.LayoutParams(dp(if (panelWidth < dp(300)) 58 else 82), dp(52)))
@@ -1142,16 +1142,18 @@ class MainActivity : Activity() {
     }
 
     private fun confirmStressBenchmark() {
-        AlertDialog.Builder(this).setTitle("Stress benchmark")
-            .setMessage("Opens a generated 3840×2160 project with 16 layers (clipping, opacity, erasing, moves), " +
-                "then selects, hides and shows every layer and measures each step. Takes about a minute. " +
-                "Keep the screen on and don't touch it while it runs.")
+        val counts = intArrayOf(16, 32, 48)
+        AlertDialog.Builder(this).setTitle("Stress benchmark · 3840×2160")
+            .setItems(counts.map { "$it layers" }.toTypedArray()) { _, which ->
+                replaceDraft("Replace the current canvas?") { runStressBenchmark(counts[which]) }
+            }
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Run") { _, _ -> replaceDraft("Replace the current canvas?") { runStressBenchmark() } }
             .show()
+        Toast.makeText(this, "Opens a generated project, then selects, hides and shows every layer. " +
+            "Don't touch the screen while it runs.", Toast.LENGTH_LONG).show()
     }
 
-    private fun runStressBenchmark() {
+    private fun runStressBenchmark(count: Int) {
         if (busy) return
         closeLayersPanel()
         colorPanel?.close()
@@ -1161,7 +1163,7 @@ class MainActivity : Activity() {
         lastOpenTiming = null
         val memoryBefore = BenchmarkReport.memory(this)
         drawing.bakingPaused = true
-        val sketch = stressProject(MAX_LAYERS)
+        val sketch = stressProject(count)
         val openStart = SystemClock.elapsedRealtimeNanos()
         val opened = drawing.openSketch(sketch, measurePhases = true)
         val openNs = SystemClock.elapsedRealtimeNanos() - openStart
@@ -1194,6 +1196,7 @@ class MainActivity : Activity() {
                 drawing.bakingPaused = false
                 val report = BenchmarkReport.build(this, "4K · $n layers", openNs, opened.phases, results,
                     "Layers ready (background, parallel): $layersReadyMs ms after open\n" +
+                    "Layer limit for this canvas on this device: ${drawing.layerLimit}\n" +
                     drawing.renderBufferSummary() + "\n" + drawing.rasterEventSummary(), memoryBefore)
                 showBenchmarkReport(report)
             })
