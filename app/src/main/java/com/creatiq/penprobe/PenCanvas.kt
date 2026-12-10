@@ -757,6 +757,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var prepareMs = 0L
         var renderMs = 0L
         var reused = false
+        var usedReference = false
         var rasterW = 0
         var rasterH = 0
         var map: DropCosts? = null
@@ -768,6 +769,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** The active layer's pixels left by the last fill, so Continue filling skips rendering the layer. */
     private class FillPixels(val strokes: List<Stroke>, val image: LayerImage, val pixels: IntArray)
     private var fillPixels: FillPixels? = null
+    /** The reference layer's pixels, kept while filling (it is read, never changed). */
+    private class RefPixels(val strokes: List<Stroke>, val image: LayerImage?, val pixels: IntArray)
+    private var refPixels: RefPixels? = null
+
+    private fun renderLayerPixels(layer: SketchLayer, w: Int, h: Int, cancelled: () -> Boolean): IntArray {
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        drawVectorLayer(Canvas(bitmap), layer.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+            isolated = bitmap, documentWidth = w, documentHeight = h, shouldCancel = cancelled)
+        return IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h); bitmap.recycle() }
+    }
+
+    fun toggleReference() = change { history.toggleReference() }
 
     /** Threshold in percent; the activity loads and saves it. */
     var fillThreshold = 40
@@ -842,6 +855,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun exitFillMode() {
         if (!fillMode) return
         fillMode = false
+        if (!dropBusy) { fillPixels = null; refPixels = null }
         removeCallbacks(dropHold)
         if (!dropBusy) cancelDrop()
         fillModeChanged(false)
@@ -902,6 +916,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val cached = fillPixels?.takeIf { it.strokes === layer.strokes && it.image === layer.image && it.pixels.size == w * h }
         fillPixels = null
         val maxLevel = if (commit) dropLevel(fillThreshold) else 254
+        val refLayer = state.layers.firstOrNull { it.reference }?.takeIf { it !== layer }
+        val refCached = refPixels?.takeIf { refLayer != null && it.strokes === refLayer.strokes &&
+            it.image === refLayer.image && it.pixels.size == w * h }
+        session.usedReference = refLayer != null
         drop = session
         dropBakeWasPaused = bakingPaused
         bakingPaused = true
@@ -911,16 +929,19 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 val pixels = if (cached != null) {
                     session.reused = true
                     cached.pixels
-                } else {
-                    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    drawVectorLayer(Canvas(bitmap), session.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
-                        isolated = bitmap, documentWidth = w, documentHeight = h, shouldCancel = { session.cancelled })
-                    IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h); bitmap.recycle() }
-                }
+                } else renderLayerPixels(session.source, w, h) { session.cancelled }
                 session.pixels = pixels
+                // With a reference layer, the edges come from its lines; the color still goes on this layer.
+                val edges = when {
+                    refLayer == null -> pixels
+                    refCached != null -> refCached.pixels
+                    else -> renderLayerPixels(refLayer, w, h) { session.cancelled }.also {
+                        post { refPixels = RefPixels(refLayer.strokes, refLayer.image, it) }
+                    }
+                }
                 session.renderMs = SystemClock.uptimeMillis() - started
                 if (session.cancelled) return@execute
-                val map = DropCosts(pixels, w, h, session.seedX, session.seedY)
+                val map = DropCosts(edges, w, h, session.seedX, session.seedY)
                 session.map = map
                 session.cost = map.cost
                 // First only what the current threshold fills, so the preview shows quickly.
@@ -1006,7 +1027,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         }
                     }
                     fillPixels = FillPixels(strokes, image, pixels)
-                    fillStatus("ColorDrop $percent% · prepare ${session.prepareMs} ms" +
+                    fillStatus((if (session.usedReference) "ColorDrop (reference) " else "ColorDrop ") +
+                        "$percent% · prepare ${session.prepareMs} ms" +
                         (if (session.reused) " (layer reused)" else " (layer ${session.renderMs} ms)") +
                         " · fill $applyMs ms (png $pngMs ms)")
                     if (!fillMode) { fillMode = true; fillModeChanged(true) }

@@ -1003,6 +1003,12 @@ class MainActivity : Activity() {
                 drawing.toggleAlphaLock()
                 redraw()
             }
+            items += (if (layer.reference) "Turn Reference off" else "Reference") to {
+                drawing.toggleReference()
+                status.text = if (drawing.layerState.layer.reference)
+                    "Reference: ColorDrop on other layers follows ${layer.name}" else "Reference off"
+                redraw()
+            }
             if (index > 0) items += (if (layer.clipped) "Remove Clipping Mask" else "Clipping Mask") to {
                 drawing.toggleClip()
                 redraw()
@@ -1088,6 +1094,7 @@ class MainActivity : Activity() {
                     val flags = listOfNotNull(
                         "Mask".takeIf { layer.mask != null },
                         "Alpha Lock".takeIf { layer.alphaLock },
+                        "Reference".takeIf { layer.reference },
                         "Clipping".takeIf { layer.clipped }
                     )
                     if (flags.isNotEmpty()) addView(label(flags.joinToString(" · ")).apply {

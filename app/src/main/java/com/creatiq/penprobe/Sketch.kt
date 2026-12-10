@@ -96,7 +96,9 @@ internal data class SketchLayer(
     val mask: List<Stroke>? = null,
     val alphaLock: Boolean = false,
     val image: LayerImage? = null,
-    val blend: LayerBlend = LayerBlend.NORMAL
+    val blend: LayerBlend = LayerBlend.NORMAL,
+    /** ColorDrop on any other layer follows this layer's lines. At most one layer is the reference. */
+    val reference: Boolean = false
 )
 internal fun SketchLayer.hasPixels() = image != null || strokes.isNotEmpty()
 internal const val MAX_IMAGE_BYTES = 192 * 1024 * 1024
@@ -215,7 +217,7 @@ internal class LayerHistory {
             if (stem.lastOrNull()?.isHighSurrogate() == true) stem = stem.dropLast(1)
             val name = stem.trimEnd() + suffix
             if (nameAvailable(name)) {
-                val copy = if (selection == null) source.copy(name = name) else source.copy(
+                val copy = if (selection == null) source.copy(name = name, reference = false) else source.copy(reference = false,
                     name = name, alphaLock = false,
                     strokes = source.strokes + Stroke(emptyList(), selection = selection, retainSelection = true))
                 return insertAbove(copy, sourceIndex)
@@ -284,6 +286,14 @@ internal class LayerHistory {
     fun toggle(index: Int = state.active) = edit(index) { it.copy(visible = !it.visible) }
     fun clear() = !state.layer.alphaLock && edit { it.copy(strokes = emptyList(), image = null) }
     fun toggleAlphaLock() = edit { it.copy(alphaLock = !it.alphaLock) }
+    fun toggleReference(): Boolean {
+        val on = !state.layer.reference
+        val next = state.layers.mapIndexed { i, l ->
+            val want = on && i == state.active
+            if (l.reference == want) l else l.copy(reference = want)
+        }
+        return commit(state.copy(layers = next))
+    }
     fun setBlend(blend: LayerBlend): Boolean =
         blend != state.layer.blend && edit { it.copy(blend = blend) }
     fun setOpacity(percent: Int): Boolean =
@@ -360,9 +370,11 @@ internal object SketchCodec {
 
     private const val BLEND_MODES = 0x4352514A
 
+    private const val REFERENCE_LAYER = 0x4352514B
+
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..BLEND_MODES)
+        require(signature == LEGACY || signature in LAYERED..REFERENCE_LAYER)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -385,7 +397,8 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasBlend = sketch.layers.any { it.blend != LayerBlend.NORMAL }
+        val hasReference = sketch.layers.any { it.reference }
+        val hasBlend = hasReference || sketch.layers.any { it.blend != LayerBlend.NORMAL }
         val hasPhoto = hasBlend || sketch.layers.any { it.image != null }
         require(sketch.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } <= MAX_IMAGE_BYTES)
         val hasLock = hasPhoto || hasCopy || hasCompound || sketch.layers.any { it.alphaLock || it.strokes.any(Stroke::alphaLocked) }
@@ -398,6 +411,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasReference -> REFERENCE_LAYER
             hasBlend -> BLEND_MODES
             hasPhoto -> PHOTO_LAYER
             hasCopy -> SELECTION_COPY
@@ -480,6 +494,7 @@ internal object SketchCodec {
             if (hasClip) out.writeBoolean(layer.clipped)
             if (hasLock) out.writeBoolean(layer.alphaLock)
             if (hasBlend) out.writeByte(layer.blend.id)
+            if (hasReference) out.writeBoolean(layer.reference)
             if (hasPhoto) {
                 val png = layer.image?.png
                 out.writeInt(png?.size ?: 0)
@@ -499,7 +514,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -511,7 +526,7 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasPhotoLayers = signature == PHOTO_LAYER || signature == BLEND_MODES
+        val hasPhotoLayers = signature == PHOTO_LAYER || signature == BLEND_MODES || signature == REFERENCE_LAYER
         val hasLock = signature == ALPHA_LOCK || signature == COMPOUND_SELECTION || signature == SELECTION_COPY || hasPhotoLayers
         val hasMask = signature == MASKS || hasLock
         val hasClip = signature == CLIPPING || hasMask
@@ -529,7 +544,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -616,8 +631,9 @@ internal object SketchCodec {
                 val clipped = hasClip && input.readBoolean()
                 require(it != 0 || !clipped)
                 val alphaLock = hasLock && input.readBoolean()
-                val blend = if (signature == BLEND_MODES) requireNotNull(LayerBlend.fromId(input.readUnsignedByte()))
-                    else LayerBlend.NORMAL
+                val blend = if (signature == BLEND_MODES || signature == REFERENCE_LAYER)
+                    requireNotNull(LayerBlend.fromId(input.readUnsignedByte())) else LayerBlend.NORMAL
+                val reference = signature == REFERENCE_LAYER && input.readBoolean()
                 val color = if (signature == LAYERED) input.readInt() else DEFAULT_INK
                 require(color ushr 24 == 255)
                 val image = if (hasPhotoLayers) {
@@ -634,8 +650,9 @@ internal object SketchCodec {
                 val strokes = readStrokes(color)
                 val mask = if (hasMask && input.readBoolean())
                     readStrokes().also { require(it.all(Stroke::validMaskStroke)) } else null
-                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image, blend)
+                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image, blend, reference)
             }.also { layers ->
+                require(layers.count { it.reference } <= 1)
                 require(layers.indices.all { i -> (0 until i).none { j ->
                     layers[i].name.equals(layers[j].name, ignoreCase = true)
                 } })
