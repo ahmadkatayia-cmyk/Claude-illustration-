@@ -2792,6 +2792,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (changed && target != history.state.active) maskShade = null
         changed
     }
+    fun moveLayersTo(first: Int, end: Int, below: Int, group: LayerGroup?, setGroup: Boolean) =
+        historyStep { history.moveTo(first, end, below, group, setGroup) }
     fun newGroup() = change { history.newGroup() }
     fun leaveGroup() = historyStep { history.leaveGroup() }
     fun renameGroup(id: Int, name: String) = change { history.renameGroup(id, name) }

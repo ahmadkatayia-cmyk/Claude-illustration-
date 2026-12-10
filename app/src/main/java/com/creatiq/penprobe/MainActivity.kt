@@ -782,7 +782,7 @@ class MainActivity : Activity() {
 
         val layerList = column()
         val scroll = ScrollView(this).apply {
-            addView(layerList)
+            addView(FrameLayout(this@MainActivity).apply { addView(layerList, FrameLayout.LayoutParams(-1, -2)) })
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
@@ -806,9 +806,147 @@ class MainActivity : Activity() {
         var revealed: LayerSwipeRow? = null
         lateinit var redraw: () -> Unit
 
+        // ---- Drag and drop: touch and hold a layer or folder, slide it, let go. ----
+        /** Panel rows top to bottom, matching layerList's children: a folder header is -(id), a layer its index. */
+        val rowIds = ArrayList<Int>()
+        val dropLine = View(this).apply {
+            background = galleryShape(0xff2f80ff.toInt(), 2)
+            visibility = View.GONE
+            elevation = dp(12).toFloat()
+        }
+        (layerList.parent as FrameLayout).addView(dropLine, FrameLayout.LayoutParams(-1, dp(4)))
+        class Drag(val owner: View, val row: View, val first: Int, val end: Int, val folder: Int,
+                   val startRawY: Float, val startScroll: Int) {
+            var lastRawY = startRawY
+            var below = Int.MIN_VALUE
+            var group: LayerGroup? = null
+            val dimmed = ArrayList<View>()
+        }
+        var drag: Drag? = null
+        var downRawY = 0f
+        fun dragMoved(d: Drag) {
+            d.row.translationY = d.lastRawY - d.startRawY + (scroll.scrollY - d.startScroll)
+            val at = IntArray(2).also { layerList.getLocationOnScreen(it) }
+            val y = d.lastRawY - at[1]
+            val state = drawing.layerState
+            fun inUnit(id: Int) = if (id >= 0) id in d.first until d.end else -id == d.folder
+            val candidates = (0 until layerList.childCount).filter { !inUnit(rowIds[it]) }
+            var slot = candidates.size
+            for ((k, child) in candidates.withIndex()) {
+                val v = layerList.getChildAt(child)
+                if (y < v.top + v.height / 2f) { slot = k; break }
+            }
+            val aboveId = candidates.getOrNull(slot - 1)?.let { rowIds[it] }
+            val belowId = candidates.getOrNull(slot)?.let { rowIds[it] }
+            // Directly above the row beneath; a folder header stands for its top layer.
+            d.below = when {
+                belowId == null -> -1
+                belowId >= 0 -> belowId
+                else -> state.layers.indexOfLast { it.group?.id == -belowId }
+            }
+            // The slot belongs to the folder of the row above it.
+            d.group = when {
+                aboveId == null -> null
+                aboveId < 0 -> state.layers.firstOrNull { it.group?.id == -aboveId }?.group
+                else -> state.layers.getOrNull(aboveId)?.group
+            }
+            val valid = d.folder == 0 || d.group == null
+            val lineY = candidates.getOrNull(slot)?.let { layerList.getChildAt(it).top - rowSpacing / 2f - dp(2) }
+                ?: candidates.lastOrNull()?.let { layerList.getChildAt(it).bottom + dp(1).toFloat() } ?: 0f
+            dropLine.translationY = lineY
+            dropLine.translationX = if (d.group != null && d.folder == 0) dp(20).toFloat() else 0f
+            dropLine.visibility = if (valid) View.VISIBLE else View.GONE
+        }
+
+        val edgeScroll = object : Runnable {
+            override fun run() {
+                val d = drag ?: return
+                val at = IntArray(2).also { scroll.getLocationOnScreen(it) }
+                val edge = dp(44)
+                val step = when {
+                    d.lastRawY < at[1] + edge -> -dp(10)
+                    d.lastRawY > at[1] + scroll.height - edge -> dp(10)
+                    else -> 0
+                }
+                if (step != 0) { scroll.scrollBy(0, step); dragMoved(d) }
+                scroll.postOnAnimation(this)
+            }
+        }
+
+        fun endDrag(drop: Boolean) {
+            val d = drag ?: return
+            drag = null
+            scroll.removeCallbacks(edgeScroll)
+            dropLine.visibility = View.GONE
+            d.row.animate().cancel()
+            d.row.translationY = 0f
+            d.row.scaleX = 1f; d.row.scaleY = 1f
+            d.row.elevation = 0f
+            d.dimmed.forEach { it.alpha = 1f }
+            d.owner.isPressed = false
+            if (drop && d.below != Int.MIN_VALUE && (d.folder == 0 || d.group == null)) {
+                val moved = drawing.moveLayersTo(d.first, d.end, d.below, d.group, setGroup = d.folder == 0)
+                if (moved) refreshButtons()
+            }
+            redraw()
+        }
+
+        /** Touches on a row's parts: while that row is being dragged, they move it. */
+        fun dragAware(view: View, event: MotionEvent): Boolean {
+            val d = drag
+            if (d == null || d.owner !== view) {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) downRawY = event.rawY
+                return false
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> { d.lastRawY = event.rawY; dragMoved(d) }
+                MotionEvent.ACTION_UP -> endDrag(true)
+                MotionEvent.ACTION_CANCEL -> endDrag(false)
+            }
+            return true
+        }
+
+        fun startDrag(owner: View, row: View, rowId: Int): Boolean {
+            if (drag != null) return false
+            closeLayerOptions()
+            revealed?.close()
+            val state = drawing.layerState
+            val first: Int
+            val end: Int
+            var folder = 0
+            if (rowId >= 0) {
+                val layer = state.layers.getOrNull(rowId) ?: return false
+                if (layer.clipped) { first = rowId; end = rowId + 1 }
+                else clipGroups(state.layers).first { rowId in it.first until it.end }.let { first = it.first; end = it.end }
+            } else {
+                folder = -rowId
+                val run = state.layers.indices.filter { state.layers[it].group?.id == folder }
+                if (run.isEmpty()) return false
+                first = run.first(); end = run.last() + 1
+            }
+            val d = Drag(owner, row, first, end, folder, downRawY, scroll.scrollY)
+            for (i in 0 until layerList.childCount) {
+                val id = rowIds[i]
+                val mine = if (id >= 0) id in first until end else -id == folder
+                if (mine && layerList.getChildAt(i) !== row) {
+                    d.dimmed += layerList.getChildAt(i)
+                    layerList.getChildAt(i).alpha = .3f
+                }
+            }
+            drag = d
+            owner.parent?.requestDisallowInterceptTouchEvent(true)
+            owner.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            row.elevation = dp(10).toFloat()
+            row.animate().scaleX(1.03f).scaleY(1.03f).setDuration(120).start()
+            scroll.postOnAnimation(edgeScroll)
+            dragMoved(d)
+            return true
+        }
+
         fun bindLayerTap(view: View, click: (Long) -> Unit) {
             var releaseMs = -1L
-            view.setOnTouchListener { _, event ->
+            view.setOnTouchListener { v, event ->
+                if (dragAware(v, event)) return@setOnTouchListener true
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL -> releaseMs = -1L
                     MotionEvent.ACTION_UP -> releaseMs = event.eventTime
@@ -1172,6 +1310,8 @@ class MainActivity : Activity() {
                     setTextColor(0xffd0ddf0.toInt())
                 })
                 setOnClickListener { groupOptions(group) }
+                setOnTouchListener { v, e -> dragAware(v, e) }
+                setOnLongClickListener { startDrag(this, header, -group.id) }
                 contentDescription = "${group.name}, group options"
             }
             header.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
@@ -1207,10 +1347,12 @@ class MainActivity : Activity() {
             thumbViews.clear()
             updateRowSelection.clear()
             layerList.removeAllViews()
+            rowIds.clear()
             for (index in state.layers.indices.reversed()) {
                 val layer = state.layers[index]
                 val folder = layer.group
                 if (folder != null && (index == state.layers.lastIndex || state.layers[index + 1].group?.id != folder.id)) {
+                    rowIds += -folder.id
                     layerList.addView(groupHeader(folder, state), LinearLayout.LayoutParams(-1, headerHeight).apply {
                         bottomMargin = rowSpacing
                     })
@@ -1349,8 +1491,9 @@ class MainActivity : Activity() {
                 }
                 bindLayerTap(image, ::choose)
                 bindLayerTap(titleBox, ::choose)
-                titleBox.setOnLongClickListener { swipeRow.reveal(); true }
-                image.setOnLongClickListener { swipeRow.reveal(); true }
+                titleBox.setOnLongClickListener { startDrag(titleBox, swipeRow, index) }
+                image.setOnLongClickListener { startDrag(image, swipeRow, index) }
+                rowIds += index
                 layerList.addView(swipeRow, LinearLayout.LayoutParams(-1, rowHeight).apply { bottomMargin = rowSpacing })
             }
             updateCapacity()

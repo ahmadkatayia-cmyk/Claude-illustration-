@@ -279,6 +279,40 @@ internal class LayerHistory {
         return commit(LayerState(blocks.flatten(), blocks.take(to).sumOf { it.size }))
     }
 
+    /**
+     * Drag and drop in the layers panel: move layers [first, end) so they sit directly above the layer
+     * now at [below] (-1: at the bottom). Non-clipped layers take folder [group] when [setGroup] (a
+     * dragged folder keeps its own). A clipped layer takes its new base's folder, and loses clipping
+     * at the bottom. Refused if it would split a folder or a base from its clipped layers.
+     */
+    fun moveTo(first: Int, end: Int, below: Int, group: LayerGroup?, setGroup: Boolean): Boolean {
+        val layers = state.layers
+        if (first !in layers.indices || end !in first + 1..layers.size || below in first until end || below < -1 ||
+            below >= layers.size) return false
+        val activeLayer = layers[state.active]
+        val activeOffset = (state.active - first).takeIf { state.active in first until end }
+        var unit = layers.subList(first, end).toList()
+        val rest = layers.filterIndexed { i, _ -> i !in first until end }.toMutableList()
+        var at = if (below < 0) 0 else rest.indexOf(layers[below]) + 1
+        val single = unit.size == 1 && unit[0].clipped
+        if (!single) while (at < rest.size && rest[at].clipped) at++ // never between a base and its clipped layers
+        if (single) {
+            unit = if (at == 0) listOf(unit[0].copy(clipped = false, group = if (setGroup) group else unit[0].group))
+                else listOf(unit[0].copy(group = rest[(at - 1 downTo 0).first { !rest[it].clipped }].group))
+        } else if (setGroup) unit = unit.map { it.copy(group = group) }
+        rest.addAll(at, unit)
+        if (rest == layers) return false
+        // Every folder must stay one run, and clipped layers must share their base's folder.
+        val seen = HashSet<Int>()
+        for (i in rest.indices) {
+            val id = rest[i].group?.id
+            if (id != null && (i == 0 || rest[i - 1].group?.id != id) && !seen.add(id)) return false
+            if (rest[i].clipped && (i == 0 || rest[i - 1].group?.id != id)) return false
+        }
+        val active = activeOffset?.let { at + it } ?: rest.indexOfFirst { it === activeLayer }
+        return commit(LayerState(rest, active.coerceIn(0, rest.lastIndex)))
+    }
+
     private fun groupOf(id: Int) = state.layers.firstOrNull { it.group?.id == id }?.group
 
     /** Put the active layer (with its clipped layers) in a new folder. */
