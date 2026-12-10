@@ -39,3 +39,4 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0.35.2, 48 layers, GPU rasters | 36.6 | 7.8 | 8.5 | 260, layers ready 3975; **pan/zoom 16.1 ms, hide/show 1 frame, app memory 78 MB, no memory warnings** |
 | 0.35.4, 48 layers | 63 (read-back waited for: benchmark selects every frame) | 1.3 | 1.1 | 308, layers ready 4406; pan/zoom 15.7 ms |
 | 0.35.5, 48 layers | 64 (finishStroke still waited for the read-back) | 1.4 | 1.4 | 291, layers ready 4061; pan/zoom 16.1 ms, app memory 73 MB |
+| **0.35.6, 48 layers** | **0.7** | **0.9** | **1.1** | 285, layers ready 4045; **pan/zoom 15.6 ms, app memory 72 MB, 0 memory warnings, layer limit 64** |

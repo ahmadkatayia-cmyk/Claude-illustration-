@@ -664,6 +664,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         displayBounds.set(0f, 0f, w / backingScale, h / backingScale)
     }
 
+    // Coming back from the background, redraw at once: this re-records any GPU chunk Android emptied
+    // instead of showing an incomplete canvas until the next change.
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) invalidate()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(0xff202020.toInt())
@@ -724,6 +736,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var chunkNodes = HashMap<List<Any?>, Any>() // chunk key -> RenderNode
     var compositeRebuilds = 0
         private set
+    private var compositeRestores = 0
 
     private fun drawLayerStack(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
         if (!canvas.isHardwareAccelerated) return // Layer rasters live on the GPU; nothing draws this view in software.
@@ -737,7 +750,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     @android.annotation.TargetApi(29)
     private fun drawComposite(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
         val base = current ?: return drawGroups(canvas, stack, activeAlpha)
-        if (compositePlan !== stack || compositeKey !== base) {
+        // When the app goes to the background, Android frees GPU resources and can empty these nodes.
+        // An emptied chunk would draw nothing, so it is recorded again.
+        val emptied = compositeItems.any { it is android.graphics.RenderNode && !it.hasDisplayList() }
+        if (emptied) compositeRestores++
+        if (emptied || compositePlan !== stack || compositeKey !== base) {
             buildComposite(stack, base.bitmap.width, base.bitmap.height)
             compositePlan = stack
             compositeKey = base
@@ -767,7 +784,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val keep = HashMap<List<Any?>, Any>()
         fun node(chunk: List<StackGroup>): Any {
             val key = chunk.flatMap(::groupKey)
-            val node = keep[key] ?: chunkNodes[key] ?: android.graphics.RenderNode("creatiq-chunk").apply {
+            val node = keep[key]
+                ?: chunkNodes[key]?.takeIf { (it as android.graphics.RenderNode).hasDisplayList() }
+                ?: android.graphics.RenderNode("creatiq-chunk").apply {
                 compositeRebuilds++
                 setPosition(0, 0, w, h)
                 setUseCompositingLayer(true, null)
@@ -1878,7 +1897,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun renderBufferSummary(): String = "GPU composite: " + (if (compositePlan != null)
         "${chunkNodes.size} cached chunks · ${compositeItems.count { it is StackGroup }} live groups · " +
-            "chunks merged $compositeRebuilds×" else "off") + "\n" +
+            "chunks merged $compositeRebuilds× · restored after background $compositeRestores×" else "off") + "\n" +
         "Layer stack: " + (layerStack?.let { "${it.sumOf { g -> g.members.size }} layers in ${it.size} groups · ${layerRasters.size} rasters" } ?: "off") + "\n" +
         "GPU bands: " + (if (belowStack != null || aboveStack != null)
         "${belowStack?.size ?: 0} below · ${aboveStack?.size ?: 0} above" else "off") + "\n" +
