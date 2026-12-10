@@ -10,7 +10,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0 | Targets and measurement: stress project, in-app benchmark | ✅ 0.27 |
 | 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
 | 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1, 3 and 4 done (0.32–0.34) |
-| 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); layer groups: folders with hide/collapse/rename/ungroup/delete (0.42), drag and drop in the panel (0.43); folder opacity and blend modes with Pass Through (0.44) ✅; select several layers: group, delete, drag together (0.45, testing) |
+| 3 | GPU compositing: blend modes, masks, clipping, layer groups | ✅ blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); folders (0.42), drag and drop (0.43), folder opacity/blend with Pass Through (0.44), multi-select group/delete/drag (0.45) |
 | 4 | GPU brush engine and low-latency S Pen drawing | 🟡 pen prediction and unbuffered input (0.36), StreamLine (0.37), eyedropper (0.38) |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
 | 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
