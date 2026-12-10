@@ -68,7 +68,12 @@ internal class StackMember(val active: Boolean, val raster: Bitmap?, val mask: B
 /** A base layer and the layers clipped to it, blended as one unit with the base opacity. */
 internal class StackGroup(val activeIsBase: Boolean, val baseAlpha: Int, val members: List<StackMember>,
                           val blend: LayerBlend = LayerBlend.NORMAL,
-                          val baseRaster: Bitmap? = null, val baseMask: Bitmap? = null)
+                          val baseRaster: Bitmap? = null, val baseMask: Bitmap? = null,
+                          /** A folder drawn as one image: these groups, then faded by baseAlpha and blended. */
+                          val inner: List<StackGroup>? = null) {
+    val hasActive: Boolean get() = activeIsBase || members.any { it.active } || inner?.any { it.hasActive } == true
+    fun layerCount(): Int = members.size + (inner?.sumOf { it.layerCount() } ?: 0)
+}
 
 /** Normal-blend groups per cached GPU chunk: small enough that a change re-merges little. */
 internal const val COMPOSITE_CHUNK = 6

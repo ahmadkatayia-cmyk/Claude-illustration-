@@ -106,7 +106,13 @@ internal data class SketchLayer(
     val shown get() = visible && group?.visible != false
 }
 /** A layer folder. Every member layer holds the same value, so the group exists while it has layers. */
-internal data class LayerGroup(val id: Int, val name: String, val visible: Boolean = true)
+internal data class LayerGroup(val id: Int, val name: String, val visible: Boolean = true,
+                                val opacity: Int = 100,
+                                /** null = Pass Through: the layers blend with what is below as if there were no folder. */
+                                val blend: LayerBlend? = null) {
+    /** Drawn as one image (then faded and blended), rather than layer by layer. */
+    val isolated get() = opacity < 100 || blend != null
+}
 internal fun SketchLayer.hasPixels() = image != null || strokes.isNotEmpty()
 internal const val MAX_IMAGE_BYTES = 192 * 1024 * 1024
 internal const val MAX_IMAGE_PIXELS = 12_000_000L
@@ -337,6 +343,8 @@ internal class LayerHistory {
     fun toggleGroup(id: Int) = updateGroup(id) { it.copy(visible = !it.visible) }
     fun renameGroup(id: Int, name: String) = validLayerName(name) && updateGroup(id) { it.copy(name = name) }
     fun ungroup(id: Int) = updateGroup(id) { null }
+    fun setGroupStyle(id: Int, opacity: Int, blend: LayerBlend?) =
+        opacity in 0..100 && updateGroup(id) { it.copy(opacity = opacity, blend = blend) }
 
     /** Take the active layer out of its folder, placing it just above the folder. */
     fun leaveGroup(): Boolean {
@@ -479,9 +487,11 @@ internal object SketchCodec {
 
     private const val LAYER_GROUPS = 0x4352514C
 
+    private const val GROUP_STYLE = 0x4352514D
+
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..LAYER_GROUPS)
+        require(signature == LEGACY || signature in LAYERED..GROUP_STYLE)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -504,7 +514,8 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasGroups = sketch.layers.any { it.group != null }
+        val hasGroupStyle = sketch.layers.any { it.group?.isolated == true }
+        val hasGroups = hasGroupStyle || sketch.layers.any { it.group != null }
         val hasReference = hasGroups || sketch.layers.any { it.reference }
         val hasBlend = hasReference || sketch.layers.any { it.blend != LayerBlend.NORMAL }
         val hasPhoto = hasBlend || sketch.layers.any { it.image != null }
@@ -519,6 +530,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasGroupStyle -> GROUP_STYLE
             hasGroups -> LAYER_GROUPS
             hasReference -> REFERENCE_LAYER
             hasBlend -> BLEND_MODES
@@ -610,6 +622,10 @@ internal object SketchCodec {
                 if (group != null) {
                     out.writeUTF(group.name)
                     out.writeBoolean(group.visible)
+                    if (hasGroupStyle) {
+                        out.writeByte(group.opacity)
+                        out.writeByte(group.blend?.id ?: 255)
+                    }
                 }
             }
             if (hasPhoto) {
@@ -631,7 +647,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -643,7 +659,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasGroups = signature == LAYER_GROUPS
+        val hasGroupStyle = signature == GROUP_STYLE
+        val hasGroups = signature == LAYER_GROUPS || hasGroupStyle
         val hasReference = signature == REFERENCE_LAYER || hasGroups
         val hasPhotoLayers = signature == PHOTO_LAYER || signature == BLEND_MODES || hasReference
         val hasLock = signature == ALPHA_LOCK || signature == COMPOUND_SELECTION || signature == SELECTION_COPY || hasPhotoLayers
@@ -663,7 +680,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -758,7 +775,14 @@ internal object SketchCodec {
                     val id = input.readInt()
                     require(id >= 0)
                     if (id == 0) null else {
-                        val read = LayerGroup(id, input.readUTF(), input.readBoolean())
+                        val name = input.readUTF()
+                        val shown = input.readBoolean()
+                        val opacity = if (hasGroupStyle) input.readUnsignedByte() else 100
+                        require(opacity in 0..100)
+                        val blend = if (hasGroupStyle) input.readUnsignedByte().let {
+                            if (it == 255) null else requireNotNull(LayerBlend.fromId(it))
+                        } else null
+                        val read = LayerGroup(id, name, shown, opacity, blend)
                         require(validLayerName(read.name))
                         val known = groupsRead[id]
                         require(known == null || known == read)

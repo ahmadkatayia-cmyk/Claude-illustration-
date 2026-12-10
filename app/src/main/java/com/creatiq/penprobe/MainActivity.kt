@@ -1201,12 +1201,68 @@ class MainActivity : Activity() {
             }
         }
 
+        /** Folder opacity and blend mode, previewed live; Pass Through is the default. */
+        fun folderStyle(group: LayerGroup) {
+            closeLayerOptions()
+            var opacity = group.opacity
+            var blend = group.blend
+            val body = column().apply { setPadding(dp(20), dp(6), dp(20), dp(4)) }
+            val opacityLabel = label("Opacity · $opacity%")
+            body.addView(opacityLabel)
+            val slider = SeekBar(this).apply {
+                max = 100
+                progress = opacity
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                    override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        opacity = value
+                        opacityLabel.text = "Opacity · $value%"
+                        drawing.previewGroupStyle(group.id, opacity, blend)
+                    }
+                })
+            }
+            body.addView(slider, LinearLayout.LayoutParams(-1, dp(46)))
+            body.addView(label("Blend mode"))
+            val choices = listOf<LayerBlend?>(null) + LayerBlend.entries.filter { it.supported }
+            val radios = android.widget.RadioGroup(this)
+            for ((i, choice) in choices.withIndex()) {
+                radios.addView(android.widget.RadioButton(this).apply {
+                    id = 1000 + i
+                    text = choice?.label ?: "Pass Through (default)"
+                    setTextColor(Color.WHITE)
+                    isChecked = choice == blend
+                })
+            }
+            radios.setOnCheckedChangeListener { _, checked ->
+                blend = choices.getOrNull(checked - 1000)
+                drawing.previewGroupStyle(group.id, opacity, blend)
+            }
+            body.addView(radios)
+            body.addView(label("Pass Through blends each layer as if there were no folder. Any other mode, " +
+                "or opacity below 100%, merges the folder first.").apply { textSize = 11f })
+            var done = false
+            AlertDialog.Builder(this)
+                .setTitle(group.name)
+                .setView(ScrollView(this).apply { addView(body) })
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Done") { _, _ ->
+                    done = true
+                    if (drawing.setGroupStyle(group.id, opacity, blend)) refreshButtons()
+                    redraw()
+                }
+                .setOnDismissListener { if (!done) drawing.setGroupStyle(group.id, group.opacity, group.blend) }
+                .show()
+        }
+
         fun groupOptions(group: LayerGroup) {
             revealed?.close()
             val state = drawing.layerState
             val count = state.layers.count { it.group?.id == group.id }
             val items = mutableListOf<Pair<String, () -> Unit>>()
             items += "Rename group" to { renameGroup(group) }
+            items += "Opacity & blend · ${group.blend?.label ?: "Pass Through"} ${group.opacity}%" to { folderStyle(group) }
             items += (if (group.id in collapsedGroups) "Expand" else "Collapse") to {
                 if (!collapsedGroups.remove(group.id)) collapsedGroups += group.id
                 redraw()
@@ -1305,7 +1361,9 @@ class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                 })
-                addView(label("$count layer" + (if (count == 1) "" else "s") + if (group.visible) "" else " · hidden").apply {
+                addView(label("$count layer" + (if (count == 1) "" else "s") +
+                    (if (group.isolated) " · ${group.blend?.label ?: "Normal"} ${group.opacity}%" else "") +
+                    if (group.visible) "" else " · hidden").apply {
                     textSize = 10f
                     setTextColor(0xffd0ddf0.toInt())
                 })
@@ -1316,6 +1374,17 @@ class MainActivity : Activity() {
             }
             header.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
             if (!group.visible) header.alpha = .7f
+            val style = galleryButton(group.blend?.letter ?: "P") { folderStyle(group) }.apply {
+                textSize = 13f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(0xff66adee.toInt())
+                setPadding(0, 0, 0, 0)
+                background = gallerySurface(0xff1d2733.toInt(), 9, 0xff495364.toInt())
+                contentDescription = "${group.name}, ${group.blend?.label ?: "Pass Through"}, opacity ${group.opacity} percent"
+            }
+            header.addView(FrameLayout(this).apply {
+                addView(style, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(dp(40), -1))
             val eye = galleryButton(if (group.visible) "✓" else "") {}.apply {
                 setPadding(0, 0, 0, 0)
                 textSize = 16f

@@ -107,8 +107,23 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
         if (!layer.mask.isNullOrEmpty()) applySavedMask(c, layer, ink, scale, offset, coveragePaint, profile)
     }
 
+    // A folder with its own opacity or blend mode is merged in its own layer, then applied.
+    val folderPaint = Paint()
+    var folder: LayerGroup? = null
+    var folderSave = -1
     try {
         for (group in clipGroups(sketch.layers)) {
+            val owner = group.base.group?.takeIf { it.isolated && it.visible }
+            if (owner?.id != folder?.id) {
+                if (folderSave >= 0) out.restoreToCount(folderSave)
+                folderSave = -1
+                folder = owner
+                if (owner != null) {
+                    folderPaint.alpha = layerAlpha(owner.opacity)
+                    folderPaint.applyBlend(owner.blend ?: LayerBlend.NORMAL)
+                    folderSave = out.saveLayer(null, folderPaint)
+                }
+            }
             if (!group.base.drawsInk()) continue
             val children = group.children.filter { it.drawsInk() }
             val groupStart = if (profile != null) SystemClock.elapsedRealtimeNanos() else 0L
@@ -177,6 +192,7 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
                     SystemClock.elapsedRealtimeNanos() - groupStart)
             }
         }
+        if (folderSave >= 0) out.restoreToCount(folderSave)
     } finally {
         smallBase?.recycle(); smallChild?.recycle()
         fullBase?.recycle(); fullChild?.recycle()
@@ -185,7 +201,7 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
 
 internal fun renderFlattened(sketch: Sketch, bitmap: Bitmap, scale: Float, maxStripRows: Int = 256,
                             profile: PngRenderProfile? = null) {
-    if (sketch.layers.any { it.clipped || it.blend != LayerBlend.NORMAL }) {
+    if (sketch.layers.any { it.clipped || it.blend != LayerBlend.NORMAL || it.group?.isolated == true }) {
         renderClippedProject(sketch, bitmap, scale, profile)
         return
     }

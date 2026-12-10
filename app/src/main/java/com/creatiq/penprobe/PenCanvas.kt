@@ -1294,11 +1294,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun groupKey(g: StackGroup): List<Any?> = buildList {
         add(g.baseAlpha); add(g.blend); add(g.activeIsBase); add(g.baseRaster); add(g.baseMask)
         for (m in g.members) { add(m.raster); add(m.mask); add(m.alpha); add(m.clipped); add(m.blend); add(m.active) }
+        g.inner?.let { add("folder"); for (inner in it) addAll(groupKey(inner)); add("end") }
     }
 
     @android.annotation.TargetApi(29)
     private fun buildComposite(stack: List<StackGroup>, w: Int, h: Int) {
-        val activeIndex = stack.indexOfFirst { g -> g.activeIsBase || g.members.any { it.active } }
+        val activeIndex = stack.indexOfFirst { it.hasActive }
         val items = ArrayList<Any>()
         val keep = HashMap<List<Any?>, Any>()
         fun node(chunk: List<StackGroup>): Any {
@@ -1352,6 +1353,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun drawGroups(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
         for (group in stack) {
+            group.inner?.let { inner ->
+                // A folder with its own opacity or blend mode: its layers are merged alone, then applied.
+                if (group.baseAlpha <= 0) return@let
+                folderPaint.alpha = group.baseAlpha
+                folderPaint.applyBlend(group.blend)
+                val saved = canvas.saveLayer(documentBounds, folderPaint)
+                drawGroups(canvas, inner, activeAlpha)
+                canvas.restoreToCount(saved)
+            }
+            if (group.inner != null) continue
             val groupAlpha = if (group.activeIsBase) activeAlpha else group.baseAlpha
             if (groupAlpha <= 0) continue
             val only = group.members.singleOrNull()
@@ -1402,6 +1413,24 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
      * A clipped layer with its own blend mode: draw it alone, cut it to the base layer's coverage
      * (base pixels, then the base mask), and blend the result onto the group.
      */
+    private val folderPaint = Paint()
+
+    /** Live folder opacity/blend while its popup is open: (folder id, opacity, blend). */
+    private var folderDraft: Triple<Int, Int, LayerBlend?>? = null
+
+    fun previewGroupStyle(id: Int, opacity: Int, blend: LayerBlend?) {
+        folderDraft = Triple(id, opacity.coerceIn(0, 100), blend)
+        rebuild("Folder style preview")
+        invalidate()
+    }
+
+    fun setGroupStyle(id: Int, opacity: Int, blend: LayerBlend?): Boolean {
+        folderDraft = null
+        val changed = change { history.setGroupStyle(id, opacity, blend) }
+        if (!changed) { rebuild("Folder style"); invalidate() }
+        return changed
+    }
+
     private fun drawBlendedChild(canvas: Canvas, group: StackGroup, member: StackMember, activeAlpha: Int) {
         val alpha = if (member.active) activeAlpha else member.alpha
         if (alpha <= 0) return
@@ -1550,8 +1579,24 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         seedLayerRaster()
         layerRasters.retain(state.layers)
         val plan = ArrayList<StackGroup>()
+        // Groups of an isolated folder are gathered and added to the plan as one folder entry.
+        var folder: LayerGroup? = null
+        val folderItems = ArrayList<StackGroup>()
+        fun flushFolder() {
+            val f = folder ?: return
+            if (folderItems.isNotEmpty()) plan += StackGroup(false, layerAlpha(f.opacity), emptyList(),
+                f.blend ?: LayerBlend.NORMAL, inner = folderItems.toList())
+            folderItems.clear()
+            folder = null
+        }
+        fun styled(g: LayerGroup?): LayerGroup? {
+            val draft = folderDraft
+            return if (g != null && draft != null && draft.first == g.id) g.copy(opacity = draft.second, blend = draft.third) else g
+        }
         for (group in clipGroups(state.layers)) {
             val baseLayer = group.base
+            val owner = styled(baseLayer.group)?.takeIf { it.isolated }
+            if (owner?.id != folder?.id) { flushFolder(); folder = owner }
             if (!baseLayer.shown) continue
             val activeIsBase = group.first == state.active
             if (!activeIsBase && !baseLayer.drawsInk()) continue
@@ -1590,9 +1635,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     if (clipped) layerAlpha(layer.opacity) else 255, clipped, layer.blend)
             }
             if (members.isEmpty()) continue
-            plan += StackGroup(activeIsBase, layerAlpha(baseLayer.opacity), members, baseLayer.blend,
+            val entry = StackGroup(activeIsBase, layerAlpha(baseLayer.opacity), members, baseLayer.blend,
                 baseRaster, baseMask)
+            if (folder != null) folderItems += entry else plan += entry
         }
+        flushFolder()
         return plan
     }
 
@@ -2437,7 +2484,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun renderBufferSummary(): String = "GPU composite: " + (if (compositePlan != null)
         "${chunkNodes.size} cached chunks · ${compositeItems.count { it is StackGroup }} live groups · " +
             "chunks merged $compositeRebuilds× · restored after background $compositeRestores×" else "off") + "\n" +
-        "Layer stack: " + (layerStack?.let { "${it.sumOf { g -> g.members.size }} layers in ${it.size} groups · ${layerRasters.size} rasters" } ?: "off") + "\n" +
+        "Layer stack: " + (layerStack?.let { "${it.sumOf { g -> g.layerCount() }} layers in ${it.size} groups · ${layerRasters.size} rasters" } ?: "off") + "\n" +
         "GPU bands: " + (if (belowStack != null || aboveStack != null)
         "${belowStack?.size ?: 0} below · ${aboveStack?.size ?: 0} above" else "off") + "\n" +
         "Render buffers: ${mib(residentBufferBytes())} · " +
