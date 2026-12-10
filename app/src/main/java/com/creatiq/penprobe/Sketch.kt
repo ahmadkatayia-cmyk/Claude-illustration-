@@ -291,21 +291,42 @@ internal class LayerHistory {
      * dragged folder keeps its own). A clipped layer takes its new base's folder, and loses clipping
      * at the bottom. Refused if it would split a folder or a base from its clipped layers.
      */
-    fun moveTo(first: Int, end: Int, below: Int, group: LayerGroup?, setGroup: Boolean): Boolean {
+    fun moveTo(first: Int, end: Int, below: Int, group: LayerGroup?, setGroup: Boolean): Boolean =
+        moveUnits(listOf(first until end), below, group, setGroup)
+
+    /** The clip blocks (a base and its clipped layers) covering [indices], bottom to top. */
+    fun blocksOf(indices: Collection<Int>): List<IntRange> {
+        val blocks = clipGroups(state.layers)
+        return blocks.filter { b -> indices.any { it in b.first until b.end } }.map { it.first until it.end }
+    }
+
+    /**
+     * Move several runs of layers together, in their order, so they sit directly above the layer at
+     * [below] (-1: at the bottom). See moveTo for folders and clipping.
+     */
+    fun moveUnits(ranges: List<IntRange>, below: Int, group: LayerGroup?, setGroup: Boolean,
+                  newState: Boolean = true): Boolean {
         val layers = state.layers
-        if (first !in layers.indices || end !in first + 1..layers.size || below in first until end || below < -1 ||
-            below >= layers.size) return false
+        if (ranges.isEmpty() || ranges.any { it.isEmpty() || it.first < 0 || it.last >= layers.size }) return false
+        val inUnit = BooleanArray(layers.size)
+        for (r in ranges) for (i in r) inUnit[i] = true
+        if (below < -1 || below >= layers.size) return false
+        var anchor = below
+        while (anchor >= 0 && inUnit[anchor]) anchor--
         val activeLayer = layers[state.active]
-        val activeOffset = (state.active - first).takeIf { state.active in first until end }
-        var unit = layers.subList(first, end).toList()
-        val rest = layers.filterIndexed { i, _ -> i !in first until end }.toMutableList()
-        var at = if (below < 0) 0 else rest.indexOf(layers[below]) + 1
+        val unitIndices = layers.indices.filter { inUnit[it] }
+        var unit = unitIndices.map { layers[it] }
+        val rest = layers.filterIndexed { i, _ -> !inUnit[i] }.toMutableList()
+        var at = if (anchor < 0) 0 else rest.indexOf(layers[anchor]) + 1
         val single = unit.size == 1 && unit[0].clipped
         if (!single) while (at < rest.size && rest[at].clipped) at++ // never between a base and its clipped layers
         if (single) {
             unit = if (at == 0) listOf(unit[0].copy(clipped = false, group = if (setGroup) group else unit[0].group))
                 else listOf(unit[0].copy(group = rest[(at - 1 downTo 0).first { !rest[it].clipped }].group))
-        } else if (setGroup) unit = unit.map { it.copy(group = group) }
+        } else {
+            if (unit[0].clipped) return false
+            if (setGroup) unit = unit.map { it.copy(group = group) }
+        }
         rest.addAll(at, unit)
         if (rest == layers) return false
         // Every folder must stay one run, and clipped layers must share their base's folder.
@@ -315,8 +336,42 @@ internal class LayerHistory {
             if (id != null && (i == 0 || rest[i - 1].group?.id != id) && !seen.add(id)) return false
             if (rest[i].clipped && (i == 0 || rest[i - 1].group?.id != id)) return false
         }
-        val active = activeOffset?.let { at + it } ?: rest.indexOfFirst { it === activeLayer }
+        val activeInUnit = unitIndices.indexOf(state.active)
+        val active = if (activeInUnit >= 0) at + activeInUnit else rest.indexOfFirst { it === activeLayer }
         return commit(LayerState(rest, active.coerceIn(0, rest.lastIndex)))
+    }
+
+    /** Gather the selected layers (with their clipped layers) into a new folder where the top one was. */
+    fun groupLayers(indices: Collection<Int>): Boolean {
+        val ranges = blocksOf(indices)
+        if (ranges.isEmpty()) return false
+        val id = (state.layers.maxOfOrNull { it.group?.id ?: 0 } ?: 0) + 1
+        val used = state.layers.mapNotNull { it.group?.name }.toSet()
+        val group = LayerGroup(id, (1..MAX_LAYERS).map { "Group $it" }.first { it !in used })
+        val top = ranges.last()
+        val below = top.first - 1
+        if (moveUnits(ranges, below, group, setGroup = true)) return true
+        // That spot is inside another folder: put the new folder just above it.
+        val other = state.layers.getOrNull(below)?.group ?: return false
+        val otherTop = state.layers.indexOfLast { it.group?.id == other.id }
+        return moveUnits(ranges, otherTop, group, setGroup = true)
+    }
+
+    /** Delete several layers in one step. At least one layer must remain. */
+    fun deleteLayers(indices: Collection<Int>): Boolean {
+        val doomed = indices.filter { it in state.layers.indices }.toSet()
+        if (doomed.isEmpty() || doomed.size >= state.layers.size) return false
+        val next = ArrayList<SketchLayer>()
+        var unclip = false
+        for ((i, layer) in state.layers.withIndex()) {
+            if (i in doomed) { if (!layer.clipped) unclip = true; continue }
+            if (!layer.clipped) unclip = false
+            next += if (layer.clipped && (unclip || next.isEmpty())) layer.copy(clipped = false) else layer
+        }
+        val activeLayer = state.layer
+        val active = next.indexOfFirst { it === activeLayer }.takeIf { it >= 0 }
+            ?: (state.active - doomed.count { it < state.active }).coerceIn(0, next.lastIndex)
+        return commit(LayerState(next, active))
     }
 
     private fun groupOf(id: Int) = state.layers.firstOrNull { it.group?.id == id }?.group

@@ -2841,6 +2841,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
     fun moveLayersTo(first: Int, end: Int, below: Int, group: LayerGroup?, setGroup: Boolean) =
         historyStep { history.moveTo(first, end, below, group, setGroup) }
+    fun moveLayerUnits(ranges: List<IntRange>, below: Int, group: LayerGroup?, setGroup: Boolean) =
+        historyStep { history.moveUnits(ranges, below, group, setGroup) }
+    fun layerBlocks(indices: Collection<Int>) = history.blocksOf(indices)
+    fun groupLayers(indices: Collection<Int>) = historyStep { history.groupLayers(indices) }
+    fun deleteLayers(indices: Collection<Int>) = historyStep { history.deleteLayers(indices) }
     fun newGroup() = change { history.newGroup() }
     fun leaveGroup() = historyStep { history.leaveGroup() }
     fun renameGroup(id: Int, name: String) = change { history.renameGroup(id, name) }

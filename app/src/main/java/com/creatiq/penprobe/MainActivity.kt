@@ -806,6 +806,59 @@ class MainActivity : Activity() {
         var revealed: LayerSwipeRow? = null
         lateinit var redraw: () -> Unit
 
+        // ---- Selecting several layers: swipe right on rows; the active layer is always included. ----
+        val selected = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<SketchLayer, Boolean>())
+        fun selectedIndices(): List<Int> {
+            val state = drawing.layerState
+            if (selected.isEmpty()) return listOf(state.active)
+            return state.layers.indices.filter { state.layers[it] in selected || it == state.active }
+        }
+        val selectionBar = row().apply {
+            setPadding(dp(8), 0, dp(4), 0)
+            background = galleryShape(0xff1d3550.toInt(), 14, 0xff5aa9ff.toInt())
+            visibility = View.GONE
+        }
+        val selectionCount = label("").apply { setTypeface(typeface, android.graphics.Typeface.BOLD) }
+        selectionBar.addView(selectionCount, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(selectionBar, 1, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(6) })
+        fun barButton(text: String, tint: Int, run: () -> Unit) {
+            selectionBar.addView(galleryButton(text) { run() }.apply {
+                textSize = 13f
+                setPadding(dp(10), 0, dp(10), 0)
+                background = gallerySurface(tint, 10)
+            }, LinearLayout.LayoutParams(-2, dp(36)).apply { leftMargin = dp(4) })
+        }
+        barButton("Group", 0xff087bf2.toInt()) {
+            val chosen = selectedIndices()
+            if (drawing.groupLayers(chosen)) {
+                selected.clear()
+                status.text = "${drawing.layerState.layer.group?.name ?: "Group"} · ${chosen.size} layers"
+                refreshButtons()
+            } else Toast.makeText(this, "These layers can't be grouped here", Toast.LENGTH_SHORT).show()
+            redraw()
+        }
+        barButton("Delete", 0xffed4146.toInt()) {
+            val chosen = selectedIndices()
+            if (chosen.size >= drawing.layerState.layers.size) {
+                Toast.makeText(this, "At least one layer must remain", Toast.LENGTH_SHORT).show()
+                return@barButton
+            }
+            AlertDialog.Builder(this).setTitle("Delete ${chosen.size} layers?")
+                .setMessage("You can undo this.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete") { _, _ ->
+                    if (drawing.deleteLayers(chosen)) { selected.clear(); refreshButtons(); redraw() }
+                }.show()
+        }
+        barButton("✕", 0xff39424f.toInt()) { selected.clear(); redraw() }
+        fun updateSelectionBar() {
+            val live = drawing.layerState.layers
+            selected.removeIf { s -> live.none { it === s } }
+            val n = selectedIndices().size
+            selectionBar.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
+            selectionCount.text = "$n selected"
+        }
+
         // ---- Drag and drop: touch and hold a layer or folder, slide it, let go. ----
         /** Panel rows top to bottom, matching layerList's children: a folder header is -(id), a layer its index. */
         val rowIds = ArrayList<Int>()
@@ -815,7 +868,7 @@ class MainActivity : Activity() {
             elevation = dp(12).toFloat()
         }
         (layerList.parent as FrameLayout).addView(dropLine, FrameLayout.LayoutParams(-1, dp(4)))
-        class Drag(val owner: View, val row: View, val first: Int, val end: Int, val folder: Int,
+        class Drag(val owner: View, val row: View, val ranges: List<IntRange>, val folder: Int,
                    val startRawY: Float, val startScroll: Int) {
             var lastRawY = startRawY
             var below = Int.MIN_VALUE
@@ -829,7 +882,7 @@ class MainActivity : Activity() {
             val at = IntArray(2).also { layerList.getLocationOnScreen(it) }
             val y = d.lastRawY - at[1]
             val state = drawing.layerState
-            fun inUnit(id: Int) = if (id >= 0) id in d.first until d.end else -id == d.folder
+            fun inUnit(id: Int) = if (id >= 0) d.ranges.any { id in it } else -id == d.folder
             val candidates = (0 until layerList.childCount).filter { !inUnit(rowIds[it]) }
             var slot = candidates.size
             for ((k, child) in candidates.withIndex()) {
@@ -885,8 +938,8 @@ class MainActivity : Activity() {
             d.dimmed.forEach { it.alpha = 1f }
             d.owner.isPressed = false
             if (drop && d.below != Int.MIN_VALUE && (d.folder == 0 || d.group == null)) {
-                val moved = drawing.moveLayersTo(d.first, d.end, d.below, d.group, setGroup = d.folder == 0)
-                if (moved) refreshButtons()
+                val moved = drawing.moveLayerUnits(d.ranges, d.below, d.group, setGroup = d.folder == 0)
+                if (moved) { refreshButtons(); selected.clear() }
             }
             redraw()
         }
@@ -911,23 +964,27 @@ class MainActivity : Activity() {
             closeLayerOptions()
             revealed?.close()
             val state = drawing.layerState
-            val first: Int
-            val end: Int
+            val ranges: List<IntRange>
             var folder = 0
             if (rowId >= 0) {
                 val layer = state.layers.getOrNull(rowId) ?: return false
-                if (layer.clipped) { first = rowId; end = rowId + 1 }
-                else clipGroups(state.layers).first { rowId in it.first until it.end }.let { first = it.first; end = it.end }
+                val chosen = selectedIndices()
+                ranges = when {
+                    // Dragging a selected layer (or the active one while others are selected) moves them all.
+                    chosen.size > 1 && rowId in chosen -> drawing.layerBlocks(chosen)
+                    layer.clipped -> listOf(rowId..rowId)
+                    else -> drawing.layerBlocks(listOf(rowId))
+                }
             } else {
                 folder = -rowId
                 val run = state.layers.indices.filter { state.layers[it].group?.id == folder }
                 if (run.isEmpty()) return false
-                first = run.first(); end = run.last() + 1
+                ranges = listOf(run.first()..run.last())
             }
-            val d = Drag(owner, row, first, end, folder, downRawY, scroll.scrollY)
+            val d = Drag(owner, row, ranges, folder, downRawY, scroll.scrollY)
             for (i in 0 until layerList.childCount) {
                 val id = rowIds[i]
-                val mine = if (id >= 0) id in first until end else -id == folder
+                val mine = if (id >= 0) ranges.any { id in it } else -id == folder
                 if (mine && layerList.getChildAt(i) !== row) {
                     d.dimmed += layerList.getChildAt(i)
                     layerList.getChildAt(i).alpha = .3f
@@ -1491,8 +1548,12 @@ class MainActivity : Activity() {
                 }
                 val updateSelection: () -> Unit = {
                     val active = drawing.layerState.active == index
-                    entry.background = galleryShape(if (active) 0xff263b53.toInt() else 0xff272d36.toInt(),
-                        12, if (active) 0xff258cfc.toInt() else 0xff3b4350.toInt())
+                    val picked = !active && drawing.layerState.layers.getOrNull(index)?.let { it in selected } == true
+                    entry.background = galleryShape(when {
+                        active -> 0xff263b53.toInt()
+                        picked -> 0xff1d3550.toInt()
+                        else -> 0xff272d36.toInt()
+                    }, 12, if (active) 0xff258cfc.toInt() else if (picked) 0xff5aa9ff.toInt() else 0xff3b4350.toInt())
                     titleBox.contentDescription = layer.name +
                         if (active) ", active, open layer options" else ", select layer"
                     updateVisibility()
@@ -1539,6 +1600,16 @@ class MainActivity : Activity() {
                     if (revealed !== next) revealed?.close()
                     revealed = next
                 }
+                swipeRow.onSwipeRight = {
+                    closeLayerOptions()
+                    val current = drawing.layerState.layers.getOrNull(index)
+                    if (current != null && index != drawing.layerState.active) {
+                        if (!selected.remove(current)) selected += current
+                        swipeRow.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        updateRowSelection[index]?.invoke()
+                        updateSelectionBar()
+                    }
+                }
                 fun choose(tap: Long) {
                     if (revealed?.revealed == true) {
                         revealed?.close()
@@ -1566,6 +1637,7 @@ class MainActivity : Activity() {
                 layerList.addView(swipeRow, LinearLayout.LayoutParams(-1, rowHeight).apply { bottomMargin = rowSpacing })
             }
             updateCapacity()
+            updateSelectionBar()
             scroll.post { scroll.scrollTo(0, offset) }
             queueLayerThumbnails(doc.width, doc.height)
         }
