@@ -212,6 +212,7 @@ class MainActivity : Activity() {
         opacityToolbar = row().apply { visibility = View.GONE }
         drawing = PenCanvas(this) { _, _ -> }
         drawing.setBrushSettings(toolSettings)
+        drawing.streamline = preferences.getInt("streamline", 0).coerceIn(0, 100)
         drawing.setTool(false, activeInk.argb)
         drawing.setBrushTip(brushTip, customBrush?.recipe ?: BrushRecipe.BASE)
         applySelection = button(selectionToolbar, "Apply") {
@@ -1613,6 +1614,22 @@ class MainActivity : Activity() {
         val brush = slider("Brush size", " px", 200, toolSettings.diameter)
         val opacity = slider("Brush opacity", "%", 100, toolSettings.opacity)
         val eraser = slider("Eraser size", " px", 320, toolSettings.eraserDiameter)
+        // StreamLine 0..100 (the slider shows 1..101, so it is shifted by one).
+        val streamlineValue = label("StreamLine: ${drawing.streamline}%")
+        body.addView(streamlineValue)
+        val streamline = SeekBar(this).apply {
+            max = 100
+            progress = drawing.streamline
+            contentDescription = "StreamLine, stroke stabilization"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                    streamlineValue.text = "StreamLine: $progress%" + if (progress == 0) " (off)" else ""
+                }
+            })
+        }
+        body.addView(streamline, LinearLayout.LayoutParams(-1, dp(46)))
         val dialog = AlertDialog.Builder(this)
             .setTitle("Brush & eraser")
             .setView(body)
@@ -1621,19 +1638,23 @@ class MainActivity : Activity() {
             .setPositiveButton("Done") { _, _ ->
                 toolSettings = BrushSettings(brush.progress + 1, opacity.progress + 1, eraser.progress + 1)
                 drawing.setBrushSettings(toolSettings)
+                drawing.streamline = streamline.progress
                 getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+                    .putInt("streamline", drawing.streamline)
                     .putInt("brushPx", toolSettings.diameter)
                     .putInt("brushOpacity", toolSettings.opacity)
                     .putInt("eraserPx", toolSettings.eraserDiameter).apply()
                 refreshButtons()
-                status.text = if (drawing.erasing) "Eraser · ${toolSettings.eraserDiameter} px"
-                    else "Brush · ${toolSettings.diameter} px · ${toolSettings.opacity}%"
+                status.text = (if (drawing.erasing) "Eraser · ${toolSettings.eraserDiameter} px"
+                    else "Brush · ${toolSettings.diameter} px · ${toolSettings.opacity}%") +
+                    if (drawing.streamline > 0) " · StreamLine ${drawing.streamline}%" else ""
             }.show()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             val defaults = BrushSettings()
             brush.progress = defaults.diameter - 1
             opacity.progress = defaults.opacity - 1
             eraser.progress = defaults.eraserDiameter - 1
+            streamline.progress = 0
         }
     }
 

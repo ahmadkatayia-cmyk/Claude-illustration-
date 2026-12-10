@@ -510,6 +510,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var pending: ArrayList<Dot>? = null
     // Pen latency: prediction draws a short segment ahead of the pen; stats measure event → draw.
     var penPrediction = true
+    /** StreamLine strength 0..100 for brush, eraser and mask strokes. */
+    var streamline = 0
+    private val stabilizer = Stabilizer()
     private val predictor = PenPredictor()
     private val predicted = FloatArray(2)
     private var lastPenEventMs = 0L
@@ -2334,6 +2337,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             live.bitmap.eraseColor(Color.TRANSPARENT)
         }
         pending = ArrayList()
+        stabilizer.reset(x, y, event.eventTime)
         fingerStartPending = isFinger(event, index)
         if (fingerStartPending) {
             startX = x
@@ -2343,6 +2347,20 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         lastReported = -1
         nextReport = 0L
         showPressure(event.getPressure(index))
+    }
+
+    /** With StreamLine, the smoothed line catches up with where the pen was lifted. */
+    private fun catchUp(x: Float, y: Float, pressure: Float) {
+        if (streamline <= 0 || pending.isNullOrEmpty()) return
+        val dx = x - stabilizer.x
+        val dy = y - stabilizer.y
+        val steps = (hypot(dx, dy) / (2f * density)).toInt().coerceIn(0, 24)
+        for (k in 1 until steps) {
+            val t = k.toFloat() / steps
+            // Ease out so the tail bends smoothly into the end point.
+            val e = 1f - (1f - t) * (1f - t)
+            addPoint(stabilizer.x + dx * e, stabilizer.y + dy * e, pressure, keepRadius = true)
+        }
     }
 
     // Don't dirty the artwork for the first finger of a pinch or undo tap.
@@ -2560,13 +2578,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     }
                     if (fingerStartPending) return true
                     for (j in 0 until event.historySize) {
-                        addPoint(event.getHistoricalX(i, j), event.getHistoricalY(i, j), event.getHistoricalPressure(i, j))
-                        predictor.add(event.getHistoricalX(i, j), event.getHistoricalY(i, j), event.getHistoricalEventTime(j))
+                        stabilizer.follow(event.getHistoricalX(i, j), event.getHistoricalY(i, j),
+                            event.getHistoricalEventTime(j), streamline)
+                        addPoint(stabilizer.x, stabilizer.y, event.getHistoricalPressure(i, j))
+                        predictor.add(stabilizer.x, stabilizer.y, event.getHistoricalEventTime(j))
                     }
                     if (active != -1) {
-                        predictor.add(event.getX(i), event.getY(i), event.eventTime)
+                        stabilizer.follow(event.getX(i), event.getY(i), event.eventTime, streamline)
+                        predictor.add(stabilizer.x, stabilizer.y, event.eventTime)
                         if (stylus) lastPenEventMs = event.eventTime
-                        addPoint(event.getX(i), event.getY(i), event.getPressure(i))
+                        addPoint(stabilizer.x, stabilizer.y, event.getPressure(i))
                         if (active != -1) showPressure(event.getPressure(i))
                     }
                 }
@@ -2574,6 +2595,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(index) == active) {
                     flushFingerStart()
+                    catchUp(event.getX(index), event.getY(index), event.getPressure(index))
                     addPoint(event.getX(index), event.getY(index), event.getPressure(index), keepRadius = true)
                     finishStroke()
                 }

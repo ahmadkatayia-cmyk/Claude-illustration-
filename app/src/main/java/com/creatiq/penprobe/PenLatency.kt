@@ -74,3 +74,30 @@ internal class PenLatencyStats(private val capacity: Int = 600) {
 
 /** How far ahead the predicted segment reaches: about one displayed frame. */
 internal const val PREDICTION_MS = 16f
+
+/**
+ * StreamLine-style stabilizer in screen space: the stroke follows the pen through a time-based
+ * smoothing filter, so it ignores small tremors while staying independent of the pen's sample rate.
+ */
+internal class Stabilizer {
+    var x = 0f
+        private set
+    var y = 0f
+        private set
+    private var lastMs = 0L
+
+    fun reset(x: Float, y: Float, timeMs: Long) {
+        this.x = x; this.y = y; lastMs = timeMs
+    }
+
+    /** Move toward the pen sample. [strength] 0..100: 0 follows exactly, 100 is about 140 ms of lag. */
+    fun follow(px: Float, py: Float, timeMs: Long, strength: Int) {
+        if (strength <= 0) { x = px; y = py; lastMs = timeMs; return }
+        val dt = (timeMs - lastMs).coerceIn(1L, 50L).toFloat()
+        lastMs = timeMs
+        val tau = 140f * (strength / 100f) * (strength / 100f) + 4f
+        val a = 1f - kotlin.math.exp(-dt / tau)
+        x += (px - x) * a
+        y += (py - y) * a
+    }
+}
