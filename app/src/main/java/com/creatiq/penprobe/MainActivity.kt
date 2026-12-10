@@ -796,72 +796,6 @@ class MainActivity : Activity() {
             refreshButtons()
         }
 
-        fun options() {
-            val state = drawing.layerState
-            val layer = state.layer
-            val index = state.active
-            revealed?.close()
-            val items = mutableListOf<Pair<String, () -> Unit>>()
-            items += "Rename" to { showLayerRename { redraw() } }
-            items += "Opacity · ${layer.opacity}%" to { closeLayersPanel(); beginLayerOpacity() }
-            items += "Blend mode · ${layer.blend.label}" to { blendOptions() }
-            items += (if (layer.alphaLock) "Turn Alpha Lock off" else "Alpha Lock") to {
-                drawing.toggleAlphaLock()
-                redraw()
-            }
-            if (index > 0) items += (if (layer.clipped) "Remove Clipping Mask" else "Clipping Mask") to {
-                drawing.toggleClip()
-                redraw()
-            }
-            if (layer.visible) items += (if (layer.mask == null) "Add Mask" else "Edit Mask") to { editMask(layer) }
-            if (layer.mask != null) items += "Mask options…" to { showMaskTools { redraw() } }
-            if (layer.hasPixels() && !layer.alphaLock && drawing.maskShade == null) {
-                items += "Clear layer…" to {
-                    AlertDialog.Builder(this).setTitle("Clear ${layer.name}?")
-                        .setMessage("Only the contents of this layer are cleared. You can undo this change.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Clear") { _, _ -> drawing.clearDrawing(); redraw() }.show()
-                }
-            }
-            val group = clipGroups(state.layers).first { index in it.first until it.end }
-            val canUp = if (layer.clipped) index < state.layers.lastIndex else group.end < state.layers.size
-            val canDown = if (layer.clipped) index > 1 else index > 0
-            if (canUp) items += "Move up" to { if (drawing.moveLayer(1)) { redraw(); scrollToActive() } }
-            if (canDown) items += "Move down" to { if (drawing.moveLayer(-1)) { redraw(); scrollToActive() } }
-            if (state.layers.size < MAX_LAYERS) items += "Duplicate" to { duplicate(index) }
-            if (state.layers.size > 1) items += "Delete…" to { deletion(index, layer) }
-            if (closeLayerOptions()) return
-            val menuBody = column().apply {
-                isClickable = true
-                setPadding(dp(5), dp(5), dp(5), dp(5))
-            }
-            for ((name, run) in items) {
-                menuBody.addView(galleryButton(name) { closeLayerOptions(); run() }.apply {
-                    gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
-                    setPadding(dp(13), 0, dp(8), 0)
-                    background = gallerySurface(Color.TRANSPARENT, 9)
-                    textSize = 14f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }, LinearLayout.LayoutParams(-1, dp(43)))
-            }
-            val sideMenu = ScrollView(this).apply {
-                isClickable = true
-                isVerticalScrollBarEnabled = false
-                elevation = dp(16).toFloat()
-                clipToOutline = true
-                background = galleryShape(0xf5212731.toInt(), 19, 0xff455265.toInt())
-                addView(menuBody)
-            }
-            val sideWidth = minOf(dp(208), (workspaceWidth * .65f).toInt()).coerceAtLeast(1)
-            val sideHeight = minOf(dp(43) * items.size + dp(10), (workspaceHeight - dp(16)).coerceAtLeast(1))
-            overlay.addView(sideMenu, FrameLayout.LayoutParams(sideWidth, sideHeight, Gravity.TOP or Gravity.LEFT).apply {
-                topMargin = dp(4)
-                leftMargin = dp(4)
-            })
-            layerOptionsOverlay = sideMenu
-        }
-
         /** Opacity and blend mode for the active layer, applied live. */
         fun blendOptions() {
             if (closeLayerOptions()) return
@@ -970,6 +904,72 @@ class MainActivity : Activity() {
                 val selected = rows[drawing.layerState.layer.blend] ?: return@post
                 list.scrollTo(0, ((selected.parent as View).top - dp(80)).coerceAtLeast(0))
             }
+        }
+
+        fun options() {
+            val state = drawing.layerState
+            val layer = state.layer
+            val index = state.active
+            revealed?.close()
+            val items = mutableListOf<Pair<String, () -> Unit>>()
+            items += "Rename" to { showLayerRename { redraw() } }
+            items += "Opacity · ${layer.opacity}%" to { closeLayersPanel(); beginLayerOpacity() }
+            items += "Blend mode · ${layer.blend.label}" to { blendOptions() }
+            items += (if (layer.alphaLock) "Turn Alpha Lock off" else "Alpha Lock") to {
+                drawing.toggleAlphaLock()
+                redraw()
+            }
+            if (index > 0) items += (if (layer.clipped) "Remove Clipping Mask" else "Clipping Mask") to {
+                drawing.toggleClip()
+                redraw()
+            }
+            if (layer.visible) items += (if (layer.mask == null) "Add Mask" else "Edit Mask") to { editMask(layer) }
+            if (layer.mask != null) items += "Mask options…" to { showMaskTools { redraw() } }
+            if (layer.hasPixels() && !layer.alphaLock && drawing.maskShade == null) {
+                items += "Clear layer…" to {
+                    AlertDialog.Builder(this).setTitle("Clear ${layer.name}?")
+                        .setMessage("Only the contents of this layer are cleared. You can undo this change.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Clear") { _, _ -> drawing.clearDrawing(); redraw() }.show()
+                }
+            }
+            val group = clipGroups(state.layers).first { index in it.first until it.end }
+            val canUp = if (layer.clipped) index < state.layers.lastIndex else group.end < state.layers.size
+            val canDown = if (layer.clipped) index > 1 else index > 0
+            if (canUp) items += "Move up" to { if (drawing.moveLayer(1)) { redraw(); scrollToActive() } }
+            if (canDown) items += "Move down" to { if (drawing.moveLayer(-1)) { redraw(); scrollToActive() } }
+            if (state.layers.size < MAX_LAYERS) items += "Duplicate" to { duplicate(index) }
+            if (state.layers.size > 1) items += "Delete…" to { deletion(index, layer) }
+            if (closeLayerOptions()) return
+            val menuBody = column().apply {
+                isClickable = true
+                setPadding(dp(5), dp(5), dp(5), dp(5))
+            }
+            for ((name, run) in items) {
+                menuBody.addView(galleryButton(name) { closeLayerOptions(); run() }.apply {
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+                    setPadding(dp(13), 0, dp(8), 0)
+                    background = gallerySurface(Color.TRANSPARENT, 9)
+                    textSize = 14f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-1, dp(43)))
+            }
+            val sideMenu = ScrollView(this).apply {
+                isClickable = true
+                isVerticalScrollBarEnabled = false
+                elevation = dp(16).toFloat()
+                clipToOutline = true
+                background = galleryShape(0xf5212731.toInt(), 19, 0xff455265.toInt())
+                addView(menuBody)
+            }
+            val sideWidth = minOf(dp(208), (workspaceWidth * .65f).toInt()).coerceAtLeast(1)
+            val sideHeight = minOf(dp(43) * items.size + dp(10), (workspaceHeight - dp(16)).coerceAtLeast(1))
+            overlay.addView(sideMenu, FrameLayout.LayoutParams(sideWidth, sideHeight, Gravity.TOP or Gravity.LEFT).apply {
+                topMargin = dp(4)
+                leftMargin = dp(4)
+            })
+            layerOptionsOverlay = sideMenu
         }
 
         redraw = {
