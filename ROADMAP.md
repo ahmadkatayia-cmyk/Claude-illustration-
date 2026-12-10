@@ -60,8 +60,8 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 |---|---|---|---|---|
 | 1 | Hue, Saturation, Brightness | color | three sliders | ✅ 0.46 |
 | 2 | Gaussian Blur | filter | amount (drag on canvas) | ✅ 0.46 |
-| 3 | Curves | color | Gamma (all) and R/G/B curves, histogram | ⬜ |
-| 4 | Sharpen | filter | amount | ⬜ |
+| 3 | Curves | color | Gamma (all) and R/G/B curves, histogram | 🟡 0.47 |
+| 4 | Sharpen | filter | amount | 🟡 0.47 |
 | 5 | Color Balance | color | cyan–red, magenta–green, yellow–blue for shadows / midtones / highlights | ⬜ |
 | 6 | Gradient Map | color | gradient from dark to light, presets, editable stops | ⬜ |
 | 7 | Motion Blur | filter | amount and direction (drag sets the angle) | ⬜ |

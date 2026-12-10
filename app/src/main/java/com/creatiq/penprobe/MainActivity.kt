@@ -740,6 +740,7 @@ class MainActivity : Activity() {
             isClickable = true
         }
         val sliders = ArrayList<Pair<SeekBar, Int>>()
+        var curvesReset: (() -> Unit)? = null
         fun slider(name: String, min: Int, max: Int, suffix: String, changed: () -> Unit): SeekBar {
             val title = label("$name · 0$suffix").apply { textSize = 12f }
             panel.addView(title)
@@ -766,7 +767,8 @@ class MainActivity : Activity() {
                 lateinit var sat: SeekBar
                 lateinit var bright: SeekBar
                 val update = {
-                    drawing.setHsl((hue.progress - 180).toFloat(), (sat.progress - 100).toFloat(), (bright.progress - 100).toFloat())
+                    drawing.setAdjust(AdjustParams(kind, hue = (hue.progress - 180).toFloat(),
+                        saturation = (sat.progress - 100).toFloat(), brightness = (bright.progress - 100).toFloat()))
                 }
                 hue = slider("Hue", -180, 180, "°") { update() }
                 sat = slider("Saturation", -100, 100, "%") { update() }
@@ -775,12 +777,41 @@ class MainActivity : Activity() {
             }
             AdjustKind.BLUR -> {
                 lateinit var amount: SeekBar
-                amount = slider("Gaussian Blur", 0, 100, "%") { drawing.setBlur(amount.progress.toFloat()) }
+                amount = slider("Gaussian Blur", 0, 100, "%") { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat())) }
                 adjustMain = amount
+            }
+            AdjustKind.SHARPEN -> {
+                lateinit var amount: SeekBar
+                amount = slider("Sharpen", 0, 100, "%") { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat())) }
+                adjustMain = amount
+            }
+            AdjustKind.CURVES -> {
+                lateinit var editor: CurvesEditor
+                editor = CurvesEditor(this) {
+                    drawing.setAdjust(AdjustParams(kind, lut = curvesLut(editor.channels[0], editor.channels[1],
+                        editor.channels[2], editor.channels[3])))
+                }
+                editor.histogram = drawing.adjustHistogram()
+                val tabs = row()
+                val names = listOf("Gamma", "Red", "Green", "Blue")
+                val tabButtons = ArrayList<Button>()
+                for ((i, name) in names.withIndex()) {
+                    tabButtons += button(tabs, name) {
+                        editor.channel = i
+                        tabButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
+                    }.also { it.alpha = if (i == 0) 1f else .55f }
+                }
+                panel.addView(tabs)
+                panel.addView(editor, LinearLayout.LayoutParams(-1, dp(210)))
+                curvesReset = { editor.reset(); drawing.setAdjust(AdjustParams(kind)) }
+                adjustMain = null
             }
         }
         val buttons = row()
-        button(buttons, "Reset") { sliders.forEach { (bar, min) -> bar.progress = -min } }
+        button(buttons, "Reset") {
+            sliders.forEach { (bar, min) -> bar.progress = -min }
+            curvesReset?.invoke()
+        }
         button(buttons, "Cancel") {
             drawing.cancelAdjust()
             adjustControls?.let { editorWorkspace.removeView(it) }
@@ -791,7 +822,11 @@ class MainActivity : Activity() {
         }
         button(buttons, "Apply") { applyAdjust() }
         panel.addView(buttons)
-        panel.addView(label("Slide across the canvas to change ${if (kind == AdjustKind.HSL) "the last slider" else "the amount"} · hold to compare").apply {
+        panel.addView(label(when (kind) {
+            AdjustKind.CURVES -> "Touch the curve to add a point · drag a point out to remove it · hold the canvas to compare"
+            AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
+            else -> "Slide across the canvas to change the amount · hold to compare"
+        }).apply {
             textSize = 11f
             setTextColor(0xff9aa4b2.toInt())
         })

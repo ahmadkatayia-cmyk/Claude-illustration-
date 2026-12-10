@@ -1,13 +1,120 @@
 package com.creatiq.penprobe
 
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** The adjustments and filters, in the dock's order. Only finished ones are listed in the dock. */
 internal enum class AdjustKind(val label: String) {
     HSL("HSL"),
-    BLUR("Blur")
+    CURVES("Curves"),
+    BLUR("Blur"),
+    SHARPEN("Sharpen")
+}
+
+/** Everything an adjustment needs, copied so the background work never sees later slider moves. */
+internal data class AdjustParams(
+    val kind: AdjustKind,
+    val hue: Float = 0f, val saturation: Float = 0f, val brightness: Float = 0f,
+    val amount: Float = 0f,
+    /** Curves: 256 entries each for red, green and blue (0..255), or null when unchanged. */
+    val lut: IntArray? = null
+)
+
+/**
+ * A curve through points (x, y in 0..1, sorted by x, the first at x 0 and the last at x 1) as 256
+ * values, joined by Fritsch–Carlson cubic pieces so it never overshoots between points.
+ */
+internal fun curveTable(points: List<FloatArray>): FloatArray {
+    val n = points.size
+    val x = FloatArray(n) { points[it][0] }
+    val y = FloatArray(n) { points[it][1] }
+    if (n < 2) return FloatArray(256) { it / 255f }
+    val d = FloatArray(n - 1) { (y[it + 1] - y[it]) / (x[it + 1] - x[it]).coerceAtLeast(1e-4f) }
+    val m = FloatArray(n)
+    m[0] = d[0]; m[n - 1] = d[n - 2]
+    for (k in 1 until n - 1) m[k] = if (d[k - 1] * d[k] <= 0f) 0f else (d[k - 1] + d[k]) / 2f
+    for (k in 0 until n - 1) {
+        if (d[k] == 0f) { m[k] = 0f; m[k + 1] = 0f; continue }
+        val a = m[k] / d[k]
+        val b = m[k + 1] / d[k]
+        val s = a * a + b * b
+        if (s > 9f) {
+            val tau = 3f / sqrt(s)
+            m[k] = tau * a * d[k]
+            m[k + 1] = tau * b * d[k]
+        }
+    }
+    return FloatArray(256) { i ->
+        val px = i / 255f
+        var k = 0
+        while (k < n - 2 && px > x[k + 1]) k++
+        val h = (x[k + 1] - x[k]).coerceAtLeast(1e-4f)
+        val t = ((px - x[k]) / h).coerceIn(0f, 1f)
+        val t2 = t * t
+        val t3 = t2 * t
+        ((2 * t3 - 3 * t2 + 1) * y[k] + (t3 - 2 * t2 + t) * h * m[k] +
+            (-2 * t3 + 3 * t2) * y[k + 1] + (t3 - t2) * h * m[k + 1]).coerceIn(0f, 1f)
+    }
+}
+
+/** Curves for Gamma (all colors), red, green and blue combined into one lookup: color = channel(gamma(v)). */
+internal fun curvesLut(gamma: List<FloatArray>, red: List<FloatArray>, green: List<FloatArray>, blue: List<FloatArray>): IntArray? {
+    val g = curveTable(gamma)
+    val channels = listOf(curveTable(red), curveTable(green), curveTable(blue))
+    val lut = IntArray(768)
+    var identity = true
+    for (c in 0..2) for (i in 0..255) {
+        val mid = g[i]
+        val v = (channels[c][(mid * 255f).roundToInt().coerceIn(0, 255)] * 255f).roundToInt().coerceIn(0, 255)
+        lut[c * 256 + i] = v
+        if (v != i) identity = false
+    }
+    return if (identity) null else lut
+}
+
+/** Apply a curves lookup to unpremultiplied ARGB pixels in place; transparency is unchanged. */
+internal fun applyCurves(px: IntArray, lut: IntArray) {
+    for (i in px.indices) {
+        val c = px[i]
+        if (c ushr 24 == 0) continue
+        px[i] = (c and -0x1000000) or (lut[(c shr 16) and 255] shl 16) or
+            (lut[256 + ((c shr 8) and 255)] shl 8) or lut[512 + (c and 255)]
+    }
+}
+
+/** Sharpen (unsharp mask) unpremultiplied ARGB in place: amount 0..100%, detail size [sigma] pixels. */
+internal fun sharpen(px: IntArray, w: Int, h: Int, amount: Float, sigma: Float, cancelled: () -> Boolean = { false }): Boolean {
+    val k = (amount / 100f).coerceIn(0f, 1f) * 2.5f
+    if (k <= 0f) return true
+    val soft = px.copyOf()
+    if (!gaussianBlur(soft, w, h, sigma.coerceAtLeast(.6f), cancelled = cancelled)) return false
+    for (i in px.indices) {
+        val c = px[i]
+        val a = c ushr 24
+        if (a == 0) continue
+        val s = soft[i]
+        fun ch(shift: Int): Int {
+            val o = (c shr shift) and 255
+            val b = (s shr shift) and 255
+            return (o + k * (o - b)).roundToInt().coerceIn(0, 255)
+        }
+        px[i] = (a shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+    return true
+}
+
+/** Luminance histogram (256 bins) of visible pixels, for the Curves editor. */
+internal fun luminanceHistogram(px: IntArray, step: Int = 1): IntArray {
+    val bins = IntArray(256)
+    var i = 0
+    while (i < px.size) {
+        val c = px[i]
+        if (c ushr 24 != 0) bins[(((c shr 16) and 255) * 54 + ((c shr 8) and 255) * 183 + (c and 255) * 19) shr 8]++
+        i += step
+    }
+    return bins
 }
 
 /**
@@ -133,71 +240,3 @@ private fun boxPass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizo
     }
 }
 
-/** A tile of the adjustments dock: a drawn silver icon over its name, glowing blue when chosen. */
-internal class AdjustTile(context: android.content.Context, val kind: AdjustKind) : android.view.View(context) {
-    private val d = resources.displayMetrics.density
-    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    private val path = android.graphics.Path()
-    private val box = android.graphics.RectF()
-
-    init {
-        isClickable = true
-        isFocusable = true
-        contentDescription = kind.label
-    }
-
-    override fun onDraw(canvas: android.graphics.Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (isSelected) {
-            box.set(3 * d, 3 * d, w - 3 * d, h - 3 * d)
-            paint.style = android.graphics.Paint.Style.FILL
-            paint.shader = android.graphics.RadialGradient(w / 2, h * .4f, w * .7f,
-                0xff1a4f9c.toInt(), 0xff0d2240.toInt(), android.graphics.Shader.TileMode.CLAMP)
-            canvas.drawRoundRect(box, 16 * d, 16 * d, paint)
-            paint.shader = null
-            paint.style = android.graphics.Paint.Style.STROKE
-            paint.strokeWidth = 2 * d
-            paint.color = 0xff2f8bff.toInt()
-            canvas.drawRoundRect(box, 16 * d, 16 * d, paint)
-        }
-        val cx = w / 2
-        val cy = h * .4f
-        val s = minOf(w, h) * .2f
-        val silver = if (isSelected) 0xff3e9bff.toInt() else 0xffd9dde3.toInt()
-        paint.shader = null
-        paint.color = silver
-        when (kind) {
-            AdjustKind.HSL -> {
-                paint.style = android.graphics.Paint.Style.STROKE
-                paint.strokeCap = android.graphics.Paint.Cap.ROUND
-                paint.strokeWidth = 2.6f * d
-                val knobs = floatArrayOf(.35f, -.3f, .15f)
-                for (i in 0..2) {
-                    val y = cy - s * .75f + i * s * .75f
-                    canvas.drawLine(cx - s, y, cx + s, y, paint)
-                    paint.style = android.graphics.Paint.Style.FILL
-                    canvas.drawCircle(cx + knobs[i] * s * 2, y, 3.6f * d, paint)
-                    paint.style = android.graphics.Paint.Style.STROKE
-                }
-            }
-            AdjustKind.BLUR -> {
-                paint.style = android.graphics.Paint.Style.FILL
-                paint.shader = android.graphics.LinearGradient(cx - s, cy - s, cx + s, cy + s,
-                    if (isSelected) 0xff8cc4ff.toInt() else 0xfff4f6f8.toInt(), if (isSelected) 0xff1f6fd6.toInt() else 0xff8a9099.toInt(),
-                    android.graphics.Shader.TileMode.CLAMP)
-                path.reset()
-                path.moveTo(cx, cy - s * 1.1f)
-                path.cubicTo(cx + s * .9f, cy - s * .1f, cx + s * .8f, cy + s * .9f, cx, cy + s * .9f)
-                path.cubicTo(cx - s * .8f, cy + s * .9f, cx - s * .9f, cy - s * .1f, cx, cy - s * 1.1f)
-                canvas.drawPath(path, paint)
-                paint.shader = null
-            }
-        }
-        paint.style = android.graphics.Paint.Style.FILL
-        paint.color = if (isSelected) 0xffffffff.toInt() else 0xffc7ccd3.toInt()
-        paint.textSize = 12f * d
-        paint.textAlign = android.graphics.Paint.Align.CENTER
-        canvas.drawText(kind.label, cx, h - 9 * d, paint)
-    }
-}

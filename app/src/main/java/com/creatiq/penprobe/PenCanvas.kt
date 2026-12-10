@@ -2867,8 +2867,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     // ---- Adjustments: a live preview of the active layer, applied to its full-size pixels on Apply. ----
     private class AdjustSession(val kind: AdjustKind, val index: Int, val source: SketchLayer, val base: Bitmap) {
-        var hue = 0f; var saturation = 0f; var brightness = 0f
-        var blur = 0f
+        var params = AdjustParams(kind)
         var preview: Bitmap? = null
         var filter: ColorMatrixColorFilter? = null
         var comparing = false
@@ -2903,25 +2902,26 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return null
     }
 
-    fun setHsl(hue: Float, saturation: Float, brightness: Float) {
+    /** New adjustment values: HSL previews as a GPU color filter, the rest are computed in the background. */
+    fun setAdjust(params: AdjustParams) {
         val a = adjust ?: return
-        a.hue = hue; a.saturation = saturation; a.brightness = brightness
-        a.filter = if (hue == 0f && saturation == 0f && brightness == 0f) null
-            else ColorMatrixColorFilter(hslMatrix(hue, saturation, brightness))
-        invalidate()
-    }
-
-    fun setBlur(percent: Float) {
-        val a = adjust ?: return
-        a.blur = percent
+        if (params.kind != a.kind) return
+        a.params = params
+        if (a.kind == AdjustKind.HSL) {
+            a.filter = if (adjustIsIdentity(params)) null
+                else ColorMatrixColorFilter(hslMatrix(params.hue, params.saturation, params.brightness))
+            invalidate()
+            return
+        }
         val token = ++a.token
-        val sigma = blurSigma(percent, maxOf(docWidth, docHeight)) * backingScale
-        if (sigma < .3f) { a.preview?.let { if (it !== a.base) it.recycle() }; a.preview = null; invalidate(); return }
+        if (adjustIsIdentity(params)) { a.preview?.recycle(); a.preview = null; invalidate(); return }
         val source = a.base
         val keep = a.source.alphaLock
+        val scale = backingScale
         adjustExecutor.execute {
             if (a.token != token || a.cancelled) return@execute
-            val out = try { blurBitmap(source, sigma, keep) { a.token != token || a.cancelled } } catch (_: OutOfMemoryError) { null }
+            val out = try { processAdjust(source, params, scale, keep) { a.token != token || a.cancelled } }
+                catch (_: OutOfMemoryError) { null }
             post {
                 if (out == null) return@post
                 if (adjust !== a || a.token != token) { out.recycle(); return@post }
@@ -2930,6 +2930,49 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 invalidate()
             }
         }
+    }
+
+    private fun adjustIsIdentity(p: AdjustParams) = when (p.kind) {
+        AdjustKind.HSL -> p.hue == 0f && p.saturation == 0f && p.brightness == 0f
+        AdjustKind.CURVES -> p.lut == null
+        AdjustKind.BLUR -> blurSigma(p.amount, maxOf(docWidth, docHeight)) < .3f
+        AdjustKind.SHARPEN -> p.amount <= 0f
+    }
+
+    /** Sharpening detail size in document pixels. */
+    private val sharpenSigma get() = (maxOf(docWidth, docHeight) / 1600f).coerceIn(.8f, 3f)
+
+    /**
+     * The adjustment applied to [source], a copy of the layer at [scale] (screen copy for the preview,
+     * 1 for the full-size result), so the preview and the result are the same operation.
+     */
+    private fun processAdjust(source: Bitmap, p: AdjustParams, scale: Float, keepAlpha: Boolean,
+                              cancelled: () -> Boolean): Bitmap? = when (p.kind) {
+        AdjustKind.HSL -> Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).drawBitmap(source, 0f, 0f, Paint().apply {
+                colorFilter = ColorMatrixColorFilter(hslMatrix(p.hue, p.saturation, p.brightness))
+            })
+        }
+        AdjustKind.BLUR -> blurBitmap(source, blurSigma(p.amount, maxOf(docWidth, docHeight)) * scale, keepAlpha, cancelled)
+        AdjustKind.CURVES, AdjustKind.SHARPEN -> {
+            val w = source.width
+            val h = source.height
+            val px = IntArray(w * h)
+            source.getPixels(px, 0, w, 0, 0, w, h)
+            val ok = if (p.kind == AdjustKind.CURVES) { p.lut?.let { applyCurves(px, it) }; true }
+                else sharpen(px, w, h, p.amount, sharpenSigma * scale, cancelled)
+            if (!ok) null else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.setPixels(px, 0, w, 0, 0, w, h) }
+        }
+    }
+
+    /** Luminance histogram of the layer being adjusted (for Curves). */
+    fun adjustHistogram(): IntArray? {
+        val base = adjust?.base ?: return null
+        val w = base.width
+        val h = base.height
+        val px = IntArray(w * h)
+        base.getPixels(px, 0, w, 0, 0, w, h)
+        return luminanceHistogram(px, step = 3)
     }
 
     /** Blur a bitmap; a large blur runs on a smaller copy and is scaled back, which looks the same. */
@@ -3001,21 +3044,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun applyAdjust(done: (String) -> Unit) {
         val a = adjust ?: return done("")
         if (adjustBusy) return
-        val unchanged = when (a.kind) {
-            AdjustKind.HSL -> a.filter == null
-            AdjustKind.BLUR -> blurSigma(a.blur, maxOf(docWidth, docHeight)) < .3f
-        }
-        if (unchanged) { cancelAdjust(); return done("No change") }
+        val params = a.params
+        if (adjustIsIdentity(params)) { cancelAdjust(); return done("No change") }
         adjustBusy = true
         val w = docWidth.toInt()
         val h = docHeight.toInt()
         val rasterW = a.base.width
         val rasterH = a.base.height
-        val matrix = if (a.kind == AdjustKind.HSL) hslMatrix(a.hue, a.saturation, a.brightness) else null
-        val sigma = blurSigma(a.blur, maxOf(docWidth, docHeight))
         val label = when (a.kind) {
             AdjustKind.HSL -> "HSL"
-            AdjustKind.BLUR -> "Gaussian Blur ${a.blur.roundToInt()}%"
+            AdjustKind.CURVES -> "Curves"
+            AdjustKind.BLUR -> "Gaussian Blur ${params.amount.roundToInt()}%"
+            AdjustKind.SHARPEN -> "Sharpen ${params.amount.roundToInt()}%"
         }
         adjustExecutor.execute {
             val started = SystemClock.uptimeMillis()
@@ -3024,12 +3064,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 val layerPixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 drawVectorLayer(Canvas(layerPixels), a.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
                     isolated = layerPixels, documentWidth = w, documentHeight = h)
-                val result = if (matrix != null) {
-                    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    Canvas(out).drawBitmap(layerPixels, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
-                    layerPixels.recycle()
-                    out
-                } else (blurBitmap(layerPixels, sigma, a.source.alphaLock) { false } ?: layerPixels).also {
+                val result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
                     if (it !== layerPixels) layerPixels.recycle()
                 }
                 val px = IntArray(w * h)
