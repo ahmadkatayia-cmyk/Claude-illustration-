@@ -11,7 +11,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
 | 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1, 3 and 4 done (0.32–0.34) |
 | 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); layer groups to do |
-| 4 | GPU brush engine and low-latency S Pen drawing | ⬜ |
+| 4 | GPU brush engine and low-latency S Pen drawing | 🟡 step 1: pen prediction, unbuffered pen input, latency stats (0.36) |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
 | 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
 | 7 | PSD export, Arabic translation, Google Play requirements | ⬜ |
@@ -23,6 +23,14 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 3. ✅ Open projects in the background: layers render in parallel off the UI thread, the canvas shows as they arrive (0.33).
 4. ✅ The layer limit follows device memory and canvas size, up to 128 (0.34). About 61 layers for a 4K canvas on Note 9.
 5. ⬜ Tiles: layers split into blocks so empty areas cost nothing.
+
+## Phase 4 steps (pen feel)
+
+1. 🟡 Lower S Pen latency: pen samples delivered unbuffered, a short predicted segment drawn ahead of the pen, event → draw latency in Diagnostics (0.36).
+2. ⬜ Stroke stabilization (StreamLine) per brush.
+3. ⬜ Eyedropper: long press picks a color, with a preview ring.
+4. ⬜ Fill tool with tolerance, current layer or all layers.
+5. ⬜ Pen pressure curve.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 

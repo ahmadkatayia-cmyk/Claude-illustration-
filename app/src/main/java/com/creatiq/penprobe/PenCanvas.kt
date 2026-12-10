@@ -508,6 +508,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var active = -1
     private var stylus = false
     private var pending: ArrayList<Dot>? = null
+    // Pen latency: prediction draws a short segment ahead of the pen; stats measure event → draw.
+    var penPrediction = true
+    private val predictor = PenPredictor()
+    private val predicted = FloatArray(2)
+    private var lastPenEventMs = 0L
+    val penLatency = PenLatencyStats()
+    private val predictionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private var fingerStartPending = false
     private var startX = 0f
     private var startY = 0f
@@ -1086,6 +1096,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val paint = if (clipped) clipDisplayPaint else if (alpha < 255) activeOpacityPaint else filtered
             paint.alpha = alpha
             (activeStandIn ?: current?.bitmap)?.let { canvas.drawBitmap(it, null, displayBounds, paint) }
+            drawPrediction(canvas)
             return
         }
         val group = if (clipped) {
@@ -1099,8 +1110,27 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             paint.alpha = strokeAlpha
             liveStroke?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, paint) }
         }
+        drawPrediction(canvas)
         if (activeMask != null) canvas.drawBitmap(activeMask.bitmap, null, displayBounds, maskDisplayPaint)
         if (group != -1) canvas.restoreToCount(group)
+    }
+
+    /** A short line from the last pen sample to where the pen is predicted to be when this frame shows. */
+    private fun drawPrediction(canvas: Canvas) {
+        val stroke = pending ?: return
+        if (lastPenEventMs > 0L) {
+            penLatency.add(SystemClock.uptimeMillis() - lastPenEventMs)
+            lastPenEventMs = 0L
+        }
+        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked) return
+        val last = stroke.lastOrNull() ?: return
+        if (!predictor.predict(PREDICTION_MS, 24f * density, predicted)) return
+        val px = viewport.documentX(predicted[0], predicted[1]).coerceIn(0f, docWidth)
+        val py = viewport.documentY(predicted[0], predicted[1]).coerceIn(0f, docHeight)
+        predictionPaint.color = strokeColor
+        predictionPaint.alpha = if (hasStrokeOverlay) strokeAlpha else 255
+        predictionPaint.strokeWidth = last.radius * 2f
+        canvas.drawLine(last.x, last.y, px, py, predictionPaint)
     }
 
     private fun screenHandles(): SelectionHandles? {
@@ -2283,6 +2313,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         active = event.getPointerId(index)
         stylus = isPen(event, index)
+        predictor.reset()
+        lastPenEventMs = 0L
+        // Get every pen sample as it arrives instead of once per frame.
+        if (stylus) requestUnbufferedDispatch(event)
         val shade = maskShade
         strokeIsMask = shade != null
         strokeAlphaLocked = !strokeIsMask && state.layer.alphaLock
@@ -2319,6 +2353,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun finishStroke() {
+        if (pending != null && stylus) penLatency.strokeDone()
+        predictor.reset()
         // Only a real stroke writes to the live pixels; begin() has already settled any read-back then.
         if (!pending.isNullOrEmpty()) settleActivePixels()
         val stroke = pending
@@ -2525,8 +2561,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     if (fingerStartPending) return true
                     for (j in 0 until event.historySize) {
                         addPoint(event.getHistoricalX(i, j), event.getHistoricalY(i, j), event.getHistoricalPressure(i, j))
+                        predictor.add(event.getHistoricalX(i, j), event.getHistoricalY(i, j), event.getHistoricalEventTime(j))
                     }
                     if (active != -1) {
+                        predictor.add(event.getX(i), event.getY(i), event.eventTime)
+                        if (stylus) lastPenEventMs = event.eventTime
                         addPoint(event.getX(i), event.getY(i), event.getPressure(i))
                         if (active != -1) showPressure(event.getPressure(i))
                     }

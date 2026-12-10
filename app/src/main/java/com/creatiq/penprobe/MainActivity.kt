@@ -1236,11 +1236,19 @@ class MainActivity : Activity() {
     }
 
     private fun showLayerDiagnostics() {
-        val labels = arrayOf("Memory details", "Layer timing", "Open timing")
+        val labels = arrayOf("Memory details", "Layer timing", "Open timing", "Pen latency",
+            "Pen prediction: " + if (drawing.penPrediction) "On → turn off" else "Off → turn on")
         AlertDialog.Builder(this).setTitle("Diagnostics").setItems(labels) { _, index ->
+            if (index == 4) {
+                drawing.penPrediction = !drawing.penPrediction
+                drawing.penLatency.clear()
+                status.text = "Pen prediction " + if (drawing.penPrediction) "on" else "off"
+                return@setItems
+            }
             val details = when (index) {
                 0 -> drawing.renderMemoryDetails()
                 1 -> layerTiming.report()
+                3 -> drawing.penLatency.report(drawing.penPrediction)
                 else -> lastOpenTiming?.report() ?: "Open a saved project from Gallery first."
             }
             AlertDialog.Builder(this).setTitle(labels[index]).setMessage(details).setPositiveButton("Done", null).show()
