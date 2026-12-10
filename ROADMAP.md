@@ -37,3 +37,4 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0.35, 48 layers | 3.9 | 6.3 | 9.1 | 199, layers ready 3743; frame after a change ~175 ms (two big GPU merges) |
 | 0.35.1, 48 layers | 2.8 | 8.0 | 8.2 | 204, layers ready 3611; pan/zoom frame 120 ms (renderer re-uploads all layer bitmaps) |
 | 0.35.2, 48 layers, GPU rasters | 36.6 | 7.8 | 8.5 | 260, layers ready 3975; **pan/zoom 16.1 ms, hide/show 1 frame, app memory 78 MB, no memory warnings** |
+| 0.35.4, 48 layers | 63 (read-back waited for: benchmark selects every frame) | 1.3 | 1.1 | 308, layers ready 4406; pan/zoom 15.7 ms |

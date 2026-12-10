@@ -913,6 +913,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     /** Keep the outgoing active layer's live pixels so it never has to be replayed. */
     private fun seedLayerRaster() {
+        if (activeStandIn != null) return // the live bitmap is not filled yet; its GPU copy is cached
         val strokes = currentStrokes ?: return
         val source = current ?: return
         val image = currentImage
@@ -978,6 +979,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             renderMiddle(target, history.state.layer)
         }
         invalidate()
+    }
+
+    var readbacksDropped = 0
+        private set
+
+    private fun cancelReadback() {
+        if (activeStandIn == null) return
+        readbackToken++
+        activeStandIn = null
+        readbacksDropped++
     }
 
     /** Finish a pending read-back now, before anything reads or draws on the live layer. */
@@ -1632,7 +1643,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     fun readbackSummary(): String =
-        "Active layer read-back: $readbacksAsync in background, $readbacksSettled waited for"
+        "Active layer read-back: $readbacksAsync in background, $readbacksSettled waited for, " +
+            "$readbacksDropped not needed"
 
     fun rasterEventSummary(): String =
         if (rasterEvents.isEmpty()) "Raster cache resets: none"
@@ -1902,7 +1914,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun rebuild(action: String = "Rebuild", projectOpen: Boolean = false,
                         measurePhases: Boolean = false): LayerRebuildTiming? {
-        settleActivePixels()
+        // A pending read-back is settled only if this rebuild edits the live pixels (see below).
         val middle = current ?: return null
         val times = if (measurePhases) LongArray(6) else null
         fun mark(index: Int) { if (times != null) times[index] = SystemClock.elapsedRealtimeNanos() }
@@ -1969,7 +1981,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val strokes = now.middle?.strokes.orEmpty()
             // drawCurrent already gates visibility; keep the raw pixels alive while hidden.
             val visible = history.state.layer.visible
-            when (val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full else planActiveReplay(currentStrokes, strokes, visible)) {
+            val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full
+                else planActiveReplay(currentStrokes, strokes, visible)
+            when (replay) {
+                // A different layer replaces the live pixels: the old ones are still cached on the GPU,
+                // so an unfinished read-back is simply dropped. Edits of the same layer need it first.
+                ActiveReplay.Full -> cancelReadback()
+                ActiveReplay.Keep -> Unit
+                else -> settleActivePixels()
+            }
+            when (replay) {
                 ActiveReplay.Keep -> Unit
                 ActiveReplay.Full -> activeKind = when {
                     restoreFromLayerRaster(middle, now.middle) -> if (activeStandIn != null) "gpu" else "copy"
