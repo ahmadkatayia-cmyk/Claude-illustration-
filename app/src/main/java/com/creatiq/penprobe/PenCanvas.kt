@@ -301,7 +301,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     // Layer stack: every layer and mask is its own raster; clipping, masks and opacity are applied
     // on the hardware canvas each frame. Falls back to the band pipeline if rasters cannot be held.
     private val layerStackMode = true
-    private val layerRasters = IdentityRasterCache<Buffer>(rasterCacheBudget(deviceRamBytes(context)))
+    private val layerRasters = IdentityRasterCache<Bitmap>(rasterCacheBudget(deviceRamBytes(context)))
     private var layerRastersDisabled = false
     // Why layer rasters were lost or skipped this session, for the benchmark report.
     private val rasterEvents = linkedMapOf<String, Int>()
@@ -368,11 +368,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     }
                 }
             } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
-            post { finishRaster(session, a, b, buffer) }
+            val gpu = buffer?.bitmap?.toGpuRaster()
+            post { finishRaster(session, a, b, gpu) }
         }
     }
 
-    private fun finishRaster(session: Int, a: Any, b: Any?, buffer: Buffer?) {
+    private fun finishRaster(session: Int, a: Any, b: Any?, buffer: Bitmap?) {
         if (session != loadSession) return
         pendingRasters.removeAll { it.first === a && it.second === b }
         loadDone++
@@ -382,7 +383,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             rebuild()
             return
         }
-        layerRasters.put(a, b, buffer, buffer.bitmap.allocationByteCount.toLong())
+        layerRasters.put(a, b, buffer, rasterBytes(buffer))
         if (pendingRasters.isEmpty()) endLoading()
         else layerLoadProgress(loadDone, loadTotal, 0L)
         current?.let { layerStack = prepareLayerStack(it.bitmap.density) ?: layerStack }
@@ -725,7 +726,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         private set
 
     private fun drawLayerStack(canvas: Canvas, stack: List<StackGroup>, activeAlpha: Int) {
-        if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated) {
+        if (!canvas.isHardwareAccelerated) return // Layer rasters live on the GPU; nothing draws this view in software.
+        if (Build.VERSION.SDK_INT >= 29) {
             drawComposite(canvas, stack, activeAlpha)
             return
         }
@@ -882,15 +884,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.restoreToCount(saved)
     }
 
-    private fun renderLayerRaster(a: Any, b: Any?, density: Int, draw: (Buffer) -> Unit): Buffer? {
+    private fun renderLayerRaster(a: Any, b: Any?, density: Int, draw: (Buffer) -> Unit): Bitmap? {
         layerRasters.get(a, b)?.let { return it }
         val base = current ?: return null
         return try {
             val buffer = Buffer(base.bitmap.width, base.bitmap.height)
             buffer.bitmap.density = density
             draw(buffer)
-            layerRasters.put(a, b, buffer, buffer.bitmap.allocationByteCount.toLong())
-            buffer
+            val gpu = buffer.bitmap.toGpuRaster()
+            layerRasters.put(a, b, gpu, rasterBytes(gpu))
+            gpu
         } catch (_: OutOfMemoryError) {
             layerRasters.clear()
             layerRastersDisabled = true
@@ -899,7 +902,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
     }
 
-    private fun maskRaster(mask: List<Stroke>, density: Int): Buffer? = renderLayerRaster(mask, MaskKey, density) { buffer ->
+    private fun maskRaster(mask: List<Stroke>, density: Int): Bitmap? = renderLayerRaster(mask, MaskKey, density) { buffer ->
         buffer.bitmap.eraseColor(Color.BLACK)
         val c = buffer.canvas
         val save = c.save()
@@ -919,10 +922,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (state.layers.none { it.strokes === strokes && it.image === image }) return
         if (layerRasters.get(strokes, image) != null) return
         try {
-            val copy = Buffer(source.bitmap.width, source.bitmap.height)
-            copy.bitmap.density = source.bitmap.density
-            copy.canvas.drawBitmap(source.bitmap, 0f, 0f, checkpointCopyPaint)
-            layerRasters.put(strokes, image, copy, copy.bitmap.allocationByteCount.toLong())
+            // A GPU copy of the live pixels: one upload, no extra CPU memory.
+            val copy = source.bitmap.copy(Bitmap.Config.HARDWARE, false)
+                ?: source.bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+            layerRasters.put(strokes, image, copy, rasterBytes(copy))
         } catch (_: OutOfMemoryError) {
             layerRasters.clear()
             layerRastersDisabled = true
@@ -933,8 +936,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun restoreFromLayerRaster(middle: Buffer, layer: SketchLayer?): Boolean {
         if (layer == null || layerStack == null) return false
         val raster = layerRasters.get(layer.strokes, layer.image) ?: return false
-        if (raster.bitmap.width != middle.bitmap.width || raster.bitmap.height != middle.bitmap.height) return false
-        middle.canvas.drawBitmap(raster.bitmap, 0f, 0f, checkpointCopyPaint)
+        if (raster.width != middle.bitmap.width || raster.height != middle.bitmap.height) return false
+        // GPU rasters are read back once so the live layer can be drawn on.
+        val pixels = if (raster.config == Bitmap.Config.HARDWARE)
+            raster.copy(Bitmap.Config.ARGB_8888, false) ?: return false else raster
+        middle.canvas.drawBitmap(pixels, 0f, 0f, checkpointCopyPaint)
+        if (pixels !== raster) pixels.recycle()
         return true
     }
 
@@ -970,8 +977,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 }
                 if (!layer.drawsInk()) continue
                 val maskStrokes = layer.mask?.takeIf { it.isNotEmpty() }
-                val raster: Buffer?
-                val mask: Buffer?
+                val raster: Bitmap?
+                val mask: Bitmap?
                 if (loadingLayers) {
                     raster = layerRasters.get(layer.strokes, layer.image)
                         ?: null.also { requestRaster(layer.strokes, layer.image, layer, null) }
@@ -989,8 +996,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     mask = maskStrokes?.let { maskRaster(it, density) ?: return null }
                 }
                 if (raster == null) continue
-                if (!clipped) { baseRaster = raster.bitmap; baseMask = mask?.bitmap }
-                members += StackMember(false, raster.bitmap, mask?.bitmap,
+                if (!clipped) { baseRaster = raster; baseMask = mask }
+                members += StackMember(false, raster, mask,
                     if (clipped) layerAlpha(layer.opacity) else 255, clipped, layer.blend)
             }
             if (members.isEmpty()) continue

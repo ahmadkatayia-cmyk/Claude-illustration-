@@ -72,3 +72,15 @@ internal class StackGroup(val activeIsBase: Boolean, val baseAlpha: Int, val mem
 
 /** Normal-blend groups per cached GPU chunk: small enough that a change re-merges little. */
 internal const val COMPOSITE_CHUNK = 6
+
+/**
+ * Move a finished layer raster to GPU memory. Hardware bitmaps are already textures, so the renderer
+ * never has to upload them again each frame, and they leave the app's CPU heap. Falls back to [this].
+ */
+internal fun Bitmap.toGpuRaster(): Bitmap {
+    val gpu = try { copy(Bitmap.Config.HARDWARE, false) } catch (_: RuntimeException) { null } ?: return this
+    recycle()
+    return gpu
+}
+
+internal fun rasterBytes(bitmap: Bitmap): Long = bitmap.width.toLong() * bitmap.height * 4
