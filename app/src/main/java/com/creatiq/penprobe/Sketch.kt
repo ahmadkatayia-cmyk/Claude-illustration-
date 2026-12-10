@@ -56,9 +56,9 @@ internal data class Stroke(val points: List<Dot>, val color: Int = DEFAULT_INK, 
 internal data class RenderBands(val below: List<SketchLayer>, val middle: SketchLayer?, val above: List<SketchLayer>) {
     companion object {
         fun from(state: LayerState) = RenderBands(
-            state.layers.subList(0, state.active).filter { it.visible && it.opacity > 0 && it.hasPixels() },
-            state.layer.takeIf { it.visible && it.hasPixels() },
-            state.layers.subList(state.active + 1, state.layers.size).filter { it.visible && it.opacity > 0 && it.hasPixels() })
+            state.layers.subList(0, state.active).filter { it.shown && it.opacity > 0 && it.hasPixels() },
+            state.layer.takeIf { it.shown && it.hasPixels() },
+            state.layers.subList(state.active + 1, state.layers.size).filter { it.shown && it.opacity > 0 && it.hasPixels() })
     }
 }
 
@@ -98,8 +98,15 @@ internal data class SketchLayer(
     val image: LayerImage? = null,
     val blend: LayerBlend = LayerBlend.NORMAL,
     /** ColorDrop on any other layer follows this layer's lines. At most one layer is the reference. */
-    val reference: Boolean = false
-)
+    val reference: Boolean = false,
+    /** The folder this layer is in, or null. A group's layers are always next to each other. */
+    val group: LayerGroup? = null
+) {
+    /** Drawn: the layer and its group are both visible. */
+    val shown get() = visible && group?.visible != false
+}
+/** A layer folder. Every member layer holds the same value, so the group exists while it has layers. */
+internal data class LayerGroup(val id: Int, val name: String, val visible: Boolean = true)
 internal fun SketchLayer.hasPixels() = image != null || strokes.isNotEmpty()
 internal const val MAX_IMAGE_BYTES = 192 * 1024 * 1024
 internal const val MAX_IMAGE_PIXELS = 12_000_000L
@@ -188,7 +195,8 @@ internal class LayerHistory {
         // New independent layers go above the group so existing clipping links don't change.
         var target = afterIndex + 1
         if (!layer.clipped) while (target < next.size && next[target].clipped) target++
-        next.add(target, layer)
+        // A new layer goes into the folder of the layer beneath it, so folders stay in one piece.
+        next.add(target, layer.copy(group = next.getOrNull(target - 1)?.group))
         return commit(LayerState(next, target))
     }
 
@@ -232,7 +240,7 @@ internal class LayerHistory {
     /** The snapshot shares immutable strokes and mask data, not subsequent edits. */
     fun copySelection(selection: SelectionMove, width: Int, height: Int): Boolean {
         val source = state.layer
-        if (!source.visible || !source.hasPixels() || selection.moved || !selection.valid(width, height)) return false
+        if (!source.shown || !source.hasPixels() || selection.moved || !selection.valid(width, height)) return false
         return insertCopy(source, selection)
     }
 
@@ -248,16 +256,79 @@ internal class LayerHistory {
             if (target == 0) return false
             val moved = next.removeAt(active)
             next.add(target, moved)
+            // It belongs to its (possibly new) base's folder.
+            val base = (target - 1 downTo 0).first { !next[it].clipped }
+            next[target] = moved.copy(group = next[base].group)
             return commit(LayerState(next, target))
         }
         val groups = clipGroups(state.layers)
         val from = groups.indexOfFirst { it.first == active }
         val to = from + delta
-        if (to !in groups.indices) return false
         val blocks = groups.map { listOf(it.base) + it.children }.toMutableList()
+        val mine = state.layer.group
+        val theirs = blocks.getOrNull(to)?.first()?.group
+        if (mine?.id != theirs?.id) {
+            // At a folder's edge a move first leaves the folder, or joins the folder next to it.
+            val joined = if (mine != null) null else theirs
+            blocks[from] = blocks[from].map { it.copy(group = joined) }
+            return commit(state.copy(layers = blocks.flatten()))
+        }
+        if (to !in groups.indices) return false
         val moved = blocks.removeAt(from)
         blocks.add(to, moved)
         return commit(LayerState(blocks.flatten(), blocks.take(to).sumOf { it.size }))
+    }
+
+    private fun groupOf(id: Int) = state.layers.firstOrNull { it.group?.id == id }?.group
+
+    /** Put the active layer (with its clipped layers) in a new folder. */
+    fun newGroup(): Boolean {
+        if (state.layer.group != null) return false
+        val clip = clipGroups(state.layers).first { state.active in it.first until it.end }
+        val id = (state.layers.maxOfOrNull { it.group?.id ?: 0 } ?: 0) + 1
+        val used = state.layers.mapNotNull { it.group?.name }.toSet()
+        val group = LayerGroup(id, (1..MAX_LAYERS).map { "Group $it" }.first { it !in used })
+        return commit(state.copy(layers = state.layers.mapIndexed { i, l ->
+            if (i in clip.first until clip.end) l.copy(group = group) else l
+        }))
+    }
+
+    private fun updateGroup(id: Int, change: (LayerGroup) -> LayerGroup?): Boolean {
+        val group = groupOf(id) ?: return false
+        val next = change(group)
+        if (next == group) return false
+        return commit(state.copy(layers = state.layers.map { if (it.group?.id == id) it.copy(group = next) else it }))
+    }
+
+    fun toggleGroup(id: Int) = updateGroup(id) { it.copy(visible = !it.visible) }
+    fun renameGroup(id: Int, name: String) = validLayerName(name) && updateGroup(id) { it.copy(name = name) }
+    fun ungroup(id: Int) = updateGroup(id) { null }
+
+    /** Take the active layer out of its folder, placing it just above the folder. */
+    fun leaveGroup(): Boolean {
+        val group = state.layer.group ?: return false
+        val groups = clipGroups(state.layers)
+        val blocks = groups.map { listOf(it.base) + it.children }.toMutableList()
+        val from = groups.indexOfFirst { state.active in it.first until it.end }
+        val moved = blocks.removeAt(from).map { it.copy(group = null) }
+        val last = blocks.indexOfLast { it.first().group?.id == group.id }
+        val to = if (last < 0) from else last + 1
+        blocks.add(to, moved)
+        val base = blocks.take(to).sumOf { it.size }
+        return commit(LayerState(blocks.flatten(), base + (state.active - groups[from].first)))
+    }
+
+    /** Delete a folder and its layers. At least one layer must remain. */
+    fun deleteGroup(id: Int): Boolean {
+        val run = state.layers.indices.filter { state.layers[it].group?.id == id }
+        if (run.isEmpty() || run.size >= state.layers.size) return false
+        val next = state.layers.filterIndexed { i, _ -> i !in run }
+        val active = when {
+            state.active < run.first() -> state.active
+            state.active > run.last() -> state.active - run.size
+            else -> (run.first() - 1).coerceAtLeast(0)
+        }
+        return commit(LayerState(next, active.coerceIn(0, next.lastIndex)))
     }
 
     fun removeActive(): Boolean = removeLayer(state.active)
@@ -301,7 +372,7 @@ internal class LayerHistory {
 
     fun addStroke(stroke: Stroke): Boolean {
         val locked = state.layer.alphaLock
-        if (stroke.points.isEmpty() || stroke.selection != null || !state.layer.visible ||
+        if (stroke.points.isEmpty() || stroke.selection != null || !state.layer.shown ||
             (locked && stroke.erase) || state.strokes >= MAX_ACTIONS ||
             state.points + stroke.points.size > MAX_POINTS) return false
         return edit { it.copy(strokes = it.strokes + stroke.copy(alphaLocked = locked)) }
@@ -312,13 +383,13 @@ internal class LayerHistory {
     fun clearMask(): Boolean = state.layer.mask?.isNotEmpty() == true && edit { it.copy(mask = emptyList()) }
     fun paintMask(stroke: Stroke): Boolean {
         val mask = state.layer.mask ?: return false
-        if (!state.layer.visible || !stroke.validMaskStroke() || state.strokes >= MAX_ACTIONS ||
+        if (!state.layer.shown || !stroke.validMaskStroke() || state.strokes >= MAX_ACTIONS ||
             state.points + stroke.points.size > MAX_POINTS) return false
         return edit { it.copy(mask = mask + stroke) }
     }
 
     fun moveSelection(move: SelectionMove, width: Int, height: Int): Boolean {
-        if (!move.moved || !move.valid(width, height) || !state.layer.visible || state.layer.alphaLock ||
+        if (!move.moved || !move.valid(width, height) || !state.layer.shown || state.layer.alphaLock ||
             !state.layer.hasPixels() || state.strokes >= MAX_ACTIONS || state.moves >= MAX_MOVES) return false
         return edit { it.copy(strokes = it.strokes + Stroke(emptyList(), selection = move)) }
     }
@@ -372,9 +443,11 @@ internal object SketchCodec {
 
     private const val REFERENCE_LAYER = 0x4352514B
 
+    private const val LAYER_GROUPS = 0x4352514C
+
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..REFERENCE_LAYER)
+        require(signature == LEGACY || signature in LAYERED..LAYER_GROUPS)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -397,7 +470,8 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasReference = sketch.layers.any { it.reference }
+        val hasGroups = sketch.layers.any { it.group != null }
+        val hasReference = hasGroups || sketch.layers.any { it.reference }
         val hasBlend = hasReference || sketch.layers.any { it.blend != LayerBlend.NORMAL }
         val hasPhoto = hasBlend || sketch.layers.any { it.image != null }
         require(sketch.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } <= MAX_IMAGE_BYTES)
@@ -411,6 +485,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasGroups -> LAYER_GROUPS
             hasReference -> REFERENCE_LAYER
             hasBlend -> BLEND_MODES
             hasPhoto -> PHOTO_LAYER
@@ -495,6 +570,14 @@ internal object SketchCodec {
             if (hasLock) out.writeBoolean(layer.alphaLock)
             if (hasBlend) out.writeByte(layer.blend.id)
             if (hasReference) out.writeBoolean(layer.reference)
+            if (hasGroups) {
+                val group = layer.group
+                out.writeInt(group?.id ?: 0)
+                if (group != null) {
+                    out.writeUTF(group.name)
+                    out.writeBoolean(group.visible)
+                }
+            }
             if (hasPhoto) {
                 val png = layer.image?.png
                 out.writeInt(png?.size ?: 0)
@@ -514,7 +597,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -526,7 +609,9 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasPhotoLayers = signature == PHOTO_LAYER || signature == BLEND_MODES || signature == REFERENCE_LAYER
+        val hasGroups = signature == LAYER_GROUPS
+        val hasReference = signature == REFERENCE_LAYER || hasGroups
+        val hasPhotoLayers = signature == PHOTO_LAYER || signature == BLEND_MODES || hasReference
         val hasLock = signature == ALPHA_LOCK || signature == COMPOUND_SELECTION || signature == SELECTION_COPY || hasPhotoLayers
         val hasMask = signature == MASKS || hasLock
         val hasClip = signature == CLIPPING || hasMask
@@ -544,7 +629,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -614,6 +699,7 @@ internal object SketchCodec {
             }
         }
         val active: Int
+        val groupsRead = HashMap<Int, LayerGroup>()
         val layers = if (signature == LEGACY) {
             active = 0
             listOf(SketchLayer(strokes = readStrokes()))
@@ -631,9 +717,20 @@ internal object SketchCodec {
                 val clipped = hasClip && input.readBoolean()
                 require(it != 0 || !clipped)
                 val alphaLock = hasLock && input.readBoolean()
-                val blend = if (signature == BLEND_MODES || signature == REFERENCE_LAYER)
+                val blend = if (signature == BLEND_MODES || hasReference)
                     requireNotNull(LayerBlend.fromId(input.readUnsignedByte())) else LayerBlend.NORMAL
-                val reference = signature == REFERENCE_LAYER && input.readBoolean()
+                val reference = hasReference && input.readBoolean()
+                val group = if (hasGroups) {
+                    val id = input.readInt()
+                    require(id >= 0)
+                    if (id == 0) null else {
+                        val read = LayerGroup(id, input.readUTF(), input.readBoolean())
+                        require(validLayerName(read.name))
+                        val known = groupsRead[id]
+                        require(known == null || known == read)
+                        known ?: read.also { groupsRead[id] = it }
+                    }
+                } else null
                 val color = if (signature == LAYERED) input.readInt() else DEFAULT_INK
                 require(color ushr 24 == 255)
                 val image = if (hasPhotoLayers) {
@@ -650,8 +747,15 @@ internal object SketchCodec {
                 val strokes = readStrokes(color)
                 val mask = if (hasMask && input.readBoolean())
                     readStrokes().also { require(it.all(Stroke::validMaskStroke)) } else null
-                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image, blend, reference)
+                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image, blend, reference, group)
             }.also { layers ->
+                // Each folder is one run of layers, and a clipped layer shares its base's folder.
+                val seen = HashSet<Int>()
+                for (i in layers.indices) {
+                    val id = layers[i].group?.id ?: continue
+                    if (i == 0 || layers[i - 1].group?.id != id) require(seen.add(id))
+                    if (layers[i].clipped) require(layers[i - 1].group?.id == id)
+                }
                 require(layers.count { it.reference } <= 1)
                 require(layers.indices.all { i -> (0 until i).none { j ->
                     layers[i].name.equals(layers[j].name, ignoreCase = true)

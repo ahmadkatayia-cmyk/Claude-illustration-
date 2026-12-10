@@ -18,7 +18,7 @@ internal fun clipGroups(layers: List<SketchLayer>): List<ClipGroup> {
     return groups
 }
 
-internal fun SketchLayer.drawsInk() = visible && opacity > 0 && hasPixels()
+internal fun SketchLayer.drawsInk() = shown && opacity > 0 && hasPixels()
 
 internal data class ClipBands(val below: List<ClipGroup>, val activeGroup: ClipGroup,
                               val middle: SketchLayer?, val beneathActive: List<SketchLayer>,
@@ -34,7 +34,7 @@ internal data class ClipBands(val below: List<ClipGroup>, val activeGroup: ClipG
             val childIndex = state.active - group.first - 1
             val before = if (childIndex > 0) group.children.subList(0, childIndex) else emptyList()
             return ClipBands(groups.subList(0, index).filter { it.base.drawsInk() }, group,
-                state.layer.takeIf { it.visible && it.hasPixels() }, before.filter { it.drawsInk() },
+                state.layer.takeIf { it.shown && it.hasPixels() }, before.filter { it.drawsInk() },
                 group.children.subList(childIndex + 1, group.children.size).filter { it.drawsInk() },
                 groups.subList(index + 1, groups.size).filter { it.base.drawsInk() }, childIndex < 0)
         }
@@ -42,7 +42,7 @@ internal data class ClipBands(val below: List<ClipGroup>, val activeGroup: ClipG
 }
 
 internal fun sameClipGroup(x: ClipGroup, y: ClipGroup): Boolean =
-    x.base.visible == y.base.visible && x.base.image === y.base.image && x.base.strokes === y.base.strokes &&
+    x.base.shown == y.base.shown && x.base.image === y.base.image && x.base.strokes === y.base.strokes &&
         x.base.opacity == y.base.opacity && x.base.mask === y.base.mask &&
         sameBand(x.children.filter { it.drawsInk() }, y.children.filter { it.drawsInk() })
 
@@ -117,7 +117,7 @@ internal class RasterGroupCache<T>(private val budget: Long = RASTER_GROUP_CACHE
     val size get() = entries.size
     val bytes get() = entries.sumOf { it.bytes }
 
-    private fun key(group: ClipGroup) = group.copy(first = 0, base = group.base.copy(visible = true, opacity = 100))
+    private fun key(group: ClipGroup) = group.copy(first = 0, base = group.base.copy(visible = true, opacity = 100, group = null))
 
     fun get(group: ClipGroup): T? {
         val k = key(group)

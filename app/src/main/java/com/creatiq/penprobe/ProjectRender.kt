@@ -192,7 +192,7 @@ internal fun renderFlattened(sketch: Sketch, bitmap: Bitmap, scale: Float, maxSt
     val destination = Canvas(bitmap)
     destination.drawColor(Color.WHITE)
     val brush = StrokeInk()
-    val layers = sketch.layers.filter { it.visible && it.opacity > 0 }
+    val layers = sketch.layers.filter { it.shown && it.opacity > 0 }
     fun needsLayerBuffer(layer: SketchLayer) =
         layer.opacity < 100 || !layer.mask.isNullOrEmpty() || layer.strokes.any { it.erase || it.alphaLocked || it.retainSelection || it.color ushr 24 < 255 }
     val needScratch = layers.any { layer -> layer.strokes.none(Stroke::readsOtherRows) && needsLayerBuffer(layer) }

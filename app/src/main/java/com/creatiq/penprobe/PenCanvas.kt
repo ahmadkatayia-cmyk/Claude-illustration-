@@ -701,7 +701,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.clipRect(documentBounds)
         canvas.drawRect(documentBounds, paper)
         val active = history.state.layer
-        val alpha = if (active.visible) layerAlpha(layerOpacityDraft ?: active.opacity) else 0
+        val alpha = if (active.shown) layerAlpha(layerOpacityDraft ?: active.opacity) else 0
         val stack = layerStack
         if (stack != null) {
             drawLayerStack(canvas, stack, alpha)
@@ -719,7 +719,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             drawCurrent(canvas, alpha, clipped = false)
         } else {
             val baseAlpha = when {
-                !plan.base.visible -> 0
+                !plan.base.shown -> 0
                 plan.activeIsBase -> alpha
                 else -> layerAlpha(plan.base.opacity)
             }
@@ -906,7 +906,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         finishStroke()
         val state = history.state
         val layer = state.layer
-        if (!layer.visible) { fillStatus("ColorDrop: the layer is hidden"); return false }
+        if (!layer.shown) { fillStatus("ColorDrop: the layer is hidden"); return false }
         val w = docWidth.toInt()
         val h = docHeight.toInt()
         val session = DropSession(state.active, layer, if (colorDragging) dragColor else color or 0xff000000.toInt(),
@@ -1552,7 +1552,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val plan = ArrayList<StackGroup>()
         for (group in clipGroups(state.layers)) {
             val baseLayer = group.base
-            if (!baseLayer.visible) continue
+            if (!baseLayer.shown) continue
             val activeIsBase = group.first == state.active
             if (!activeIsBase && !baseLayer.drawsInk()) continue
             val members = ArrayList<StackMember>(1 + group.children.size)
@@ -1787,7 +1787,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun startSelection(shape: SelectionShape): Boolean {
         finishStroke()
-        if (!history.state.layer.visible || !hasInk || docWidth < 1f || docHeight < 1f) return false
+        if (!history.state.layer.shown || !hasInk || docWidth < 1f || docHeight < 1f) return false
         stopNavigation()
         selecting = true
         selectionShape = shape
@@ -2390,7 +2390,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                                       workspace: ComposeBuffers) {
         val w = middle.bitmap.width
         val h = middle.bitmap.height
-        if (now.grouped && !now.activeIsBase && now.base.visible && now.base.hasPixels()) {
+        if (now.grouped && !now.activeIsBase && now.base.shown && now.base.hasPixels()) {
             val hasOld = clipUnderlay != null
             val beneath = clipUnderlay ?: Buffer(w, h).also { clipUnderlay = it }
             if (!hasOld || before == null || before.base.image !== now.base.image || before.base.strokes !== now.base.strokes ||
@@ -2538,7 +2538,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
             val strokes = now.middle?.strokes.orEmpty()
             // drawCurrent already gates visibility; keep the raw pixels alive while hidden.
-            val visible = history.state.layer.visible
+            val visible = history.state.layer.shown
             val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full
                 else planActiveReplay(currentStrokes, strokes, visible)
             when (replay) {
@@ -2792,6 +2792,20 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (changed && target != history.state.active) maskShade = null
         changed
     }
+    fun newGroup() = change { history.newGroup() }
+    fun leaveGroup() = historyStep { history.leaveGroup() }
+    fun renameGroup(id: Int, name: String) = change { history.renameGroup(id, name) }
+    fun ungroup(id: Int) = change { history.ungroup(id) }
+    fun deleteGroup(id: Int) = historyStep { history.deleteGroup(id) }
+    fun toggleGroup(id: Int): LayerRebuildTiming? {
+        cancelLowerWarmup()
+        finishStroke()
+        if (!history.toggleGroup(id)) return null
+        val shown = history.state.layers.firstOrNull { it.group?.id == id }?.group?.visible == true
+        val timing = rebuild(if (shown) "Group shown" else "Group hidden", measurePhases = true)
+        afterHistoryChange()
+        return timing
+    }
     fun undo() = historyStep { history.undo() }
     fun redo() = historyStep { history.redo() }
 
@@ -2806,7 +2820,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             viewport.documentY(x, y) !in 0f..docHeight) return
         finishStroke()
         val state = history.state
-        if (!state.layer.visible) {
+        if (!state.layer.shown) {
             Toast.makeText(context, "Show this layer or select a visible layer to draw.", Toast.LENGTH_SHORT).show()
             return
         }

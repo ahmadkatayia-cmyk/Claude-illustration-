@@ -116,6 +116,8 @@ class MainActivity : Activity() {
     private lateinit var editorWorkspace: FrameLayout
     private var layerOverlay: FrameLayout? = null
     private var layerOptionsOverlay: View? = null
+    /** Folders folded in the layers panel (not saved). */
+    private val collapsedGroups = HashSet<Int>()
     private val layerThumbnailWorker = Executors.newSingleThreadExecutor { task ->
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
@@ -834,19 +836,32 @@ class MainActivity : Activity() {
             layerFrames.arm(tapMs, frames, drawing, body)
         }
 
+        val headerHeight = dp(46)
+        /** Panel rows top to bottom: a folder header is -(id), a layer is its index. */
+        fun panelRows(state: LayerState): List<Int> = buildList {
+            for (index in state.layers.indices.reversed()) {
+                val g = state.layers[index].group
+                if (g != null && (index == state.layers.lastIndex || state.layers[index + 1].group?.id != g.id)) add(-g.id)
+                if (g == null || g.id !in collapsedGroups) add(index)
+            }
+        }
+        fun rowsHeight(rows: List<Int>) = rows.sumOf { (if (it < 0) headerHeight else rowHeight) + rowSpacing }
+
         fun updateCapacity() {
             val n = drawing.layerState.layers.size
             add.isEnabled = n < drawing.layerLimit
             add.contentDescription = if (add.isEnabled) "Add layer, $n of ${drawing.layerLimit} used" else "Layer limit reached"
             add.background = gallerySurface(if (add.isEnabled) 0xff087bf2.toInt() else 0xff424853.toInt(), 13)
-            val target = ((rowHeight + rowSpacing) * n).coerceAtMost(verticalLimit)
+            val target = rowsHeight(panelRows(drawing.layerState)).coerceAtMost(verticalLimit)
             if (scroll.layoutParams.height != target) scroll.layoutParams = scroll.layoutParams.apply { height = target }
         }
 
         fun scrollToActive() {
             val state = drawing.layerState
-            val pos = state.layers.lastIndex - state.active
-            scroll.post { scroll.smoothScrollTo(0, (rowHeight + rowSpacing) * pos) }
+            val rows = panelRows(state)
+            var pos = rows.indexOf(state.active)
+            if (pos < 0) pos = rows.indexOf(-(state.layer.group?.id ?: 0)).coerceAtLeast(0)
+            scroll.post { scroll.smoothScrollTo(0, rowsHeight(rows.take(pos))) }
         }
 
         fun duplicate(index: Int) {
@@ -991,6 +1006,90 @@ class MainActivity : Activity() {
             }
         }
 
+        fun showMenu(items: List<Pair<String, () -> Unit>>) {
+            if (closeLayerOptions()) return
+            val menuBody = column().apply {
+                isClickable = true
+                setPadding(dp(5), dp(5), dp(5), dp(5))
+            }
+            for ((name, run) in items) {
+                menuBody.addView(galleryButton(name) { closeLayerOptions(); run() }.apply {
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+                    setPadding(dp(13), 0, dp(8), 0)
+                    background = gallerySurface(Color.TRANSPARENT, 9)
+                    textSize = 14f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-1, dp(43)))
+            }
+            val sideMenu = ScrollView(this).apply {
+                isClickable = true
+                isVerticalScrollBarEnabled = false
+                elevation = dp(16).toFloat()
+                clipToOutline = true
+                background = galleryShape(0xf5212731.toInt(), 19, 0xff455265.toInt())
+                addView(menuBody)
+            }
+            val sideWidth = minOf(dp(208), (workspaceWidth * .65f).toInt()).coerceAtLeast(1)
+            val sideHeight = minOf(dp(43) * items.size + dp(10), (workspaceHeight - dp(16)).coerceAtLeast(1))
+            overlay.addView(sideMenu, FrameLayout.LayoutParams(sideWidth, sideHeight, Gravity.TOP or Gravity.LEFT).apply {
+                topMargin = dp(4)
+                leftMargin = dp(4)
+            })
+            layerOptionsOverlay = sideMenu
+        }
+
+        fun renameGroup(group: LayerGroup) {
+            val body = column().apply { setPadding(dp(20), dp(5), dp(20), dp(5)) }
+            val input = EditText(this).apply {
+                setSingleLine(true)
+                filters = arrayOf(InputFilter.LengthFilter(MAX_LAYER_NAME))
+                hint = "Group name"
+                setText(group.name)
+                selectAll()
+            }
+            body.addView(input)
+            val dialog = AlertDialog.Builder(this).setTitle("Rename group").setView(body)
+                .setNegativeButton("Cancel", null).setPositiveButton("Rename", null).create()
+            dialog.show()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = input.text.toString().trim()
+                if (!validLayerName(name)) input.error = "Enter a name up to $MAX_LAYER_NAME characters"
+                else {
+                    if (name != group.name) drawing.renameGroup(group.id, name)
+                    dialog.dismiss()
+                    redraw()
+                }
+            }
+        }
+
+        fun groupOptions(group: LayerGroup) {
+            revealed?.close()
+            val state = drawing.layerState
+            val count = state.layers.count { it.group?.id == group.id }
+            val items = mutableListOf<Pair<String, () -> Unit>>()
+            items += "Rename group" to { renameGroup(group) }
+            items += (if (group.id in collapsedGroups) "Expand" else "Collapse") to {
+                if (!collapsedGroups.remove(group.id)) collapsedGroups += group.id
+                redraw()
+            }
+            items += "Ungroup" to {
+                drawing.ungroup(group.id)
+                collapsedGroups -= group.id
+                status.text = "${group.name} ungrouped · its layers stay"
+                redraw()
+            }
+            if (count < state.layers.size) items += "Delete group…" to {
+                AlertDialog.Builder(this).setTitle("Delete ${group.name}?")
+                    .setMessage("Deletes the group and its $count layer${if (count == 1) "" else "s"}. You can undo this.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        if (drawing.deleteGroup(group.id)) { collapsedGroups -= group.id; refreshButtons(); redraw() }
+                    }.show()
+            }
+            showMenu(items)
+        }
+
         fun options() {
             val state = drawing.layerState
             val layer = state.layer
@@ -1025,42 +1124,80 @@ class MainActivity : Activity() {
                 }
             }
             val group = clipGroups(state.layers).first { index in it.first until it.end }
-            val canUp = if (layer.clipped) index < state.layers.lastIndex else group.end < state.layers.size
-            val canDown = if (layer.clipped) index > 1 else index > 0
+            // At the top or bottom, a layer in a folder can still move out of it.
+            val canUp = if (layer.clipped) index < state.layers.lastIndex else group.end < state.layers.size || layer.group != null
+            val canDown = if (layer.clipped) index > 1 else index > 0 || layer.group != null
+            if (layer.group == null) items += "New group" to {
+                if (drawing.newGroup()) {
+                    status.text = "${drawing.layerState.layer.group?.name} · move layers up or down to add them"
+                    redraw()
+                }
+            } else items += "Remove from ${layer.group.name}" to {
+                if (drawing.leaveGroup()) { redraw(); scrollToActive() }
+            }
             if (canUp) items += "Move up" to { if (drawing.moveLayer(1)) { redraw(); scrollToActive() } }
             if (canDown) items += "Move down" to { if (drawing.moveLayer(-1)) { redraw(); scrollToActive() } }
             if (state.layers.size < drawing.layerLimit) items += "Duplicate" to { duplicate(index) }
             if (state.layers.size > 1) items += "Delete…" to { deletion(index, layer) }
-            if (closeLayerOptions()) return
-            val menuBody = column().apply {
-                isClickable = true
-                setPadding(dp(5), dp(5), dp(5), dp(5))
+            showMenu(items)
+        }
+
+        fun groupHeader(group: LayerGroup, state: LayerState): View {
+            val count = state.layers.count { it.group?.id == group.id }
+            val folded = group.id in collapsedGroups
+            val header = row().apply {
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                setPadding(dp(4), 0, dp(4), 0)
+                background = galleryShape(0xff1f2a38.toInt(), 12, 0xff3e5674.toInt())
             }
-            for ((name, run) in items) {
-                menuBody.addView(galleryButton(name) { closeLayerOptions(); run() }.apply {
-                    gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
-                    setPadding(dp(13), 0, dp(8), 0)
-                    background = gallerySurface(Color.TRANSPARENT, 9)
-                    textSize = 14f
-                    maxLines = 1
+            val arrow = galleryButton(if (folded) "▸" else "▾") {
+                closeLayerOptions()
+                if (!collapsedGroups.remove(group.id)) collapsedGroups += group.id
+                redraw()
+            }.apply {
+                textSize = 18f
+                setPadding(0, 0, 0, 0)
+                contentDescription = (if (folded) "Expand " else "Collapse ") + group.name
+            }
+            header.addView(arrow, LinearLayout.LayoutParams(dp(40), -1))
+            val title = column().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label("📁 " + group.name).apply {
+                    setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
-                }, LinearLayout.LayoutParams(-1, dp(43)))
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                })
+                addView(label("$count layer" + (if (count == 1) "" else "s") + if (group.visible) "" else " · hidden").apply {
+                    textSize = 10f
+                    setTextColor(0xffd0ddf0.toInt())
+                })
+                setOnClickListener { groupOptions(group) }
+                contentDescription = "${group.name}, group options"
             }
-            val sideMenu = ScrollView(this).apply {
-                isClickable = true
-                isVerticalScrollBarEnabled = false
-                elevation = dp(16).toFloat()
-                clipToOutline = true
-                background = galleryShape(0xf5212731.toInt(), 19, 0xff455265.toInt())
-                addView(menuBody)
+            header.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+            if (!group.visible) header.alpha = .7f
+            val eye = galleryButton(if (group.visible) "✓" else "") {}.apply {
+                setPadding(0, 0, 0, 0)
+                textSize = 16f
+                setTextColor(0xff26303a.toInt())
+                background = gallerySurface(if (group.visible) 0xffc8ced7.toInt() else 0xff202631.toInt(), 7,
+                    if (group.visible) Color.TRANSPARENT else 0xff6d7787.toInt())
+                contentDescription = (if (group.visible) "Hide " else "Show ") + group.name
             }
-            val sideWidth = minOf(dp(208), (workspaceWidth * .65f).toInt()).coerceAtLeast(1)
-            val sideHeight = minOf(dp(43) * items.size + dp(10), (workspaceHeight - dp(16)).coerceAtLeast(1))
-            overlay.addView(sideMenu, FrameLayout.LayoutParams(sideWidth, sideHeight, Gravity.TOP or Gravity.LEFT).apply {
-                topMargin = dp(4)
-                leftMargin = dp(4)
-            })
-            layerOptionsOverlay = sideMenu
+            val eyeDock = FrameLayout(this).apply {
+                addView(eye, FrameLayout.LayoutParams(dp(25), dp(25), Gravity.CENTER))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val toggle = View.OnClickListener {
+                closeLayerOptions()
+                drawing.toggleGroup(group.id)
+                refreshButtons()
+                redraw()
+            }
+            eye.setOnClickListener(toggle)
+            eyeDock.setOnClickListener(toggle)
+            header.addView(eyeDock, LinearLayout.LayoutParams(dp(44), -1))
+            return header
         }
 
         redraw = {
@@ -1072,9 +1209,17 @@ class MainActivity : Activity() {
             layerList.removeAllViews()
             for (index in state.layers.indices.reversed()) {
                 val layer = state.layers[index]
+                val folder = layer.group
+                if (folder != null && (index == state.layers.lastIndex || state.layers[index + 1].group?.id != folder.id)) {
+                    layerList.addView(groupHeader(folder, state), LinearLayout.LayoutParams(-1, headerHeight).apply {
+                        bottomMargin = rowSpacing
+                    })
+                }
+                if (folder != null && folder.id in collapsedGroups) continue
                 val entry = row().apply {
                     layoutDirection = View.LAYOUT_DIRECTION_LTR
-                    setPadding(dp(5), 0, dp(4), 0)
+                    setPadding(if (folder != null) dp(20) else dp(5), 0, dp(4), 0)
+                    if (!layer.shown) alpha = .55f
                 }
                 val key = LayerThumbnailKey.of(layer)
                 val image = ImageView(this).apply {
