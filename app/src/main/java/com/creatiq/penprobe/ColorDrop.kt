@@ -11,67 +11,86 @@ internal fun dropLevel(percent: Int): Int = percent.coerceIn(0, 100) * 250 / 100
 
 /**
  * ColorDrop threshold map. For every pixel, the smallest threshold (0..254) at which a fill started at
- * (sx, sy) reaches it: the largest color difference from the seed met along the easiest path there.
- * Buckets are processed in order, so a pixel's first cost is final and it is visited exactly once.
- * With [maxLevel] below 254 only the area that fills at that level is explored (a plain tap fill),
- * and everything else is left unreached.
+ * (sx, sy) reaches it: the largest color difference from the seed met along the easiest path there;
+ * [DROP_UNREACHED] until known. Buckets are processed in order, so a pixel's first cost is final and it
+ * is visited once. The map can be built in steps: after [runTo] a level, it is exact for every
+ * threshold up to that level, so the preview can show before the whole canvas is explored.
  */
+internal class DropCosts(private val px: IntArray, private val w: Int, private val h: Int, sx: Int, sy: Int) {
+    val cost = ByteArray(w * h).also { java.util.Arrays.fill(it, DROP_UNREACHED.toByte()) }
+    /** Every threshold up to this level is final. -1 before any work. */
+    @Volatile var doneLevel = -1
+        private set
+    private val n = w * h
+    private val seed = px[sy * w + sx]
+    private val sa = seed ushr 24
+    private val sr = (((seed shr 16) and 255) * sa + 128) * 257 ushr 16
+    private val sg = (((seed shr 8) and 255) * sa + 128) * 257 ushr 16
+    private val sb = ((seed and 255) * sa + 128) * 257 ushr 16
+    private val buckets = arrayOfNulls<IntArray>(255)
+    private val sizes = IntArray(255)
+    private val neighbor = IntArray(4)
+
+    init {
+        val start = sy * w + sx
+        cost[start] = 0
+        buckets[0] = IntArray(4096).also { it[0] = start }
+        sizes[0] = 1
+    }
+
+    /** Explore up to [level]. Returns false if [stop] asked to stop first. */
+    fun runTo(level: Int, stop: () -> Boolean = { false }): Boolean {
+        val last = level.coerceIn(0, 254)
+        var work = 0
+        var bucket = doneLevel + 1
+        while (bucket <= last) {
+            while (sizes[bucket] > 0) {
+                val list = buckets[bucket]!!
+                val p = list[--sizes[bucket]]
+                val y = p / w
+                val x = p - y * w
+                var count = 0
+                if (x > 0) neighbor[count++] = p - 1
+                if (x < w - 1) neighbor[count++] = p + 1
+                if (y > 0) neighbor[count++] = p - w
+                if (y < h - 1) neighbor[count++] = p + w
+                for (k in 0 until count) {
+                    val q = neighbor[k]
+                    if (cost[q].toInt() != -1) continue // already has its final cost
+                    val c0 = px[q]
+                    val a = c0 ushr 24
+                    var d = a - sa; if (d < 0) d = -d
+                    var e = ((((c0 shr 16) and 255) * a + 128) * 257 ushr 16) - sr; if (e < 0) e = -e; if (e > d) d = e
+                    e = ((((c0 shr 8) and 255) * a + 128) * 257 ushr 16) - sg; if (e < 0) e = -e; if (e > d) d = e
+                    e = (((c0 and 255) * a + 128) * 257 ushr 16) - sb; if (e < 0) e = -e; if (e > d) d = e
+                    var c = if (d > bucket) d else bucket
+                    if (c > 254) c = 254
+                    cost[q] = c.toByte()
+                    var target = buckets[c]
+                    if (target == null) { target = IntArray(1024); buckets[c] = target }
+                    else if (sizes[c] == target.size) { target = target.copyOf(target.size * 2); buckets[c] = target }
+                    target[sizes[c]++] = q
+                }
+                if (++work and 0x3ffff == 0 && stop()) return false
+            }
+            buckets[bucket] = null
+            doneLevel = bucket
+            bucket++
+        }
+        return true
+    }
+
+    /** Free the queues once no more levels are needed. */
+    fun finish() { java.util.Arrays.fill(buckets, null) }
+}
+
+/** The whole threshold map in one call, or only what fills at [maxLevel]. */
 internal fun colorDropCosts(px: IntArray, w: Int, h: Int, sx: Int, sy: Int, maxLevel: Int = 254,
                             cancelled: () -> Boolean = { false }): ByteArray? {
-    val n = w * h
-    val cost = ByteArray(n) // 0 = not visited yet, otherwise cost + 1
-    val seed = px[sy * w + sx]
-    val sa = seed ushr 24
-    val sr = (((seed shr 16) and 255) * sa + 128) * 257 ushr 16
-    val sg = (((seed shr 8) and 255) * sa + 128) * 257 ushr 16
-    val sb = ((seed and 255) * sa + 128) * 257 ushr 16
-    val buckets = arrayOfNulls<IntArray>(255)
-    val sizes = IntArray(255)
-    val start = sy * w + sx
-    cost[start] = 1
-    buckets[0] = IntArray(4096).also { it[0] = start }
-    sizes[0] = 1
-    val neighbor = IntArray(4)
-    var work = 0
-    val last = maxLevel.coerceIn(0, 254)
-    for (bucket in 0..last) {
-        var list = buckets[bucket] ?: continue
-        while (sizes[bucket] > 0) {
-            list = buckets[bucket]!!
-            val p = list[--sizes[bucket]]
-            val x = p % w
-            var count = 0
-            if (x > 0) neighbor[count++] = p - 1
-            if (x < w - 1) neighbor[count++] = p + 1
-            if (p >= w) neighbor[count++] = p - w
-            if (p < n - w) neighbor[count++] = p + w
-            for (k in 0 until count) {
-                val q = neighbor[k]
-                if (cost[q].toInt() != 0) continue
-                val c0 = px[q]
-                val a = c0 ushr 24
-                var d = a - sa; if (d < 0) d = -d
-                var e = ((((c0 shr 16) and 255) * a + 128) * 257 ushr 16) - sr; if (e < 0) e = -e; if (e > d) d = e
-                e = ((((c0 shr 8) and 255) * a + 128) * 257 ushr 16) - sg; if (e < 0) e = -e; if (e > d) d = e
-                e = (((c0 and 255) * a + 128) * 257 ushr 16) - sb; if (e < 0) e = -e; if (e > d) d = e
-                var c = if (d > bucket) d else bucket
-                if (c > 254) c = 254
-                cost[q] = (c + 1).toByte()
-                if (c > last) continue // never expanded at this level
-                var target = buckets[c]
-                if (target == null) { target = IntArray(1024); buckets[c] = target }
-                else if (sizes[c] == target.size) { target = target.copyOf(target.size * 2); buckets[c] = target }
-                target[sizes[c]++] = q
-            }
-            if (++work and 0xfffff == 0 && cancelled()) return null
-        }
-        buckets[bucket] = null
-    }
-    for (i in 0 until n) {
-        val v = cost[i].toInt() and 255
-        cost[i] = (if (v == 0) DROP_UNREACHED else v - 1).toByte()
-    }
-    return cost
+    val map = DropCosts(px, w, h, sx, sy)
+    if (!map.runTo(maxLevel, cancelled)) return null
+    map.finish()
+    return map.cost
 }
 
 /** The threshold map as an alpha-only bitmap (alpha = cost) for the live GPU preview. */

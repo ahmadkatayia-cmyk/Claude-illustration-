@@ -759,6 +759,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var reused = false
         var rasterW = 0
         var rasterH = 0
+        var map: DropCosts? = null
+        /** Highest level the map is final for; a commit above it waits for the rest. */
+        @Volatile var readyLevel = -1
+        @Volatile var commitRequested = false
     }
 
     /** The active layer's pixels left by the last fill, so Continue filling skips rendering the layer. */
@@ -916,17 +920,22 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 session.pixels = pixels
                 session.renderMs = SystemClock.uptimeMillis() - started
                 if (session.cancelled) return@execute
-                val cost = colorDropCosts(pixels, w, h, session.seedX, session.seedY, maxLevel) { session.cancelled }
-                    ?: return@execute
-                val preview = dropPreviewBitmap(cost, w, h)
-                session.cost = cost
+                val map = DropCosts(pixels, w, h, session.seedX, session.seedY)
+                session.map = map
+                session.cost = map.cost
+                // First only what the current threshold fills, so the preview shows quickly.
+                val first = if (commit) maxLevel else dropLevel(fillThreshold)
+                if (!map.runTo(first) { session.cancelled }) return@execute
+                session.readyLevel = map.doneLevel
                 session.prepareMs = SystemClock.uptimeMillis() - started
-                post {
-                    if (drop !== session) { preview.recycle(); return@post }
-                    session.preview = preview
-                    session.ready = true
-                    if (session.commitWhenReady) commitDrop() else invalidate()
-                }
+                publishDropPreview(session, map)
+                if (commit) { map.finish(); return@execute }
+                // Then the rest, for sliding the threshold up; a commit stops it once it has what it needs.
+                map.runTo(254) { session.cancelled || (session.commitRequested && map.doneLevel >= dropLevel(fillThreshold)) }
+                map.finish()
+                if (session.cancelled) return@execute
+                session.readyLevel = map.doneLevel
+                publishDropPreview(session, map)
             } catch (_: OutOfMemoryError) {
                 post {
                     if (drop === session) {
@@ -940,10 +949,25 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return true
     }
 
+    /** Hand a preview of the map (exact up to its ready level) to the UI thread. */
+    private fun publishDropPreview(session: DropSession, map: DropCosts) {
+        val preview = dropPreviewBitmap(map.cost, session.w, session.h)
+        val level = map.doneLevel
+        post {
+            if (drop !== session) { preview.recycle(); return@post }
+            session.preview?.recycle()
+            session.preview = preview
+            session.readyLevel = level
+            session.ready = true
+            if (session.commitWhenReady && level >= dropLevel(fillThreshold)) commitDrop() else invalidate()
+        }
+    }
+
     private fun commitDrop() {
         val session = drop ?: return
         dropAdjusting = false
-        if (!session.ready) {
+        session.commitRequested = true
+        if (!session.ready || session.readyLevel < dropLevel(fillThreshold)) {
             session.commitWhenReady = true
             invalidate()
             return

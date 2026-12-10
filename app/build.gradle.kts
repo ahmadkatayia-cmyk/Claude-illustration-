@@ -10,8 +10,8 @@ android {
         applicationId = "com.creatiq.gallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 80
-        versionName = "0.39.1"
+        versionCode = 81
+        versionName = "0.39.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
