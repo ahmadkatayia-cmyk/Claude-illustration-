@@ -705,10 +705,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val stack = layerStack
         if (stack != null) {
             drawLayerStack(canvas, stack, alpha)
+            drawDropPreview(canvas)
             drawMarquee(canvas)
             canvas.restore()
             drawTransformHandles(canvas)
             drawPickerRing(canvas)
+            drawDropChrome(canvas)
             return
         }
         belowStack?.let { drawStack(canvas, it) } ?: low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
@@ -735,10 +737,322 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
         }
         aboveStack?.let { drawStack(canvas, it) } ?: high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+        drawDropPreview(canvas)
         drawMarquee(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
         drawPickerRing(canvas)
+        drawDropChrome(canvas)
+    }
+
+    // ---- ColorDrop: drag the color onto the canvas to fill; hold and slide sideways for the threshold. ----
+    private class DropSession(val index: Int, val source: SketchLayer, val color: Int, val alphaLock: Boolean,
+                              val w: Int, val h: Int, val seedX: Int, val seedY: Int) {
+        @Volatile var cancelled = false
+        var pixels: IntArray? = null
+        var cost: ByteArray? = null
+        var preview: Bitmap? = null
+        var ready = false
+        var commitWhenReady = false
+        var prepareMs = 0L
+    }
+
+    /** Threshold in percent; the activity loads and saves it. */
+    var fillThreshold = 40
+    var fillThresholdChanged: (Int) -> Unit = {}
+    var fillModeChanged: (Boolean) -> Unit = {}
+    var fillStatus: (String) -> Unit = {}
+    var fillMode = false
+        private set
+    private var drop: DropSession? = null
+    private var dropAdjusting = false
+    private var dropBusy = false
+    private var dropBakeWasPaused = false
+    private var colorDragging = false
+    private var dragColor = 0
+    private var dropX = 0f
+    private var dropY = 0f
+    private var dropHoldX = 0f
+    private var dropHoldY = 0f
+    private var dropTapDown = false
+    private var adjustStartX = 0f
+    private var adjustStartPercent = 0
+    private val dropHold = Runnable { beginDropAdjust() }
+    private val fillExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val dropPaint = Paint()
+    private val dropChromePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dropTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun viewPoint(rawX: Float, rawY: Float): Pair<Float, Float> {
+        val at = IntArray(2)
+        getLocationOnScreen(at)
+        return (rawX - at[0]) to (rawY - at[1])
+    }
+
+    private fun dropAllowed() = docWidth > 0f && !locked && !loadingLayers && maskShade == null && !selecting && !dropBusy
+
+    /** The toolbar color was dragged out. Returns false when a fill cannot start now. */
+    fun colorDragStart(rawX: Float, rawY: Float, color: Int): Boolean {
+        if (!dropAllowed() || drop != null) return false
+        finishStroke()
+        cancelHold()
+        colorDragging = true
+        dragColor = color
+        val (x, y) = viewPoint(rawX, rawY)
+        dropX = x; dropY = y
+        scheduleDropHold(x, y)
+        invalidate()
+        return true
+    }
+
+    fun colorDragMove(rawX: Float, rawY: Float) {
+        if (!colorDragging) return
+        val (x, y) = viewPoint(rawX, rawY)
+        trackDropPointer(x, y)
+    }
+
+    fun colorDragEnd(rawX: Float, rawY: Float, cancel: Boolean) {
+        if (!colorDragging) return
+        colorDragging = false
+        removeCallbacks(dropHold)
+        val (x, y) = viewPoint(rawX, rawY)
+        when {
+            cancel -> cancelDrop()
+            dropAdjusting -> commitDrop()
+            drop == null -> startDrop(x, y, commit = true)
+        }
+        invalidate()
+    }
+
+    fun exitFillMode() {
+        if (!fillMode) return
+        fillMode = false
+        removeCallbacks(dropHold)
+        if (!dropBusy) cancelDrop()
+        fillModeChanged(false)
+        invalidate()
+    }
+
+    private fun scheduleDropHold(x: Float, y: Float) {
+        dropHoldX = x; dropHoldY = y
+        removeCallbacks(dropHold)
+        postDelayed(dropHold, HOLD_TO_PICK_MS)
+    }
+
+    private fun trackDropPointer(x: Float, y: Float) {
+        dropX = x; dropY = y
+        if (dropAdjusting) adjustDrop(x)
+        else if (hypot(x - dropHoldX, y - dropHoldY) > 10f * density) {
+            if (colorDragging) scheduleDropHold(x, y)
+            else { dropTapDown = false; removeCallbacks(dropHold) }
+        }
+        invalidate()
+    }
+
+    private fun beginDropAdjust() {
+        if (drop != null || !dropAllowed()) return
+        if (!startDrop(dropHoldX, dropHoldY, commit = false)) return
+        dropAdjusting = true
+        adjustStartX = dropX
+        adjustStartPercent = fillThreshold
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        invalidate()
+    }
+
+    private fun adjustDrop(x: Float) {
+        val span = (width * 0.5f).coerceAtLeast(1f)
+        val next = (adjustStartPercent + (x - adjustStartX) / span * 100f).roundToInt().coerceIn(0, 100)
+        if (next != fillThreshold) {
+            fillThreshold = next
+            invalidate()
+        }
+    }
+
+    /** Begin a fill at a view point: render the layer and build its threshold map in the background. */
+    private fun startDrop(x: Float, y: Float, commit: Boolean): Boolean {
+        if (!dropAllowed() || drop != null) return false
+        val dx = viewport.documentX(x, y)
+        val dy = viewport.documentY(x, y)
+        if (dx < 0f || dy < 0f || dx >= docWidth || dy >= docHeight) return false
+        finishStroke()
+        val state = history.state
+        val layer = state.layer
+        if (!layer.visible) { fillStatus("ColorDrop: the layer is hidden"); return false }
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val session = DropSession(state.active, layer, if (colorDragging) dragColor else color or 0xff000000.toInt(),
+            layer.alphaLock, w, h, dx.toInt().coerceIn(0, w - 1), dy.toInt().coerceIn(0, h - 1))
+        session.commitWhenReady = commit
+        drop = session
+        dropBakeWasPaused = bakingPaused
+        bakingPaused = true
+        fillExecutor.execute {
+            val started = SystemClock.uptimeMillis()
+            try {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                drawVectorLayer(Canvas(bitmap), session.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+                    isolated = bitmap, documentWidth = w, documentHeight = h, shouldCancel = { session.cancelled })
+                val pixels = IntArray(w * h)
+                bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                bitmap.recycle()
+                if (session.cancelled) return@execute
+                val cost = colorDropCosts(pixels, w, h, session.seedX, session.seedY) { session.cancelled }
+                    ?: return@execute
+                val preview = dropPreviewBitmap(cost, w, h)
+                session.pixels = pixels
+                session.cost = cost
+                session.prepareMs = SystemClock.uptimeMillis() - started
+                post {
+                    if (drop !== session) { preview.recycle(); return@post }
+                    session.preview = preview
+                    session.ready = true
+                    if (session.commitWhenReady) commitDrop() else invalidate()
+                }
+            } catch (_: OutOfMemoryError) {
+                post {
+                    if (drop === session) {
+                        cancelDrop()
+                        fillStatus("ColorDrop: not enough memory for this canvas")
+                    }
+                }
+            }
+        }
+        invalidate()
+        return true
+    }
+
+    private fun commitDrop() {
+        val session = drop ?: return
+        dropAdjusting = false
+        if (!session.ready) {
+            session.commitWhenReady = true
+            invalidate()
+            return
+        }
+        val pixels = session.pixels ?: return cancelDrop()
+        val cost = session.cost ?: return cancelDrop()
+        val percent = fillThreshold
+        fillThresholdChanged(percent)
+        dropBusy = true
+        fillExecutor.execute {
+            val started = SystemClock.uptimeMillis()
+            val image = try {
+                applyColorDrop(pixels, cost, session.w, session.h, dropLevel(percent), session.color, session.alphaLock)
+                val bitmap = Bitmap.createBitmap(pixels, session.w, session.h, Bitmap.Config.ARGB_8888)
+                val out = ByteArrayOutputStream(session.w * session.h / 4)
+                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                bitmap.recycle()
+                if (ok) LayerImage(out.toByteArray()) else null
+            } catch (_: OutOfMemoryError) { null }
+            val applyMs = SystemClock.uptimeMillis() - started
+            post {
+                dropBusy = false
+                val stillSame = drop === session && history.state.layers.getOrNull(session.index) === session.source
+                if (image != null && stillSame) {
+                    change { history.fillLayer(session.index, image) }
+                    fillStatus("ColorDrop $percent% · prepare ${session.prepareMs} ms · fill $applyMs ms")
+                    if (!fillMode) { fillMode = true; fillModeChanged(true) }
+                } else if (image == null) fillStatus("ColorDrop: could not fill (memory)")
+                if (drop === session) cancelDrop()
+            }
+        }
+        invalidate()
+    }
+
+    private fun cancelDrop() {
+        val session = drop ?: return
+        session.cancelled = true
+        drop = null
+        dropAdjusting = false
+        session.preview?.recycle()
+        session.preview = null
+        session.pixels = null
+        session.cost = null
+        bakingPaused = dropBakeWasPaused
+        invalidate()
+    }
+
+    /** Touches while "Continue filling" is on. Returns null to let the normal handler run (two-finger pan). */
+    private fun fillTouch(event: MotionEvent): Boolean? {
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (drop != null || dropBusy || !dropAllowed()) return true
+                dropTapDown = true
+                dropX = event.getX(index); dropY = event.getY(index)
+                scheduleDropHold(dropX, dropY)
+            }
+            MotionEvent.ACTION_MOVE -> if (dropTapDown || dropAdjusting) trackDropPointer(event.getX(0), event.getY(0))
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                removeCallbacks(dropHold)
+                dropTapDown = false
+                if (dropAdjusting) cancelDrop()
+                return null
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(dropHold)
+                if (dropAdjusting) commitDrop()
+                else if (dropTapDown) startDrop(event.getX(index), event.getY(index), commit = true)
+                dropTapDown = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(dropHold)
+                dropTapDown = false
+                if (dropAdjusting) cancelDrop()
+            }
+        }
+        return true
+    }
+
+    /** The fill area preview: the threshold map compared with the threshold by a color matrix on the GPU. */
+    private fun drawDropPreview(canvas: Canvas) {
+        val session = drop ?: return
+        val preview = session.preview ?: return
+        if (!session.ready) return
+        val t = dropLevel(fillThreshold).toFloat()
+        val c = session.color
+        dropPaint.color = 0xff000000.toInt()
+        dropPaint.colorFilter = ColorMatrixColorFilter(floatArrayOf(
+            0f, 0f, 0f, 0f, ((c shr 16) and 255).toFloat(),
+            0f, 0f, 0f, 0f, ((c shr 8) and 255).toFloat(),
+            0f, 0f, 0f, 0f, (c and 255).toFloat(),
+            0f, 0f, 0f, -255f, 255f * (t + 1f)
+        ))
+        canvas.drawBitmap(preview, null, documentBounds, dropPaint)
+    }
+
+    /** The dragged color dot and the threshold bar across the top. */
+    private fun drawDropChrome(canvas: Canvas) {
+        if (colorDragging && !dropAdjusting) {
+            dropChromePaint.style = Paint.Style.FILL
+            dropChromePaint.color = dragColor or 0xff000000.toInt()
+            canvas.drawCircle(dropX, dropY - 36f * density, 16f * density, dropChromePaint)
+            dropChromePaint.style = Paint.Style.STROKE
+            dropChromePaint.strokeWidth = 2.5f * density
+            dropChromePaint.color = 0xffffffff.toInt()
+            canvas.drawCircle(dropX, dropY - 36f * density, 16f * density, dropChromePaint)
+        }
+        val session = drop ?: return
+        if (!dropAdjusting && session.ready && !dropBusy) return
+        dropChromePaint.style = Paint.Style.FILL
+        dropChromePaint.color = 0x66000000
+        val barTop = 6f * density
+        val barH = 4f * density
+        canvas.drawRect(0f, barTop, width.toFloat(), barTop + barH, dropChromePaint)
+        dropChromePaint.color = 0xff2f80ff.toInt()
+        canvas.drawRect(0f, barTop, width * fillThreshold / 100f, barTop + barH, dropChromePaint)
+        dropTextPaint.textSize = 14f * density
+        dropTextPaint.color = 0xffffffff.toInt()
+        dropTextPaint.setShadowLayer(3f * density, 0f, 0f, 0xff000000.toInt())
+        val label = when {
+            dropBusy -> "Filling…"
+            !session.ready -> "ColorDrop ${fillThreshold}% · preparing…"
+            else -> "ColorDrop ${fillThreshold}%"
+        }
+        canvas.drawText(label, width / 2f, barTop + barH + 20f * density, dropTextPaint)
     }
 
     // ---- Eyedropper: touch and hold (or hold the S Pen button) to pick the color under the pen. ----
@@ -2645,7 +2959,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             return true
         }
         when (action) {
-            MotionEvent.ACTION_DOWN -> if (maskShade == null) {
+            MotionEvent.ACTION_DOWN -> if (maskShade == null && !fillMode) {
                 // Holding the S Pen side button picks a color at once.
                 if (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0 && isPen(event, index)) {
                     holdX = event.getX(index); holdY = event.getY(index)
@@ -2663,6 +2977,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelHold()
         }
         val tap = trackTap(event)
+        if (fillMode && !navigation) fillTouch(event)?.let { return it }
         if (navigation) {
             when (action) {
                 MotionEvent.ACTION_MOVE -> moveNavigation(event)

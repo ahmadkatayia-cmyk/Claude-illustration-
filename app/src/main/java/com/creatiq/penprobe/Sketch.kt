@@ -164,6 +164,10 @@ internal class LayerHistory {
         state = state.copy(layers = state.layers.toMutableList().also { it[index] = layer })
     }
 
+    /** ColorDrop result: the layer's pixels become [image] (its strokes are already in it). An undo step. */
+    fun fillLayer(index: Int, image: LayerImage): Boolean =
+        edit(index) { it.copy(image = image, strokes = emptyList()) }
+
     fun select(index: Int): Boolean {
         if (index !in state.layers.indices || index == state.active) return false
         state = state.copy(active = index)

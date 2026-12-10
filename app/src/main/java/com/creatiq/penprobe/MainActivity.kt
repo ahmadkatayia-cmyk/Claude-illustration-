@@ -48,6 +48,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -133,6 +134,7 @@ class MainActivity : Activity() {
     private lateinit var sizeSlider: VerticalToolSlider
     private lateinit var opacitySlider: VerticalToolSlider
     private lateinit var railColor: EditorIcon
+    private var fillChip: TextView? = null
     private lateinit var maskDone: Button
     private var railShowing = true
     private lateinit var copySelection: Button
@@ -213,6 +215,12 @@ class MainActivity : Activity() {
         drawing = PenCanvas(this) { _, _ -> }
         drawing.setBrushSettings(toolSettings)
         drawing.streamline = preferences.getInt("streamline", 0).coerceIn(0, 100)
+        drawing.fillThreshold = preferences.getInt("fillThreshold", 40).coerceIn(0, 100)
+        drawing.fillThresholdChanged = { percent ->
+            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit().putInt("fillThreshold", percent).apply()
+        }
+        drawing.fillStatus = { message -> status.text = message }
+        drawing.fillModeChanged = { on -> fillChip?.visibility = if (on) View.VISIBLE else View.GONE }
         drawing.colorPicked = { argb ->
             val picked = ArtistColor.from(argb)
             if (picked.argb != activeInk.argb) {
@@ -412,6 +420,7 @@ class MainActivity : Activity() {
     private fun bindEditorLayout() {
         editor.setBackgroundColor(0xff202020.toInt())
         editorStrip = EditorStrip(this, ::onEditorTool)
+        colorDragSource(editorStrip[EditorTool.COLOR])
         editor.addView(editorStrip, LinearLayout.LayoutParams(-1, dp(56)))
         val workspace = FrameLayout(this).also { editorWorkspace = it }
         workspace.addView(drawing, FrameLayout.LayoutParams(-1, -1))
@@ -429,6 +438,19 @@ class MainActivity : Activity() {
         }
         rail.addView(sizeSlider, LinearLayout.LayoutParams(dp(34), dp(110)))
         rail.addView(railColor, LinearLayout.LayoutParams(dp(34), dp(36)))
+        colorDragSource(railColor)
+        fillChip = TextView(this).apply {
+            text = "Continue filling  ✕"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = galleryShape(0xf02f80ff.toInt(), 18)
+            visibility = View.GONE
+            setOnClickListener { drawing.exitFillMode() }
+        }
+        workspace.addView(fillChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(40)
+        })
         rail.addView(opacitySlider, LinearLayout.LayoutParams(dp(34), dp(110)))
         undo = railButton("↶", "Undo") { drawing.undo() }
         redo = railButton("↷", "Redo") { drawing.redo() }
@@ -548,8 +570,44 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
+    /** Drag the current color out of [view] onto the canvas to fill an area (ColorDrop). A tap still opens colors. */
+    private fun colorDragSource(view: View) {
+        var downX = 0f
+        var downY = 0f
+        var dragging = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop * 1.5f
+        view.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; dragging = false; false }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && Math.hypot((e.rawX - downX).toDouble(), (e.rawY - downY).toDouble()) > slop &&
+                        drawing.colorDragStart(e.rawX, e.rawY, activeInk.argb)) {
+                        dragging = true
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        v.isPressed = false
+                        v.cancelLongPress()
+                        colorPanel?.close()
+                        closeLayersPanel()
+                    }
+                    if (dragging) drawing.colorDragMove(e.rawX, e.rawY)
+                    dragging
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        drawing.colorDragEnd(e.rawX, e.rawY, cancel = e.actionMasked == MotionEvent.ACTION_CANCEL)
+                        dragging = false
+                        v.isPressed = false
+                        true
+                    } else false
+                }
+                else -> dragging
+            }
+        }
+    }
+
     private fun onEditorTool(action: EditorTool) {
         if (busy) return
+        if (action != EditorTool.COLOR && action != EditorTool.SIZE_OPACITY) drawing.exitFillMode()
         if (action != EditorTool.LAYERS) closeLayersPanel()
         if (action != EditorTool.COLOR) colorPanel?.close()
         when (action) {

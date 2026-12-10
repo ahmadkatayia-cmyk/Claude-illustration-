@@ -29,7 +29,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 1. ✅ Lower S Pen latency: pen samples delivered unbuffered, a short predicted segment drawn ahead of the pen, event → draw latency in Diagnostics (0.36).
 2. ✅ Stroke stabilization (StreamLine), one setting for all brushes for now (0.37). Pen event → draw measured at 2 ms median in 0.36.
 3. ✅ Eyedropper: touch and hold (or hold the S Pen button) picks the color on screen, with a ring showing new and current color (0.38).
-4. ⬜ Fill tool with tolerance, current layer or all layers.
+4. 🟡 ColorDrop fill (0.39): drag the color onto the canvas, hold and slide for the threshold (live GPU preview from a one-time threshold map), Continue filling, 1 px edge under lines. Next: Reference layer (0.40).
 5. ⬜ Pen pressure curve.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
