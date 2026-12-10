@@ -2300,7 +2300,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun finishStroke() {
-        settleActivePixels()
+        // Only a real stroke writes to the live pixels; begin() has already settled any read-back then.
+        if (!pending.isNullOrEmpty()) settleActivePixels()
         val stroke = pending
         pending = null
         fingerStartPending = false
