@@ -1068,7 +1068,7 @@ class MainActivity : Activity() {
                 setBusy(false)
                 dirty = false
                 val report = BenchmarkReport.build(this, "4K · $n layers", openNs, opened.phases, results,
-                    drawing.renderBufferSummary(), memoryBefore)
+                    drawing.renderBufferSummary() + "\n" + drawing.rasterEventSummary(), memoryBefore)
                 showBenchmarkReport(report)
             })
         benchmark = run
@@ -2545,7 +2545,7 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ::drawing.isInitialized) {
             drawing.cancelLowerWarmup()
-            drawing.releaseRenderCheckpoints()
+            drawing.trimMemory(level)
         }
     }
 

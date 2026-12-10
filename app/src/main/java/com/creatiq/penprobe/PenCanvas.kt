@@ -303,6 +303,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private val layerStackMode = true
     private val layerRasters = IdentityRasterCache<Buffer>(rasterCacheBudget(deviceRamBytes(context)))
     private var layerRastersDisabled = false
+    // Why layer rasters were lost or skipped this session, for the benchmark report.
+    private val rasterEvents = linkedMapOf<String, Int>()
+    private fun noteRasterEvent(reason: String) { rasterEvents[reason] = (rasterEvents[reason] ?: 0) + 1 }
     private var layerStack: List<StackGroup>? = null
     private val stackClipPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
     private val rasterGroupPaint = Paint()
@@ -572,6 +575,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         } catch (_: OutOfMemoryError) {
             layerRasters.clear()
             layerRastersDisabled = true
+            noteRasterEvent("out of memory (render)")
             null
         }
     }
@@ -603,6 +607,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         } catch (_: OutOfMemoryError) {
             layerRasters.clear()
             layerRastersDisabled = true
+            noteRasterEvent("out of memory (seed)")
         }
     }
 
@@ -623,7 +628,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val needed = state.layers.withIndex().sumOf { (i, l) ->
             if (i == state.active || !l.drawsInk()) 0L else perRaster * (if (l.mask.isNullOrEmpty()) 1 else 2)
         }
-        if (needed > layerRasters.capacity) return null
+        if (needed > layerRasters.capacity) {
+            noteRasterEvent("over budget: fallback")
+            return null
+        }
         seedLayerRaster()
         layerRasters.retain(state.layers)
         val plan = ArrayList<StackGroup>()
@@ -1221,6 +1229,23 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return target
     }
 
+    /**
+     * Memory warning from the system. Layer rasters that the stack is drawing stay alive through the
+     * plan anyway, so dropping them frees nothing and forces a slow re-render: keep those, release the rest.
+     */
+    fun trimMemory(level: Int) {
+        noteRasterEvent("system memory warning $level")
+        releaseLowerCheckpoint()
+        upperCheckpoint = null
+        upperCheckpointGroups = emptyList()
+        rasterGroups.clear()
+        if (layerStack != null) layerRasters.retain(history.state.layers) else layerRasters.clear()
+    }
+
+    fun rasterEventSummary(): String =
+        if (rasterEvents.isEmpty()) "Raster cache resets: none"
+        else "Raster cache resets: " + rasterEvents.entries.joinToString(", ") { "${it.key} ×${it.value}" }
+
     fun releaseRenderCheckpoints() {
         releaseLowerCheckpoint()
         upperCheckpoint?.bitmap?.recycle()
@@ -1648,6 +1673,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             allowRetainedCanvas && current != null && rendered != null && pending == null)
         if (retained == null) {
             lastWarmup = "not started"
+            rasterEvents.clear()
             releaseRenderCheckpoints()
             upperCheckpointDisabled = false
             currentStrokes = null
