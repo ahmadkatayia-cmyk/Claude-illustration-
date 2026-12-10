@@ -28,7 +28,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 
 1. ✅ Lower S Pen latency: pen samples delivered unbuffered, a short predicted segment drawn ahead of the pen, event → draw latency in Diagnostics (0.36).
 2. ✅ Stroke stabilization (StreamLine), one setting for all brushes for now (0.37). Pen event → draw measured at 2 ms median in 0.36.
-3. 🟡 Eyedropper: touch and hold (or hold the S Pen button) picks the color on screen, with a ring showing new and current color (0.38).
+3. ✅ Eyedropper: touch and hold (or hold the S Pen button) picks the color on screen, with a ring showing new and current color (0.38).
 4. ⬜ Fill tool with tolerance, current layer or all layers.
 5. ⬜ Pen pressure curve.
 
