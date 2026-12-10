@@ -107,7 +107,8 @@ internal object BenchmarkReport {
             r.phases?.let {
                 append("    layers ").append(ms(it.belowNs + it.aboveNs)).append(" · active ").append(ms(it.activeNs))
                     .append(" · mask/setup ").append(ms(it.masksAndClipsNs))
-                    .append(" · cache hits ").append(it.rasterGroupHits).append('/').append(it.rasterGroupsHeld).append('\n')
+                    .append(" · cache hits ").append(it.rasterGroupHits).append('/').append(it.rasterGroupsHeld)
+                    .append(if (it.activeKind.isNotEmpty()) " · active: ${it.activeKind}" else "").append('\n')
             }
         }
         append("\nMemory before:\n").append(memoryBefore).append("\n\nMemory after:\n").append(memory(context))

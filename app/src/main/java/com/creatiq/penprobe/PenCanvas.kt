@@ -958,8 +958,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var activeStandIn: Bitmap? = null
     private var readbackToken = 0
 
+    var readbacksAsync = 0
+        private set
+    var readbacksSettled = 0
+        private set
+
     private fun applyReadback(pixels: Bitmap?) {
         val standIn = activeStandIn ?: return
+        if (pixels != null) readbacksAsync++ else readbacksSettled++
         readbackToken++
         activeStandIn = null
         val target = current ?: return
@@ -1625,6 +1631,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (layerStack != null) layerRasters.retain(history.state.layers) else layerRasters.clear()
     }
 
+    fun readbackSummary(): String =
+        "Active layer read-back: $readbacksAsync in background, $readbacksSettled waited for"
+
     fun rasterEventSummary(): String =
         if (rasterEvents.isEmpty()) "Raster cache resets: none"
         else "Raster cache resets: " + rasterEvents.entries.joinToString(", ") { "${it.key} ×${it.value}" }
@@ -1908,7 +1917,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         rasterGroupHits = 0
         // No extra capture on project open, stroke, zoom or Undo/Redo.
         captureRasterGroups = true
-        seedActiveRaster(before)
+        // The band seed is only for the fallback pipeline; with the layer stack it is a wasted full copy.
+        if (!layerStackMode || layerRastersDisabled) seedActiveRaster(before)
+        var activeKind = "keep"
         var belowReused = 0
         var aboveReused = 0
         layerRasters.hits = 0
@@ -1960,10 +1971,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val visible = history.state.layer.visible
             when (val replay = if (visible && currentImage !== history.state.layer.image) ActiveReplay.Full else planActiveReplay(currentStrokes, strokes, visible)) {
                 ActiveReplay.Keep -> Unit
-                ActiveReplay.Full -> if (!restoreFromLayerRaster(middle, now.middle) &&
-                    !restoreActiveRaster(middle, now.middle)) renderMiddle(middle, now.middle)
-                is ActiveReplay.Repair -> repairMiddle(now.middle, replay.removed.bounds)
+                ActiveReplay.Full -> activeKind = when {
+                    restoreFromLayerRaster(middle, now.middle) -> if (activeStandIn != null) "gpu" else "copy"
+                    restoreActiveRaster(middle, now.middle) -> "group copy"
+                    else -> { renderMiddle(middle, now.middle); "replay" }
+                }
+                is ActiveReplay.Repair -> { activeKind = "repair"; repairMiddle(now.middle, replay.removed.bounds) }
                 is ActiveReplay.Append -> {
+                    activeKind = "append"
                     val save = middle.canvas.save()
                     try {
                         clipWork(middle.canvas)
@@ -1987,7 +2002,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 (it[1] - it[0]) + (it[4] - it[3]), belowReused, now.below.size,
                 aboveReused, now.above.size,
                 if (layerStack != null) layerRasters.hits else rasterGroupHits,
-                if (layerStack != null) layerRasters.size else rasterGroups.size)
+                if (layerStack != null) layerRasters.size else rasterGroups.size, activeKind)
         }
     }
 

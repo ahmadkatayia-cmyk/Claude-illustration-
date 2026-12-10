@@ -16,7 +16,9 @@ internal data class LayerRebuildTiming(
     val aboveReused: Int = 0,
     val aboveTotal: Int = 0,
     val rasterGroupHits: Int = 0,
-    val rasterGroupsHeld: Int = 0
+    val rasterGroupsHeld: Int = 0,
+    /** How the active layer was prepared: keep, gpu (shown from its GPU copy), copy, replay, repair, append. */
+    val activeKind: String = ""
 )
 
 internal enum class LayerFrameStage(val label: String) { SUBMITTED("submitted"), DRAW_START("draw start") }

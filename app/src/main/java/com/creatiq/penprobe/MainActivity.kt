@@ -1203,7 +1203,8 @@ class MainActivity : Activity() {
                 val report = BenchmarkReport.build(this, "4K · $n layers", openNs, opened.phases, results,
                     "Layers ready (background, parallel): $layersReadyMs ms after open\n" +
                     "Layer limit for this canvas on this device: ${drawing.layerLimit}\n" +
-                    drawing.renderBufferSummary() + "\n" + drawing.rasterEventSummary(), memoryBefore)
+                    drawing.renderBufferSummary() + "\n" + drawing.readbackSummary() + "\n" +
+                    drawing.rasterEventSummary(), memoryBefore)
                 showBenchmarkReport(report)
             })
         benchmark = run
