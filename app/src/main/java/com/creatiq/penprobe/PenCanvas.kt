@@ -876,7 +876,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             canvas.drawBitmap(it, null, displayBounds, stackBlendPaint)
             member.mask?.let { mask -> canvas.drawBitmap(mask, null, displayBounds, maskDisplayPaint) }
         }
-        val base = if (group.activeIsBase) current?.bitmap else group.baseRaster
+        val base = if (group.activeIsBase) activeStandIn ?: current?.bitmap else group.baseRaster
         if (base != null) canvas.drawBitmap(base, null, displayBounds, baseClipPaint)
         else canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val baseMask = if (group.activeIsBase) currentMask?.bitmap else group.baseMask
@@ -937,12 +937,46 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (layer == null || layerStack == null) return false
         val raster = layerRasters.get(layer.strokes, layer.image) ?: return false
         if (raster.width != middle.bitmap.width || raster.height != middle.bitmap.height) return false
-        // GPU rasters are read back once so the live layer can be drawn on.
-        val pixels = if (raster.config == Bitmap.Config.HARDWARE)
-            raster.copy(Bitmap.Config.ARGB_8888, false) ?: return false else raster
-        middle.canvas.drawBitmap(pixels, 0f, 0f, checkpointCopyPaint)
-        if (pixels !== raster) pixels.recycle()
+        if (raster.config != Bitmap.Config.HARDWARE) {
+            middle.canvas.drawBitmap(raster, 0f, 0f, checkpointCopyPaint)
+            return true
+        }
+        // The GPU copy is shown at once; its pixels are read back in the background so the live layer
+        // can be drawn on. Anything that needs those pixels earlier settles the read-back first.
+        val token = ++readbackToken
+        activeStandIn = raster
+        rasterPool.execute {
+            val pixels = try { raster.copy(Bitmap.Config.ARGB_8888, false) } catch (_: RuntimeException) { null }
+            post {
+                if (token != readbackToken) { pixels?.recycle(); return@post }
+                applyReadback(pixels)
+            }
+        }
         return true
+    }
+
+    private var activeStandIn: Bitmap? = null
+    private var readbackToken = 0
+
+    private fun applyReadback(pixels: Bitmap?) {
+        val standIn = activeStandIn ?: return
+        readbackToken++
+        activeStandIn = null
+        val target = current ?: return
+        val copy = pixels ?: try { standIn.copy(Bitmap.Config.ARGB_8888, false) } catch (_: RuntimeException) { null }
+        if (copy != null) {
+            target.canvas.drawBitmap(copy, 0f, 0f, checkpointCopyPaint)
+            copy.recycle()
+        } else {
+            // Read-back failed: redraw the layer from its strokes instead.
+            renderMiddle(target, history.state.layer)
+        }
+        invalidate()
+    }
+
+    /** Finish a pending read-back now, before anything reads or draws on the live layer. */
+    private fun settleActivePixels() {
+        if (activeStandIn != null) applyReadback(null)
     }
 
     /** Build the per-layer draw plan, rendering any missing raster once. Null means use the band pipeline. */
@@ -1015,7 +1049,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (!multi) {
             val paint = if (clipped) clipDisplayPaint else if (alpha < 255) activeOpacityPaint else filtered
             paint.alpha = alpha
-            current?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, paint) }
+            (activeStandIn ?: current?.bitmap)?.let { canvas.drawBitmap(it, null, displayBounds, paint) }
             return
         }
         val group = if (clipped) {
@@ -1023,7 +1057,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             canvas.saveLayer(documentBounds, clipDisplayPaint)
         } else if (alpha < 255 || activeMask != null || (hasLiveInk && strokeAlphaLocked))
             canvas.saveLayerAlpha(documentBounds, alpha) else -1
-        current?.let { drawActiveLayer(canvas, it.bitmap) }
+        (activeStandIn ?: current?.bitmap)?.let { drawActiveLayer(canvas, it) }
         if (hasLiveInk) {
             val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
             paint.alpha = strokeAlpha
@@ -1275,6 +1309,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun applySelection(): Boolean {
         val m = selection ?: return false
+        settleActivePixels()
         val bitmap = current?.bitmap ?: return false
         if (!canApplySelection || (!m.transformed && !m.raster(backingScale, bitmap.width, bitmap.height).moved) ||
             !history.moveSelection(m, docWidth.toInt(), docHeight.toInt())) return false
@@ -1402,6 +1437,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun repairMiddle(layer: SketchLayer?, area: InkBounds) {
+        settleActivePixels()
         val buffer = current ?: return
         if (layer?.strokes?.any { it.selection != null } == true) {
             renderMiddle(buffer, layer)
@@ -1857,6 +1893,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun rebuild(action: String = "Rebuild", projectOpen: Boolean = false,
                         measurePhases: Boolean = false): LayerRebuildTiming? {
+        settleActivePixels()
         val middle = current ?: return null
         val times = if (measurePhases) LongArray(6) else null
         fun mark(index: Int) { if (times != null) times[index] = SystemClock.elapsedRealtimeNanos() }
@@ -1975,6 +2012,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     /** End the editor session without retaining the open project behind Gallery. */
     fun closeSketch() {
+        readbackToken++
+        activeStandIn = null
         compositePlan = null
         compositeKey = null
         compositeItems = emptyList()
@@ -2166,6 +2205,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
 
     private fun begin(event: MotionEvent, index: Int) {
+        settleActivePixels()
         val x = event.getX(index)
         val y = event.getY(index)
         if (viewport.documentX(x, y) !in 0f..docWidth ||
@@ -2224,6 +2264,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun finishStroke() {
+        settleActivePixels()
         val stroke = pending
         pending = null
         fingerStartPending = false

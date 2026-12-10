@@ -10,7 +10,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0 | Targets and measurement: stress project, in-app benchmark | ✅ 0.27 |
 | 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
 | 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1, 3 and 4 done (0.32–0.34) |
-| 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping (0.29–0.31); cached GPU composites (0.35); layer groups to do |
+| 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); layer groups to do |
 | 4 | GPU brush engine and low-latency S Pen drawing | ⬜ |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
 | 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
@@ -36,3 +36,4 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 0.34, 48 layers | 6.7 | 11.1 | 10.5 | 326, layers ready 4618; frames ~145 ms (GPU draws 48 textures) |
 | 0.35, 48 layers | 3.9 | 6.3 | 9.1 | 199, layers ready 3743; frame after a change ~175 ms (two big GPU merges) |
 | 0.35.1, 48 layers | 2.8 | 8.0 | 8.2 | 204, layers ready 3611; pan/zoom frame 120 ms (renderer re-uploads all layer bitmaps) |
+| 0.35.2, 48 layers, GPU rasters | 36.6 | 7.8 | 8.5 | 260, layers ready 3975; **pan/zoom 16.1 ms, hide/show 1 frame, app memory 78 MB, no memory warnings** |
