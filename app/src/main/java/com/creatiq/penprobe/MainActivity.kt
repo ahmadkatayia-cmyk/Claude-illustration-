@@ -96,6 +96,7 @@ class MainActivity : Activity() {
     private val openFrames = LayerFrameProbe()
     private var lastOpenTiming: ProjectOpenTiming? = null
     private var benchmark: StressBenchmark? = null
+    private var layersReadyMs = 0L
     private val coldComposite by lazy { ColdCompositeFile(File(cacheDir, "creatiq-lower-cache.bin")) }
     private lateinit var store: ProjectStore
     private lateinit var editor: LinearLayout
@@ -276,6 +277,11 @@ class MainActivity : Activity() {
         }
         button(opacityToolbar, "Cancel") { endLayerOpacity(false) }.apply {
             layoutParams = LinearLayout.LayoutParams(dp(68), dp(48))
+        }
+        drawing.layerLoadProgress = { done, total, ms ->
+            if (!busy) status.text = if (done < total) "Loading layers · $done / $total"
+                else if (total > 0) "$total layers ready · ${String.format(Locale.US, "%.1f", ms / 1000.0)} s"
+                else status.text
         }
         drawing.bakeFinished = { name ->
             if (!busy && drawing.maskShade == null) status.text = "$name: strokes stored as pixels · no stroke limit"
@@ -1187,11 +1193,16 @@ class MainActivity : Activity() {
                 dirty = false
                 drawing.bakingPaused = false
                 val report = BenchmarkReport.build(this, "4K · $n layers", openNs, opened.phases, results,
+                    "Layers ready (background, parallel): $layersReadyMs ms after open\n" +
                     drawing.renderBufferSummary() + "\n" + drawing.rasterEventSummary(), memoryBefore)
                 showBenchmarkReport(report)
             })
         benchmark = run
-        run.start()
+        status.text = "Stress benchmark · loading layers…"
+        drawing.whenLayersLoaded { ms ->
+            layersReadyMs = ms
+            if (benchmark === run) run.start()
+        }
     }
 
     private fun showBenchmarkReport(report: String) {

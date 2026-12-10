@@ -9,7 +9,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 |---|---|---|
 | 0 | Targets and measurement: stress project, in-app benchmark | ✅ 0.27 |
 | 1 | Separate the engine from the UI | 🟡 engine split out of `MainActivity` (0.27); UI still one large file |
-| 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 started in 0.32 |
+| 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1 and 3 done (0.32–0.33) |
 | 3 | GPU compositing: blend modes, masks, clipping, layer groups | 🟡 blend modes, masks, clipping done (0.29–0.31); layer groups to do |
 | 4 | GPU brush engine and low-latency S Pen drawing | ⬜ |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
@@ -18,9 +18,9 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 
 ## Phase 2 steps
 
-1. 🟡 Long stroke histories are baked into layer pixels in the background (0.32). Stroke and point limits stop blocking work.
+1. ✅ Long stroke histories are baked into layer pixels in the background (0.32). Stroke and point limits stop blocking work.
 2. ⬜ Undo stored as changed pixels (tiles) instead of whole-layer states.
-3. ⬜ Open projects in the background: decode layer pixels in parallel, show the canvas first.
+3. ✅ Open projects in the background: layers render in parallel off the UI thread, the canvas shows as they arrive (0.33).
 4. ⬜ Raise the 16-layer limit based on device memory.
 5. ⬜ Tiles: layers split into blocks so empty areas cost nothing.
 

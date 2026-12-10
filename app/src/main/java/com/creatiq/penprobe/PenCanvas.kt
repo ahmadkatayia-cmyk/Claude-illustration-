@@ -307,6 +307,106 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private val rasterEvents = linkedMapOf<String, Int>()
     private fun noteRasterEvent(reason: String) { rasterEvents[reason] = (rasterEvents[reason] ?: 0) + 1 }
     private var layerStack: List<StackGroup>? = null
+
+    // Opening: missing layer and mask rasters render in parallel off the UI thread. The canvas shows
+    // the layers that are ready; drawing input waits until all of them are.
+    private val rasterPool = Executors.newFixedThreadPool(
+        Runtime.getRuntime().availableProcessors().minus(1).coerceIn(1, 4)) { r ->
+        Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY); r.run() },
+            "creatiq-raster").apply { isDaemon = true }
+    }
+    private var loadingLayers = false
+    private var loadSession = 0
+    private var loadStartNs = 0L
+    private var loadTotal = 0
+    private var loadDone = 0
+    private val pendingRasters = ArrayList<Pair<Any, Any?>>()
+    private val loadWaiters = ArrayList<(Long) -> Unit>()
+    /** Progress of an open: done/total rasters, and total time once done == total. */
+    var layerLoadProgress: (done: Int, total: Int, ms: Long) -> Unit = { _, _, _ -> }
+    val layersLoading get() = loadingLayers
+
+    /** Run [action] once every layer of the open document is on screen (immediately if already so). */
+    fun whenLayersLoaded(action: (Long) -> Unit) {
+        if (!loadingLayers) post { action(0L) } else loadWaiters += action
+    }
+
+    private fun isPending(a: Any, b: Any?) = pendingRasters.any { it.first === a && it.second === b }
+
+    private fun requestRaster(a: Any, b: Any?, layer: SketchLayer?, mask: List<Stroke>?) {
+        if (isPending(a, b)) return
+        val base = current ?: return
+        pendingRasters += a to b
+        loadTotal++
+        val session = loadSession
+        val w = base.bitmap.width
+        val h = base.bitmap.height
+        val density = base.bitmap.density
+        val scale = workScale
+        val bounds = RectF(workBounds)
+        rasterPool.execute {
+            val buffer = try {
+                Buffer(w, h).also { buffer ->
+                    buffer.bitmap.density = density
+                    val ink = StrokeInk()
+                    val c = buffer.canvas
+                    if (mask != null) {
+                        buffer.bitmap.eraseColor(Color.BLACK)
+                        c.clipRect(bounds)
+                        drawVectorLayer(c, SketchLayer(strokes = mask), ink, scale, 0f, 0f)
+                    } else {
+                        c.clipRect(0f, 0f, bounds.right, bounds.bottom)
+                        drawVectorLayer(c, checkNotNull(layer), ink, scale, 0f, 0f, buffer.bitmap)
+                    }
+                }
+            } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
+            post { finishRaster(session, a, b, buffer) }
+        }
+    }
+
+    private fun finishRaster(session: Int, a: Any, b: Any?, buffer: Buffer?) {
+        if (session != loadSession) return
+        pendingRasters.removeAll { it.first === a && it.second === b }
+        loadDone++
+        if (buffer == null) {
+            // Render the rest the ordinary way (or fall back to bands) rather than leaving gaps.
+            endLoading()
+            rebuild()
+            return
+        }
+        layerRasters.put(a, b, buffer, buffer.bitmap.allocationByteCount.toLong())
+        if (pendingRasters.isEmpty()) endLoading()
+        else layerLoadProgress(loadDone, loadTotal, 0L)
+        current?.let { layerStack = prepareLayerStack(it.bitmap.density) ?: layerStack }
+        invalidate()
+    }
+
+    private fun startLoading() {
+        loadSession++
+        pendingRasters.clear()
+        loadingLayers = true
+        loadStartNs = SystemClock.elapsedRealtimeNanos()
+        loadTotal = 0
+        loadDone = 0
+    }
+
+    private fun endLoading() {
+        if (!loadingLayers) return
+        loadingLayers = false
+        pendingRasters.clear()
+        val ms = (SystemClock.elapsedRealtimeNanos() - loadStartNs) / 1_000_000
+        layerLoadProgress(loadDone, loadDone, ms)
+        val waiters = loadWaiters.toList()
+        loadWaiters.clear()
+        waiters.forEach { it(ms) }
+    }
+
+    private fun cancelLoading() {
+        loadSession++
+        pendingRasters.clear()
+        loadingLayers = false
+        loadWaiters.clear()
+    }
     private val stackClipPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
     private val stackGroupPaint = Paint()
     private val blendChildPaint = Paint()
@@ -761,14 +861,31 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     continue
                 }
                 if (!layer.drawsInk()) continue
-                val raster = renderLayerRaster(layer.strokes, layer.image, density) {
-                    bandReplay.rawInto(it, layer, masked = false)
-                } ?: return null
-                val mask = layer.mask?.takeIf { it.isNotEmpty() }?.let { maskRaster(it, density) ?: return null }
+                val maskStrokes = layer.mask?.takeIf { it.isNotEmpty() }
+                val raster: Buffer?
+                val mask: Buffer?
+                if (loadingLayers) {
+                    raster = layerRasters.get(layer.strokes, layer.image)
+                        ?: null.also { requestRaster(layer.strokes, layer.image, layer, null) }
+                    mask = maskStrokes?.let { m ->
+                        layerRasters.get(m, MaskKey) ?: null.also { requestRaster(m, MaskKey, null, m) }
+                    }
+                    if (raster == null || (maskStrokes != null && mask == null)) {
+                        // Not ready yet: a missing base hides its whole group, a missing child only itself.
+                        if (clipped) continue else { members.clear(); break }
+                    }
+                } else {
+                    raster = renderLayerRaster(layer.strokes, layer.image, density) {
+                        bandReplay.rawInto(it, layer, masked = false)
+                    } ?: return null
+                    mask = maskStrokes?.let { maskRaster(it, density) ?: return null }
+                }
+                if (raster == null) continue
                 if (!clipped) { baseRaster = raster.bitmap; baseMask = mask?.bitmap }
                 members += StackMember(false, raster.bitmap, mask?.bitmap,
                     if (clipped) layerAlpha(layer.opacity) else 255, clipped, layer.blend)
             }
+            if (members.isEmpty()) continue
             plan += StackGroup(activeIsBase, layerAlpha(baseLayer.opacity), members, baseLayer.blend,
                 baseRaster, baseMask)
         }
@@ -1740,6 +1857,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     /** End the editor session without retaining the open project behind Gallery. */
     fun closeSketch() {
+        cancelLoading()
         cancelBake()
         bakeBlocked = false
         stopNavigation()
@@ -1825,7 +1943,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             diskBitmap.density = bitmap.density
             lowerCheckpoint = LowerCheckpoint(diskBitmap, below.take(LOWER_CHECKPOINT_GROUPS))
         } else diskBitmap?.recycle()
+        startLoading()
         val phases = rebuild("Project open", projectOpen = true, measurePhases = measurePhases)
+        if (pendingRasters.isEmpty()) post { endLoading() }
+        else layerLoadProgress(0, loadTotal, 0L)
         afterHistoryChange()
         return CanvasOpenResult(phases, reused, diskUsed)
     }
@@ -2137,7 +2258,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelLowerWarmup()
-        if (locked || layerOpacityDraft != null) return true
+        if (locked || loadingLayers || layerOpacityDraft != null) return true
         if (selecting) return trackSelection(event)
         val action = event.actionMasked
         val index = event.actionIndex
