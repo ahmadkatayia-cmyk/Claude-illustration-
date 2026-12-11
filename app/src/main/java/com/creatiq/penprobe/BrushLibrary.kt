@@ -27,7 +27,7 @@ internal enum class StampAngle { NONE, FOLLOW, FIXED_45, RANDOM }
  * A library brush: everything about how it paints. Values are fixed once released, because strokes
  * store only the brush's id and are redrawn from it (a changed brush gets a new id).
  */
-internal class LibraryBrush(
+internal data class LibraryBrush(
     val shape: StampShape,
     /** Dab spacing as a fraction of the dab diameter. */
     val spacing: Float,
@@ -50,7 +50,44 @@ internal class LibraryBrush(
     val grainScale: Float = 1f,
     /** Added to the stamp's turn (a flat brush is held across its stroke). */
     val angleOffset: Float = 0f
-)
+) {
+    /** The ranges Brush Studio offers; files are checked against them. */
+    fun valid() = spacing.isFinite() && spacing in .02f..2f && minSize in 0f..1f && pressureGamma in .25f..4f &&
+        flow in .01f..1f && pressureFlow in 0f..1f && sizeJitter in 0f..1f && scatter in 0f..3f &&
+        roundness in .1f..1f && grainScale in .25f..4f && angleOffset in -180f..180f
+
+    /** Width at [force], as a fraction of full width. */
+    fun width(force: Float): Float {
+        val f = force.coerceIn(0f, 1f)
+        return minSize + (1f - minSize) * Math.pow(f.toDouble(), pressureGamma.toDouble()).toFloat()
+    }
+
+    /** How far a dab can reach from its point, in point radii (scatter, plus a rotated square stamp). */
+    val reach: Float get() = (1f + scatter) * if (angle == StampAngle.NONE) 1f else 1.42f
+
+    fun write(out: java.io.DataOutputStream) {
+        out.writeByte(shape.ordinal); out.writeFloat(spacing); out.writeFloat(minSize); out.writeFloat(pressureGamma)
+        out.writeFloat(flow); out.writeFloat(pressureFlow); out.writeFloat(sizeJitter); out.writeFloat(scatter)
+        out.writeByte(angle.ordinal); out.writeFloat(roundness); out.writeByte(grain.ordinal)
+        out.writeFloat(grainScale); out.writeFloat(angleOffset)
+    }
+
+    companion object {
+        fun read(input: java.io.DataInputStream): LibraryBrush {
+            val shape = StampShape.entries[input.readUnsignedByte().also { require(it < StampShape.entries.size) }]
+            val spacing = input.readFloat(); val minSize = input.readFloat(); val gamma = input.readFloat()
+            val flow = input.readFloat(); val pressureFlow = input.readFloat(); val jitter = input.readFloat()
+            val scatter = input.readFloat()
+            val angle = StampAngle.entries[input.readUnsignedByte().also { require(it < StampAngle.entries.size) }]
+            val roundness = input.readFloat()
+            val grain = GrainKind.entries[input.readUnsignedByte().also { require(it < GrainKind.entries.size) }]
+            val brush = LibraryBrush(shape, spacing, minSize, gamma, flow, pressureFlow, jitter, scatter, angle,
+                roundness, grain, input.readFloat(), input.readFloat())
+            require(brush.valid())
+            return brush
+        }
+    }
+}
 
 /** A set in the brush library. */
 internal enum class BrushSet(val label: String) {

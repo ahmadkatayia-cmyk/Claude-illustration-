@@ -2520,6 +2520,13 @@ class MainActivity : Activity() {
                         useBrush(tip, named)
                         closeBrushLibrary()
                     }
+                    // Touch and hold: open this brush in Brush Studio.
+                    setOnLongClickListener {
+                        useBrush(tip, named)
+                        closeBrushLibrary()
+                        showBrushStudio()
+                        true
+                    }
                     contentDescription = (named?.name ?: tip.label) + if (chosen) ", selected" else ""
                 }
                 item.addView(label(named?.name ?: tip.label).apply {
@@ -2535,7 +2542,7 @@ class MainActivity : Activity() {
         }
         fillSets = {
             setList.removeAllViews()
-            val rows = setOrder.map { it.label to it } + (if (customBrushes.isNotEmpty()) listOf("Custom" to null) else emptyList())
+            val rows = setOrder.map { it.label to it } + (if (customBrushes.isNotEmpty()) listOf("My Brushes" to null) else emptyList())
             for ((name, set) in rows) {
                 val active = set == shown
                 val first = when (set) { null -> customBrushes.firstOrNull()?.base; BrushSet.CLASSIC -> BrushTip.INK; else -> sets[set]?.first() }
@@ -2587,7 +2594,7 @@ class MainActivity : Activity() {
 
     /** A short S-shaped stroke with rising then falling pressure, drawn with the brush. */
     private fun brushPreview(tip: BrushTip, recipe: BrushRecipe): Bitmap {
-        val key = "${tip.id}:${recipe.grain}:${recipe.spacing}:${recipe.pressure}"
+        val key = "${tip.id}:${recipe.grain}:${recipe.spacing}:${recipe.pressure}:${recipe.custom.hashCode()}"
         brushPreviews.get(key)?.let { return it }
         val w = dp(240); val h = dp(40)
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -2764,6 +2771,7 @@ class MainActivity : Activity() {
 
     private fun showBrushStudio() {
         drawing.completeCurrentStroke()
+        if (brushTip.def != null) { showLibraryStudio(brushTip, customBrush); return }
         val base = brushTip
         val source = customBrush
         val start = source?.recipe ?: BrushRecipe.BASE
@@ -2845,6 +2853,173 @@ class MainActivity : Activity() {
         if (source != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             AlertDialog.Builder(this).setTitle("Delete ${source.name}?")
                 .setMessage("Existing drawings keep their brush appearance.")
+                .setNegativeButton("Keep", null)
+                .setPositiveButton("Delete") { _, _ ->
+                    saveCatalog(customBrushes.filterNot { it == source })
+                    useBrush(source.base, null)
+                    dialog.dismiss()
+                }.show()
+        }
+    }
+
+    /** Brush Studio for library brushes: every setting of the brush, with a live test pad. */
+    private fun showLibraryStudio(base: BrushTip, source: NamedBrush?) {
+        val original = checkNotNull(base.def)
+        var def = source?.recipe?.custom ?: original
+        val section = column().apply {
+            setPadding(dp(16), dp(6), dp(16), dp(8))
+            isFocusableInTouchMode = true
+        }
+        val scroll = ScrollView(this).apply { addView(section) }
+        section.addView(label("Based on ${base.label} · draw below to test").apply { textSize = 12f })
+        val preview = BrushTrial(this, base, toolSettings, activeInk.argb, BrushRecipe(custom = def))
+        section.addView(preview, LinearLayout.LayoutParams(-1, dp(120)))
+        val clearRow = row()
+        button(clearRow, "Clear test") { preview.clear() }
+        section.addView(clearRow)
+        val refreshers = ArrayList<() -> Unit>()
+        fun changed(next: LibraryBrush) {
+            if (!next.valid()) return
+            def = next
+            preview.recipe = BrushRecipe(custom = def)
+            preview.clear()
+            refreshers.forEach { it() }
+        }
+        fun heading(text: String) = section.addView(label(text).apply {
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(0xff7fb8ff.toInt())
+            setPadding(0, dp(12), 0, dp(2))
+        })
+        /** A row of choices; [icon] draws a picture for each, otherwise its name is shown. */
+        fun <T> chips(options: List<T>, name: (T) -> String, current: () -> T, icon: ((T) -> Bitmap)? = null,
+                      pick: (T) -> Unit) {
+            val strip = row()
+            val views = options.map { option ->
+                val view: View = if (icon != null) ImageView(this).apply {
+                    setImageBitmap(icon(option))
+                    setColorFilter(Color.WHITE)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                } else label(name(option)).apply { textSize = 12f; setPadding(dp(10), dp(6), dp(10), dp(6)) }
+                view.contentDescription = name(option)
+                view.setOnClickListener { pick(option) }
+                strip.addView(view, LinearLayout.LayoutParams(if (icon != null) dp(46) else -2, dp(if (icon != null) 46 else 34))
+                    .apply { rightMargin = dp(4) })
+                option to view
+            }
+            fun refresh() {
+                val now = current()
+                for ((option, view) in views) view.background = galleryShape(
+                    if (option == now) 0xff0a6fe0.toInt() else 0xff232a33.toInt(), 10,
+                    if (option == now) 0xff3d9bff.toInt() else 0xff39424f.toInt())
+            }
+            refreshers += ::refresh
+            refresh()
+            section.addView(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(strip)
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        /** A slider from [min] to [max] (in steps of [step]); [show] formats the value. */
+        fun slider(title: String, min: Float, max: Float, step: Float, get: (LibraryBrush) -> Float,
+                   show: (Float) -> String, set: (LibraryBrush, Float) -> LibraryBrush) {
+            val text = label("")
+            section.addView(text)
+            val steps = ((max - min) / step).roundToInt()
+            val bar = SeekBar(this).apply { this.max = steps; contentDescription = title }
+            var syncing = false
+            fun refresh() {
+                val v = get(def)
+                text.text = "$title · ${show(v)}"
+                syncing = true
+                bar.progress = ((v - min) / step).roundToInt().coerceIn(0, steps)
+                syncing = false
+            }
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (syncing || !fromUser) return
+                    val v = (min + progress * step).coerceIn(min, max)
+                    text.text = "$title · ${show(v)}"
+                }
+                override fun onStartTrackingTouch(b: SeekBar?) = Unit
+                override fun onStopTrackingTouch(b: SeekBar?) {
+                    changed(set(def, (min + bar.progress * step).coerceIn(min, max)))
+                }
+            })
+            refreshers += ::refresh
+            refresh()
+            section.addView(bar)
+        }
+        fun pct(v: Float) = "${(v * 100).roundToInt()}%"
+
+        heading("Shape")
+        chips(StampShape.entries, { it.name.lowercase().replaceFirstChar(Char::titlecase) }, { def.shape },
+            icon = { BrushStamps.stamp(it) }) { changed(def.copy(shape = it)) }
+        slider("Roundness", .1f, 1f, .01f, { it.roundness }, ::pct) { d, v -> d.copy(roundness = v) }
+        heading("Stroke")
+        slider("Spacing", .02f, 2f, .01f, { it.spacing }, ::pct) { d, v -> d.copy(spacing = v) }
+        slider("Scatter", 0f, 3f, .05f, { it.scatter }, ::pct) { d, v -> d.copy(scatter = v) }
+        slider("Size jitter", 0f, 1f, .01f, { it.sizeJitter }, ::pct) { d, v -> d.copy(sizeJitter = v) }
+        slider("Flow", .01f, 1f, .01f, { it.flow }, ::pct) { d, v -> d.copy(flow = v) }
+        heading("Angle")
+        chips(StampAngle.entries, { when (it) {
+            StampAngle.NONE -> "Fixed"; StampAngle.FOLLOW -> "Follow stroke"
+            StampAngle.FIXED_45 -> "45°"; StampAngle.RANDOM -> "Random" } }, { def.angle }) { changed(def.copy(angle = it)) }
+        slider("Angle offset", -180f, 180f, 1f, { it.angleOffset }, { "${it.roundToInt()}°" }) { d, v -> d.copy(angleOffset = v) }
+        heading("Pressure")
+        slider("Size at light pressure", 0f, 1f, .01f, { it.minSize }, ::pct) { d, v -> d.copy(minSize = v) }
+        slider("Size response", .25f, 4f, .05f, { it.pressureGamma },
+            { v -> String.format(Locale.US, "%.2f", v) + when { v < .95f -> " (fast)"; v > 1.05f -> " (slow)"; else -> " (linear)" } }) { d, v -> d.copy(pressureGamma = v) }
+        slider("Pressure → flow", 0f, 1f, .01f, { it.pressureFlow }, ::pct) { d, v -> d.copy(pressureFlow = v) }
+        heading("Grain")
+        chips(GrainKind.entries, { it.name.lowercase().replaceFirstChar(Char::titlecase) }, { def.grain }) { changed(def.copy(grain = it)) }
+        slider("Grain scale", .25f, 4f, .05f, { it.grainScale }, ::pct) { d, v -> d.copy(grainScale = v) }
+
+        heading("Name")
+        val name = EditText(this).apply {
+            hint = "Brush name"
+            contentDescription = "Brush name"
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(MAX_BRUSH_NAME))
+            setText(source?.name ?: run {
+                val stem = base.label.take(MAX_BRUSH_NAME - 8)
+                (1..99).map { if (it == 1) "$stem Custom" else "$stem Custom $it" }
+                    .first { n -> customBrushes.none { it.name.equals(n, ignoreCase = true) } }
+            })
+        }
+        section.addView(name)
+        section.addView(label(if (source != null) "Keep the name to update this brush, or change it to save a new one. Drawings keep how their strokes looked."
+            else "Saved brushes are in My Brushes.").apply { textSize = 11f; setTextColor(0xff8c96a3.toInt()) })
+
+        val builder = AlertDialog.Builder(this).setTitle("Brush Studio").setView(scroll)
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null)
+            .setNeutralButton(if (source != null) "Delete" else "Reset", null)
+        val dialog = builder.create()
+        dialog.show()
+        section.requestFocus()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val cleaned = name.text.toString().trim()
+            val updating = source != null && source.name.equals(cleaned, ignoreCase = true)
+            when {
+                !validBrushName(cleaned) -> name.error = "Enter a name up to $MAX_BRUSH_NAME characters"
+                !updating && customBrushes.any { it.name.equals(cleaned, ignoreCase = true) } ->
+                    name.error = "This brush name is already in use"
+                !updating && customBrushes.size >= MAX_CUSTOM_BRUSHES -> name.error = "My Brushes is full. Delete one first."
+                else -> {
+                    val brush = NamedBrush(cleaned, base, BrushRecipe(custom = def))
+                    saveCatalog(if (updating) customBrushes.map { if (it == source) brush else it } else customBrushes + brush)
+                    brushLibrarySet = null
+                    useBrush(base, brush)
+                    status.text = (if (updating) "Updated: " else "Saved to My Brushes: ") + brush.name
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            if (source == null) { changed(original); return@setOnClickListener }
+            AlertDialog.Builder(this).setTitle("Delete ${source.name}?")
+                .setMessage("Drawings keep how their strokes looked.")
                 .setNegativeButton("Keep", null)
                 .setPositiveButton("Delete") { _, _ ->
                     saveCatalog(customBrushes.filterNot { it == source })

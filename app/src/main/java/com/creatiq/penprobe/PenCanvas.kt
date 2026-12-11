@@ -1860,7 +1860,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         // The prediction is a plain round line; on a textured or scattered library brush it shows
         // as a solid dot riding the pen tip, so only the classic tips get it.
-        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked || strokeTip.def != null) return
+        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked || strokeRecipe.def(strokeTip) != null) return
         val last = stroke.lastOrNull() ?: return
         if (!predictor.predict(PREDICTION_MS, 24f * density, predicted)) return
         val px = viewport.documentX(predicted[0], predicted[1]).coerceIn(0f, docWidth)
@@ -4445,7 +4445,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         val old = stroke.lastOrNull()
         val radius = brushSettings.radius(p, stylus, strokeErase, strokeTip, strokeRecipe)
-        val force = if (strokeTip.hasGrain && stylus)
+        val force = if (strokeRecipe.usesForce(strokeTip) && stylus)
             strokeRecipe.grainForce(if (p.isFinite()) p.coerceIn(0f, 1f) else 0f) else 1f
         val point = Dot(
             viewport.documentX(x, y).coerceIn(0f, docWidth),

@@ -46,7 +46,7 @@ internal data class Stroke(val points: List<Dot>, val color: Int = DEFAULT_INK, 
         var r = Float.NEGATIVE_INFINITY
         var b = Float.NEGATIVE_INFINITY
         // Scattered and rotated library stamps land outside the pen path.
-        val reach = tip.reach
+        val reach = recipe.reach(tip)
         for (p in points) {
             val pr = p.radius * reach
             l = minOf(l, p.x - pr); t = minOf(t, p.y - pr)
@@ -563,9 +563,12 @@ internal object SketchCodec {
 
     private const val GROUP_STYLE = 0x4352514D
 
+    /** Strokes may carry a Brush Studio brush definition. */
+    private const val CUSTOM_BRUSHES = 0x4352514E
+
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..GROUP_STYLE)
+        require(signature == LEGACY || signature in LAYERED..CUSTOM_BRUSHES)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -588,7 +591,8 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasGroupStyle = sketch.layers.any { it.group?.isolated == true }
+        val hasCustom = sketch.layers.any { l -> l.strokes.any { it.recipe.custom != null } || l.mask?.any { it.recipe.custom != null } == true }
+        val hasGroupStyle = hasCustom || sketch.layers.any { it.group?.isolated == true }
         val hasGroups = hasGroupStyle || sketch.layers.any { it.group != null }
         val hasReference = hasGroups || sketch.layers.any { it.reference }
         val hasBlend = hasReference || sketch.layers.any { it.blend != LayerBlend.NORMAL }
@@ -604,6 +608,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasCustom -> CUSTOM_BRUSHES
             hasGroupStyle -> GROUP_STYLE
             hasGroups -> LAYER_GROUPS
             hasReference -> REFERENCE_LAYER
@@ -673,12 +678,17 @@ internal object SketchCodec {
                     out.writeByte(stroke.recipe.spacing)
                     out.writeByte(stroke.recipe.pressure)
                 }
+                if (hasCustom) {
+                    val custom = stroke.recipe.custom
+                    out.writeBoolean(custom != null)
+                    custom?.write(out)
+                }
                 out.writeInt(stroke.points.size)
                 for (dot in stroke.points) {
                     out.writeFloat(dot.x)
                     out.writeFloat(dot.y)
                     out.writeFloat(dot.radius)
-                    if (hasTips) out.writeFloat(if (stroke.tip.hasGrain) dot.force else 1f)
+                    if (hasTips) out.writeFloat(if (stroke.recipe.usesForce(stroke.tip)) dot.force else 1f)
                 }
             }
         }
@@ -721,7 +731,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -733,7 +743,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasGroupStyle = signature == GROUP_STYLE
+        val hasCustom = signature == CUSTOM_BRUSHES
+        val hasGroupStyle = signature == GROUP_STYLE || hasCustom
         val hasGroups = signature == LAYER_GROUPS || hasGroupStyle
         val hasReference = signature == REFERENCE_LAYER || hasGroups
         val hasPhotoLayers = signature == PHOTO_LAYER || signature == BLEND_MODES || hasReference
@@ -754,7 +765,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -802,8 +813,12 @@ internal object SketchCodec {
                 require(!locked || !erase)
                 val tip = if (hasTips) requireNotNull(BrushTip.fromId(input.readUnsignedByte()))
                     else BrushTip.CLASSIC
-                val recipe = if (hasRecipes) BrushRecipe(input.readUnsignedByte(), input.readUnsignedByte(),
+                var recipe = if (hasRecipes) BrushRecipe(input.readUnsignedByte(), input.readUnsignedByte(),
                     input.readUnsignedByte()) else BrushRecipe.BASE
+                if (hasCustom && input.readBoolean()) {
+                    require(tip.def != null)
+                    recipe = recipe.copy(custom = LibraryBrush.read(input))
+                }
                 require(recipe.valid() && (!erase || (tip == BrushTip.CLASSIC && recipe == BrushRecipe.BASE)))
                 require(tip != BrushTip.CLASSIC || recipe == BrushRecipe.BASE)
                 if ((signature == OPACITY || hasTips) && !erase) require(color ushr 24 > 0)
@@ -817,7 +832,7 @@ internal object SketchCodec {
                     val radius = input.readFloat()
                     require(abs(x) <= 32768f && abs(y) <= 32768f && radius in 0.01f..512f)
                     val force = if (hasTips) input.readFloat() else 1f
-                    require(force in 0f..1f && (tip.hasGrain || force == 1f))
+                    require(force in 0f..1f && (recipe.usesForce(tip) || force == 1f))
                     Dot(x, y, radius, force)
                 }
                 Stroke(points, color, erase, tip, recipe = recipe, alphaLocked = locked)

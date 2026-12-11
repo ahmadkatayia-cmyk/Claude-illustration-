@@ -121,7 +121,7 @@ internal class BrushTrial(context: Context, private val tip: BrushTip, private v
     private fun stylize(p: Sample): Dot {
         val force = if (p.pen) curve.map(p.force) else p.force
         return Dot(p.x, p.y, settings.radius(force, p.pen, false, tip, recipe),
-            if (p.pen) recipe.grainForce(force) else 1f)
+            if (p.pen && recipe.usesForce(tip)) recipe.grainForce(force) else 1f)
     }
 
     private fun render(canvas: Canvas, points: List<Sample>) {
