@@ -860,3 +860,26 @@ internal fun bilinear(src: IntArray, w: Int, h: Int, x: Float, y: Float): Int {
     }
     return out
 }
+
+
+/** Pencil mode: [effect] becomes original + (effect − original) × mask alpha, per pixel. */
+internal fun blendByMask(original: IntArray, effect: IntArray, mask: IntArray) {
+    parallelRows(effect.size) { i0, i1 ->
+        for (i in i0 until i1) {
+            val m = mask[i] ushr 24
+            if (m == 255) continue
+            val o = original[i]
+            if (m == 0) { effect[i] = o; continue }
+            val e = effect[i]
+            var out = 0
+            var shift = 0
+            while (shift <= 24) {
+                val a = (o ushr shift) and 255
+                val b = (e ushr shift) and 255
+                out = out or (((a * (255 - m) + b * m + 127) / 255) shl shift)
+                shift += 8
+            }
+            effect[i] = out
+        }
+    }
+}

@@ -989,6 +989,43 @@ class MainActivity : Activity() {
                 adjustMain = null
             }
         }
+        if (kind != AdjustKind.LIQUIFY) {
+            // Layer: the whole layer. Pencil: paint where the adjustment applies.
+            val modeRow = row()
+            val pencilRow = row().apply { visibility = View.GONE }
+            val brushTitle = label("Pencil size · 35%").apply { textSize = 12f; visibility = View.GONE }
+            val brush = SeekBar(this).apply {
+                max = 100
+                progress = 35
+                visibility = View.GONE
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(b: SeekBar) = Unit
+                    override fun onStopTrackingTouch(b: SeekBar) = Unit
+                    override fun onProgressChanged(b: SeekBar, value: Int, fromUser: Boolean) {
+                        brushTitle.text = "Pencil size · $value%"
+                        drawing.setPencilSize(value.toFloat())
+                    }
+                })
+            }
+            drawing.setPencilSize(35f)
+            lateinit var layerButton: Button
+            lateinit var pencilButton: Button
+            fun pick(pencil: Boolean) {
+                drawing.setAdjustPencil(pencil)
+                layerButton.alpha = if (pencil) .55f else 1f
+                pencilButton.alpha = if (pencil) 1f else .55f
+                val shown = if (pencil) View.VISIBLE else View.GONE
+                pencilRow.visibility = shown; brushTitle.visibility = shown; brush.visibility = shown
+                status.text = if (pencil) "${kind.label} · Pencil: paint where it applies" else "${kind.label} · whole layer"
+            }
+            layerButton = button(modeRow, "Layer") { pick(false) }
+            pencilButton = button(modeRow, "Pencil") { pick(true) }.also { it.alpha = .55f }
+            button(pencilRow, "Clear painting") { drawing.clearPencil() }
+            panel.addView(modeRow, 0)
+            panel.addView(brushTitle, 1)
+            panel.addView(brush, 2, LinearLayout.LayoutParams(-1, dp(36)))
+            panel.addView(pencilRow, 3)
+        }
         val buttons = row()
         button(buttons, "Reset") {
             sliders.forEach { (bar, min) -> bar.progress = -min }

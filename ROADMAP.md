@@ -73,7 +73,7 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 | 13 | Chromatic Aberration | filter | Perspective (focal point) or Displace, amount, transparency, falloff | ✅ 0.49 |
 | 14 | Liquify | warp | Push, Twirl right/left, Pinch, Expand, Crystals, Edge, Reconstruct, Adjust, Reset; size, pressure, distortion, momentum | ✅ 0.50: Push, Twirl ↻/↺, Pinch, Expand, Reconstruct; Size, Pressure (Crystals, Edge, Adjust, Momentum later) |
 | 15 | Clone | paint | source point, any brush | ⬜ |
-| — | Pencil mode | all except Liquify and Clone | paint the adjustment on with the S Pen instead of the whole layer | ⬜ |
+| — | Pencil mode | all except Liquify and Clone | paint the adjustment on with the S Pen instead of the whole layer | 🟡 0.51 |
 
 Apply timing, Note 9, 3840×2160 (0.49.3): Halftone 1586 ms (layer 597, effect 388 — was 1523 — png 462);
 Noise 1049 ms with the layer pixels reused (effect 333, png 457). Effects run on all cores, PNG in parallel slices.

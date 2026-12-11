@@ -24,6 +24,7 @@ import java.util.zip.ZipEntry
 import java.io.ByteArrayOutputStream
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.BlurMaskFilter
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
@@ -2873,6 +2874,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var preview: Bitmap? = null
         var filter: ColorMatrixColorFilter? = null
         var comparing = false
+        var pencil = false
+        var pencilMask: Bitmap? = null
+        var pencilPainted = false
         @Volatile var token = 0
         @Volatile var cancelled = false
     }
@@ -3212,18 +3216,101 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun drawAdjusted(canvas: Canvas, a: AdjustSession, alpha: Int, clipped: Boolean) {
-        val bitmap = if (a.comparing) a.base else a.preview ?: a.base
-        adjustPaint.colorFilter = if (a.comparing || a.kind != AdjustKind.HSL) null else a.filter
-        adjustPaint.alpha = alpha
-        adjustPaint.xfermode = if (clipped) clipDisplayPaint.xfermode else null
-        val mask = currentMask
-        if (mask == null) { canvas.drawBitmap(bitmap, null, displayBounds, adjustPaint); return }
-        val saved = canvas.saveLayer(documentBounds, if (clipped) clipDisplayPaint.apply { this.alpha = alpha } else null)
-        adjustPaint.xfermode = null
-        adjustPaint.alpha = if (clipped) 255 else alpha
-        canvas.drawBitmap(bitmap, null, displayBounds, adjustPaint)
-        canvas.drawBitmap(mask.bitmap, null, displayBounds, maskDisplayPaint)
+        adjustLayerPaint.alpha = alpha
+        adjustLayerPaint.xfermode = if (clipped) clipDisplayPaint.xfermode else null
+        val saved = canvas.saveLayer(documentBounds, adjustLayerPaint)
+        drawAdjustContent(canvas, a)
+        currentMask?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, maskDisplayPaint) }
         canvas.restoreToCount(saved)
+    }
+
+    private val adjustLayerPaint = Paint()
+    private val pencilMaskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+
+    /** The layer as adjusted; in Pencil mode the adjustment shows only where it was painted. */
+    private fun drawAdjustContent(canvas: Canvas, a: AdjustSession) {
+        adjustPaint.alpha = 255
+        adjustPaint.xfermode = null
+        if (a.comparing) {
+            adjustPaint.colorFilter = null
+            canvas.drawBitmap(a.base, null, displayBounds, adjustPaint)
+            return
+        }
+        val effect = a.preview ?: a.base
+        val filter = if (a.kind == AdjustKind.HSL) a.filter else null
+        val mask = a.pencilMask
+        if (!a.pencil || mask == null) {
+            adjustPaint.colorFilter = filter
+            canvas.drawBitmap(effect, null, displayBounds, adjustPaint)
+            return
+        }
+        adjustPaint.colorFilter = null
+        canvas.drawBitmap(a.base, null, displayBounds, adjustPaint)
+        val saved = canvas.saveLayer(documentBounds, null)
+        adjustPaint.colorFilter = filter
+        canvas.drawBitmap(effect, null, displayBounds, adjustPaint)
+        canvas.drawBitmap(mask, null, displayBounds, pencilMaskPaint)
+        canvas.restoreToCount(saved)
+    }
+
+    // ---- Pencil mode: paint where the adjustment applies. ----
+    private var pencilSize = 35f
+    private var pencilDown = false
+    private var pencilLastX = 0f
+    private var pencilLastY = 0f
+    private val pencilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+    }
+
+    /** Switch between the whole layer and painting the adjustment on. */
+    fun setAdjustPencil(on: Boolean) {
+        val a = adjust ?: return
+        if (a.kind == AdjustKind.LIQUIFY) return
+        a.pencil = on
+        if (on && a.pencilMask == null) {
+            a.pencilMask = try { Bitmap.createBitmap(a.base.width, a.base.height, Bitmap.Config.ALPHA_8) } catch (_: OutOfMemoryError) { null }
+        }
+        invalidate()
+    }
+
+    fun setPencilSize(size: Float) { pencilSize = size }
+
+    fun clearPencil() {
+        val a = adjust ?: return
+        a.pencilMask?.eraseColor(Color.TRANSPARENT)
+        a.pencilPainted = false
+        invalidate()
+    }
+
+    private fun pencilTouch(a: AdjustSession, event: MotionEvent) {
+        val mask = a.pencilMask ?: return
+        val ratio = a.base.width / docWidth
+        val bx = viewport.documentX(event.x, event.y) * ratio
+        val by = viewport.documentY(event.x, event.y) * ratio
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { pencilDown = true; pencilLastX = bx; pencilLastY = by }
+            MotionEvent.ACTION_MOVE -> if (!pencilDown) return
+            else -> { pencilDown = false; return }
+        }
+        val pressure = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) pressureCurve.map(event.pressure).coerceIn(.15f, 1f) else 1f
+        val t = (pencilSize / 100f).coerceIn(0f, 1f)
+        val width = maxOf(docWidth, docHeight) * (.004f + .1f * t * t) * ratio * 2f * pressure
+        pencilPaint.strokeWidth = width
+        pencilPaint.maskFilter = if (width > 6f) BlurMaskFilter(width * .25f, BlurMaskFilter.Blur.NORMAL) else null
+        val c = Canvas(mask)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            pencilPaint.style = Paint.Style.FILL
+            c.drawCircle(bx, by, width / 2f, pencilPaint)
+            pencilPaint.style = Paint.Style.STROKE
+        } else c.drawLine(pencilLastX, pencilLastY, bx, by, pencilPaint)
+        pencilLastX = bx; pencilLastY = by
+        a.pencilPainted = true
+        invalidate()
     }
 
     fun cancelAdjust() {
@@ -3232,6 +3319,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         a.cancelled = true
         adjust = null
         a.preview?.recycle()
+        a.pencilMask?.recycle()
         liquifySource = null
         liquifyPixels = null
         bakingPaused = false
@@ -3246,7 +3334,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val a = adjust ?: return done("")
         if (adjustBusy) return
         val params = a.params
-        if (adjustIsIdentity(params)) { cancelAdjust(); return done("No change") }
+        if (adjustIsIdentity(params) || (a.pencil && !a.pencilPainted)) { cancelAdjust(); return done("No change") }
+        // Pencil mode: the painted area, scaled to the full canvas on the worker.
+        val pencilMask = if (a.pencil) a.pencilMask?.copy(Bitmap.Config.ALPHA_8, false) else null
         adjustBusy = true
         val w = docWidth.toInt()
         val h = docHeight.toInt()
@@ -3267,7 +3357,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.HALFTONE -> "Halftone ${params.amount.roundToInt()}%"
             AdjustKind.CHROMATIC -> "Chromatic Aberration ${params.amount.roundToInt()}%"
             AdjustKind.LIQUIFY -> "Liquify"
-        }
+        } + if (a.pencil) " (Pencil)" else ""
         // The full-size pixels left by the last adjustment or fill on this layer, if still current.
         val cached = fillPixels?.takeIf { it.strokes === a.source.strokes && it.image === a.source.image && it.pixels.size == w * h }
         var resultPixels: IntArray? = null
@@ -3282,12 +3372,23 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         isolated = it, documentWidth = w, documentHeight = h)
                 }
                 renderMs = SystemClock.uptimeMillis() - started
-                val result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
+                val original = if (pencilMask != null) IntArray(w * h).also { layerPixels.getPixels(it, 0, w, 0, 0, w, h) } else null
+                var result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
                     if (it !== layerPixels) layerPixels.recycle()
                 }
-                effectMs = SystemClock.uptimeMillis() - started - renderMs
                 val px = IntArray(w * h)
                 result.getPixels(px, 0, w, 0, 0, w, h)
+                if (pencilMask != null && original != null) {
+                    val full = Bitmap.createScaledBitmap(pencilMask, w, h, true)
+                    pencilMask.recycle()
+                    val m = IntArray(w * h)
+                    full.getPixels(m, 0, w, 0, 0, w, h)
+                    full.recycle()
+                    blendByMask(original, px, m)
+                    if (!result.isMutable) result = result.copy(Bitmap.Config.ARGB_8888, true).also { result.recycle() }
+                    result.setPixels(px, 0, w, 0, 0, w, h)
+                }
+                effectMs = SystemClock.uptimeMillis() - started - renderMs
                 raster = if (result.width == rasterW && result.height == rasterH) result
                     else Bitmap.createScaledBitmap(result, rasterW, rasterH, true).also { result.recycle() }
                 val pngStart = SystemClock.uptimeMillis()
@@ -3332,6 +3433,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** While adjusting: one finger slides the main value or, held still, shows the original. */
     private fun adjustTouch(event: MotionEvent): Boolean? {
         val session = adjust
+        if (session != null && session.pencil) {
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) { pencilDown = false; return null }
+            if (!adjustBusy) pencilTouch(session, event)
+            return true
+        }
         if (session != null && session.kind == AdjustKind.LIQUIFY) {
             if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) { liquifyDown = false; return null }
             if (!adjustBusy) liquifyTouch(session, event)
