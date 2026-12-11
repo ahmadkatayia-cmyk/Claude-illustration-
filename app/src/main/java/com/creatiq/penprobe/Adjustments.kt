@@ -39,7 +39,8 @@ internal enum class AdjustKind(val label: String) {
     GLITCH("Glitch"),
     HALFTONE("Halftone"),
     CHROMATIC("Aberration"),
-    LIQUIFY("Liquify")
+    LIQUIFY("Liquify"),
+    CLONE("Clone")
 }
 
 /** Everything an adjustment needs, copied so the background work never sees later slider moves. */
@@ -63,7 +64,9 @@ internal data class AdjustParams(
     val p1: Float = 50f, val p2: Float = 50f, val p3: Float = 50f,
     val seed: Int = 1,
     /** Liquify: the warp painted so far. */
-    val liquify: LiquifyField? = null
+    val liquify: LiquifyField? = null,
+    /** Clone: where painted pixels are copied from, relative to where they land (document pixels). */
+    val cloneDx: Float = 0f, val cloneDy: Float = 0f
 )
 
 /**

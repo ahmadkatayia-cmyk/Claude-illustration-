@@ -189,6 +189,17 @@ internal class AdjustTile(context: android.content.Context, val kind: AdjustKind
                 }
                 canvas.drawPath(path, paint)
             }
+            AdjustKind.CLONE -> {
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 2.2f * d
+                canvas.drawCircle(cx - s * .35f, cy - s * .3f, s * .5f, paint)
+                paint.style = android.graphics.Paint.Style.FILL
+                canvas.drawCircle(cx + s * .4f, cy + s * .35f, s * .5f, paint)
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 1.6f * d
+                canvas.drawLine(cx - s * .35f, cy - s * .9f, cx - s * .35f, cy + s * .3f, paint)
+                canvas.drawLine(cx - s * .95f, cy - s * .3f, cx + s * .25f, cy - s * .3f, paint)
+            }
             AdjustKind.BLUR -> {
                 paint.style = android.graphics.Paint.Style.FILL
                 paint.shader = android.graphics.LinearGradient(cx - s, cy - s, cx + s, cy + s,

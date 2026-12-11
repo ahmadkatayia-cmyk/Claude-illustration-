@@ -943,6 +943,7 @@ class MainActivity : Activity() {
                 curvesReset = { mode = 0; seed = 1; cx = .5f; cy = .5f; angle = 0f; update() }
                 adjustMain = amount
             }
+            AdjustKind.CLONE -> { adjustMain = null; curvesReset = { drawing.clearPencil() } }
             AdjustKind.LIQUIFY -> {
                 var mode = LiquifyMode.PUSH
                 lateinit var size: SeekBar
@@ -1021,10 +1022,28 @@ class MainActivity : Activity() {
             layerButton = button(modeRow, "Layer") { pick(false) }
             pencilButton = button(modeRow, "Pencil") { pick(true) }.also { it.alpha = .55f }
             button(pencilRow, "Clear painting") { drawing.clearPencil() }
-            panel.addView(modeRow, 0)
-            panel.addView(brushTitle, 1)
-            panel.addView(brush, 2, LinearLayout.LayoutParams(-1, dp(36)))
-            panel.addView(pencilRow, 3)
+            if (kind == AdjustKind.CLONE) {
+                // Clone is always painted: no Layer/Pencil choice.
+                brushTitle.text = "Brush size · 35%"
+                pencilRow.visibility = View.VISIBLE; brushTitle.visibility = View.VISIBLE; brush.visibility = View.VISIBLE
+                panel.addView(brushTitle, 0)
+                panel.addView(brush, 1, LinearLayout.LayoutParams(-1, dp(36)))
+                panel.addView(pencilRow, 2)
+                drawing.cloneNewSource = { x, y ->
+                    status.text = "Applying the clone, then the new source…"
+                    applyAdjust {
+                        if (adjustDock != null) {
+                            chooseAdjust(AdjustKind.CLONE)
+                            drawing.setCloneSource(x, y)
+                        }
+                    }
+                }
+            } else {
+                panel.addView(modeRow, 0)
+                panel.addView(brushTitle, 1)
+                panel.addView(brush, 2, LinearLayout.LayoutParams(-1, dp(36)))
+                panel.addView(pencilRow, 3)
+            }
         }
         val buttons = row()
         button(buttons, "Reset") {
@@ -1048,6 +1067,7 @@ class MainActivity : Activity() {
             AdjustKind.GRADIENT -> "Tap the bar to add a stop · drag a stop down to remove it · hold the canvas to compare"
             AdjustKind.CHROMATIC -> "Perspective: tap the canvas to place the focal point · slide to change the amount · hold to compare"
             AdjustKind.LIQUIFY -> "Paint on the canvas with the pen or a finger · two fingers move the canvas · Reset undoes the warp"
+            AdjustKind.CLONE -> "Tap (or hold) to set the source, then paint elsewhere to copy it · hold again for a new source"
             AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
             else -> "Slide across the canvas to change the amount · hold to compare"
         }).apply {

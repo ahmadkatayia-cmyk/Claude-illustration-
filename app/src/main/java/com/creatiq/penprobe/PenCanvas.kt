@@ -30,6 +30,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Path
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Shader
@@ -708,6 +709,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             drawLayerStack(canvas, stack, alpha)
             drawDropPreview(canvas)
             drawAdjustFocus(canvas)
+            drawCloneMarks(canvas)
             drawMarquee(canvas)
             canvas.restore()
             drawTransformHandles(canvas)
@@ -741,6 +743,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         aboveStack?.let { drawStack(canvas, it) } ?: high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
         drawDropPreview(canvas)
         drawAdjustFocus(canvas)
+        drawCloneMarks(canvas)
         drawMarquee(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
@@ -2908,6 +2911,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val base = current?.bitmap ?: return "The canvas is not ready"
         adjust = AdjustSession(kind, state.active, state.layer, base)
         if (kind == AdjustKind.LIQUIFY) startLiquify(adjust!!)
+        if (kind == AdjustKind.CLONE) {
+            adjust!!.pencil = true
+            adjust!!.pencilMask = try { Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ALPHA_8) } catch (_: OutOfMemoryError) { null }
+            cloneSource = null
+            cloneLocked = false
+        }
         bakingPaused = true
         invalidate()
         return null
@@ -2954,6 +2963,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         AdjustKind.PERSPECTIVE -> p.amount <= 0f
         AdjustKind.NOISE, AdjustKind.BLOOM, AdjustKind.GLITCH, AdjustKind.HALFTONE, AdjustKind.CHROMATIC -> p.amount <= 0f
         AdjustKind.LIQUIFY -> p.liquify?.touched != true
+        AdjustKind.CLONE -> false
     }
 
     private val longestSide get() = maxOf(docWidth, docHeight)
@@ -3064,6 +3074,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         AdjustKind.CHROMATIC -> pixelOp(source, 1, keepAlpha) { px, w, h ->
             chromatic(px, w, h, p.mode, longestSide * .025f * (p.amount / 100f) * scale, p.angle, p.centerX * w, p.centerY * h); true
+        }
+        AdjustKind.CLONE -> Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
+            // What lands at a point is what is at the source offset from it.
+            Canvas(it).drawBitmap(source, -p.cloneDx * scale, -p.cloneDy * scale, Paint(Paint.FILTER_BITMAP_FLAG))
         }
         AdjustKind.LIQUIFY -> p.liquify?.let { field ->
             pixelOp(source, 1, false) { px, w, h -> field.warp(px, w, h, keepAlpha); true }
@@ -3270,7 +3284,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** Switch between the whole layer and painting the adjustment on. */
     fun setAdjustPencil(on: Boolean) {
         val a = adjust ?: return
-        if (a.kind == AdjustKind.LIQUIFY) return
+        if (a.kind == AdjustKind.LIQUIFY || a.kind == AdjustKind.CLONE) return
         a.pencil = on
         if (on && a.pencilMask == null) {
             a.pencilMask = try { Bitmap.createBitmap(a.base.width, a.base.height, Bitmap.Config.ALPHA_8) } catch (_: OutOfMemoryError) { null }
@@ -3285,6 +3299,104 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         a.pencilMask?.eraseColor(Color.TRANSPARENT)
         a.pencilPainted = false
         invalidate()
+    }
+
+    // ---- Clone: hold to set the source; painting copies from it, keeping the same offset (aligned). ----
+    /** The source point in document pixels, or null before it is set. */
+    private var cloneSource: PointF? = null
+    private var cloneLocked = false
+    private var cloneDownX = 0f
+    private var cloneDownY = 0f
+    private var clonePainting = false
+    private var cloneHoldPending = false
+    /** Asked to set a new source after painting: the activity applies what was painted first. */
+    var cloneNewSource: (Float, Float) -> Unit = { _, _ -> }
+    private val cloneHold = Runnable {
+        cloneHoldPending = false
+        val a = adjust ?: return@Runnable
+        if (a.kind != AdjustKind.CLONE || clonePainting) return@Runnable
+        val x = viewport.documentX(cloneDownX, cloneDownY)
+        val y = viewport.documentY(cloneDownX, cloneDownY)
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        if (a.pencilPainted) { cloneNewSource(x, y); return@Runnable }
+        cloneSource = PointF(x, y)
+        cloneLocked = false
+        invalidate()
+    }
+
+    /** Start a new Clone with its source already placed (after applying the last one). */
+    fun setCloneSource(x: Float, y: Float) {
+        cloneSource = PointF(x, y)
+        cloneLocked = false
+        invalidate()
+    }
+
+    private fun cloneTouch(a: AdjustSession, event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cloneDownX = event.x; cloneDownY = event.y
+                clonePainting = false
+                cloneHoldPending = true
+                postDelayed(cloneHold, HOLD_TO_PICK_MS)
+                return
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!clonePainting) {
+                    if (hypot(event.x - cloneDownX, event.y - cloneDownY) < 8f * density) return
+                    removeCallbacks(cloneHold)
+                    cloneHoldPending = false
+                    val source = cloneSource ?: return
+                    clonePainting = true
+                    if (!cloneLocked) {
+                        // Aligned: the first stroke fixes the offset between source and brush.
+                        val x = viewport.documentX(cloneDownX, cloneDownY)
+                        val y = viewport.documentY(cloneDownX, cloneDownY)
+                        a.params = a.params.copy(cloneDx = source.x - x, cloneDy = source.y - y)
+                        a.preview?.recycle()
+                        a.preview = processAdjust(a.base, a.params, a.base.width / docWidth, false) { false }
+                        cloneLocked = true
+                    }
+                    val down = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_DOWN; setLocation(cloneDownX, cloneDownY) }
+                    pencilTouch(a, down)
+                    down.recycle()
+                }
+                pencilTouch(a, event)
+            }
+            else -> {
+                removeCallbacks(cloneHold)
+                if (cloneHoldPending && cloneSource == null && event.actionMasked == MotionEvent.ACTION_UP) {
+                    // The first tap places the source.
+                    cloneSource = PointF(viewport.documentX(event.x, event.y), viewport.documentY(event.x, event.y))
+                    invalidate()
+                }
+                cloneHoldPending = false
+                if (clonePainting) pencilTouch(a, event)
+                clonePainting = false
+            }
+        }
+    }
+
+    private fun drawCloneMarks(canvas: Canvas) {
+        val a = adjust ?: return
+        if (a.kind != AdjustKind.CLONE || a.comparing) return
+        val source = cloneSource ?: return
+        val r = 16f * density / scale
+        fun ring(x: Float, y: Float, cross: Boolean) {
+            adjustFocusPaint.strokeWidth = 3f * density / scale
+            adjustFocusPaint.color = 0xcc000000.toInt()
+            canvas.drawCircle(x, y, r, adjustFocusPaint)
+            adjustFocusPaint.strokeWidth = 1.5f * density / scale
+            adjustFocusPaint.color = 0xffffffff.toInt()
+            canvas.drawCircle(x, y, r, adjustFocusPaint)
+            if (cross) {
+                canvas.drawLine(x - r * 1.6f, y, x + r * 1.6f, y, adjustFocusPaint)
+                canvas.drawLine(x, y - r * 1.6f, x, y + r * 1.6f, adjustFocusPaint)
+            }
+        }
+        if (clonePainting && cloneLocked) {
+            val ratio = a.base.width / docWidth
+            ring(pencilLastX / ratio + a.params.cloneDx, pencilLastY / ratio + a.params.cloneDy, true)
+        } else ring(source.x, source.y, true)
     }
 
     private fun pencilTouch(a: AdjustSession, event: MotionEvent) {
@@ -3357,7 +3469,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.HALFTONE -> "Halftone ${params.amount.roundToInt()}%"
             AdjustKind.CHROMATIC -> "Chromatic Aberration ${params.amount.roundToInt()}%"
             AdjustKind.LIQUIFY -> "Liquify"
-        } + if (a.pencil) " (Pencil)" else ""
+            AdjustKind.CLONE -> "Clone"
+        } + if (a.pencil && a.kind != AdjustKind.CLONE) " (Pencil)" else ""
         // The full-size pixels left by the last adjustment or fill on this layer, if still current.
         val cached = fillPixels?.takeIf { it.strokes === a.source.strokes && it.image === a.source.image && it.pixels.size == w * h }
         var resultPixels: IntArray? = null
@@ -3433,6 +3546,13 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** While adjusting: one finger slides the main value or, held still, shows the original. */
     private fun adjustTouch(event: MotionEvent): Boolean? {
         val session = adjust
+        if (session != null && session.kind == AdjustKind.CLONE) {
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                removeCallbacks(cloneHold); pencilDown = false; clonePainting = false; return null
+            }
+            if (!adjustBusy) cloneTouch(session, event)
+            return true
+        }
         if (session != null && session.pencil) {
             if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) { pencilDown = false; return null }
             if (!adjustBusy) pencilTouch(session, event)
