@@ -588,65 +588,100 @@ internal fun glitch(px: IntArray, w: Int, h: Int, mode: Int, amount: Float, bloc
     } }
 }
 
+/**
+ * One halftone screen: a dot grid at an angle, with every cell's dot radius (and color) worked out once
+ * from the cell's center, so each pixel only measures its distance to the dot.
+ */
+private class DotGrid(angle: Float, private val size: Float, w: Int, h: Int, src: IntArray, ink: (Int) -> Float) {
+    private val c = cos(angle)
+    private val s = sin(angle)
+    private val u0: Int
+    private val v0: Int
+    private val nv: Int
+    val radius: FloatArray
+    val color: IntArray
+
+    init {
+        val us = floatArrayOf(0f, w * c, h * s, w * c + h * s).map { it / size }
+        val vs = floatArrayOf(0f, -w * s, h * c, -w * s + h * c).map { it / size }
+        u0 = kotlin.math.floor(us.minOrNull()!!).toInt() - 1
+        v0 = kotlin.math.floor(vs.minOrNull()!!).toInt() - 1
+        val nu = kotlin.math.ceil(us.maxOrNull()!!).toInt() + 2 - u0
+        nv = kotlin.math.ceil(vs.maxOrNull()!!).toInt() + 2 - v0
+        radius = FloatArray(nu * nv)
+        color = IntArray(nu * nv)
+        for (iu in 0 until nu) for (iv in 0 until nv) {
+            val cu = iu + u0 + .5f
+            val cv = iv + v0 + .5f
+            val x = ((cu * c - cv * s) * size).roundToInt().coerceIn(0, w - 1)
+            val y = ((cu * s + cv * c) * size).roundToInt().coerceIn(0, h - 1)
+            val sample = src[y * w + x]
+            radius[iu * nv + iv] = sqrt(ink(sample).coerceIn(0f, 1f)) * .7071f
+            color[iu * nv + iv] = sample
+        }
+    }
+
+    /** Ink coverage 0..1 at pixel (x, y), anti-aliased. */
+    fun cover(x: Int, y: Int): Float {
+        val u = (x * c + y * s) / size
+        val v = (-x * s + y * c) / size
+        val iu = kotlin.math.floor(u).toInt()
+        val iv = kotlin.math.floor(v).toInt()
+        val du = u - iu - .5f
+        val dv = v - iv - .5f
+        return ((radius[(iu - u0) * nv + (iv - v0)] - sqrt(du * du + dv * dv)) * size + .5f).coerceIn(0f, 1f)
+    }
+
+    /** The color at the center of the cell holding pixel (x, y). */
+    fun colorAt(x: Int, y: Int): Int {
+        val iu = kotlin.math.floor((x * c + y * s) / size).toInt()
+        val iv = kotlin.math.floor((-x * s + y * c) / size).toInt()
+        return color[(iu - u0) * nv + (iv - v0)]
+    }
+}
+
+private fun luma(q: Int) = (((q shr 16) and 255) * 54 + ((q shr 8) and 255) * 183 + (q and 255) * 19 shr 8) / 255f
+
 /** Halftone in place: 0 Full Color (CMY dots), 1 Screen Print (colored dots), 2 Newspaper (black dots). */
 internal fun halftone(px: IntArray, w: Int, h: Int, mode: Int, cell: Float, mix: Float) {
     val k = mix.coerceIn(0f, 1f)
     if (k <= 0f) return
     val size = cell.coerceAtLeast(3f)
     val src = px.copyOf()
-    fun sample(x: Float, y: Float) = src[y.roundToInt().coerceIn(0, h - 1) * w + x.roundToInt().coerceIn(0, w - 1)]
-    // Coverage 0..1 of a dot grid at [angle] for a value [of] (0 = no ink, 1 = full) read at the cell's center.
-    val trig = HashMap<Float, FloatArray>()
-    for (ang in floatArrayOf(0f, .2618f, 1.309f, .7854f)) trig[ang] = floatArrayOf(cos(ang), sin(ang))
-    fun cover(x: Int, y: Int, angle: Float, of: (Int) -> Float): Float {
-        val t = trig.getValue(angle)
-        val c = t[0]; val s = t[1]
-        val u = (x * c + y * s) / size
-        val v = (-x * s + y * c) / size
-        val cu = kotlin.math.floor(u) + .5f
-        val cv = kotlin.math.floor(v) + .5f
-        val ink = of(sample((cu * c - cv * s) * size, (cu * s + cv * c) * size))
-        val r = sqrt(ink) * .7071f
-        val dist = kotlin.math.hypot(u - cu, v - cv)
-        return ((r - dist) * size + .5f).coerceIn(0f, 1f)
+    val grids = when (mode) {
+        0 -> listOf(
+            DotGrid(.2618f, size, w, h, src) { 1f - ((it shr 16) and 255) / 255f },
+            DotGrid(1.309f, size, w, h, src) { 1f - ((it shr 8) and 255) / 255f },
+            DotGrid(0f, size, w, h, src) { 1f - (it and 255) / 255f })
+        1 -> listOf(DotGrid(.7854f, size, w, h, src) { (1f - luma(it)) * .85f + .15f })
+        else -> listOf(DotGrid(.7854f, size, w, h, src) { 1f - luma(it) })
     }
-    parallelRows(h) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
-        val i = y * w + x
-        val c = src[i]
-        if (c ushr 24 == 0) continue
-        val out = when (mode) {
-            0 -> {
-                val cc = cover(x, y, .2618f) { 1f - ((it shr 16) and 255) / 255f }
-                val mm = cover(x, y, 1.309f) { 1f - ((it shr 8) and 255) / 255f }
-                val yy = cover(x, y, 0f) { 1f - (it and 255) / 255f }
-                floatArrayOf(255 * (1 - cc), 255 * (1 - mm), 255 * (1 - yy))
-            }
-            1 -> {
-                val ang = .7854f
-                val cs = .70710677f; val sn = .70710677f
-                val u = (x * cs + y * sn) / size; val v = (-x * sn + y * cs) / size
-                val center = sample(((kotlin.math.floor(u) + .5f) * cs - (kotlin.math.floor(v) + .5f) * sn) * size,
-                    ((kotlin.math.floor(u) + .5f) * sn + (kotlin.math.floor(v) + .5f) * cs) * size)
-                val cov = cover(x, y, ang) { q ->
-                    (1f - (((q shr 16) and 255) * 54 + ((q shr 8) and 255) * 183 + (q and 255) * 19 shr 8) / 255f) * .85f + .15f
+    parallelRows(h) { y0, y1 ->
+        val mine = grids
+        for (y in y0 until y1) for (x in 0 until w) {
+            val i = y * w + x
+            val c = src[i]
+            if (c ushr 24 == 0) continue
+            val r: Float; val g: Float; val b: Float
+            when (mode) {
+                0 -> { r = 255 * (1 - mine[0].cover(x, y)); g = 255 * (1 - mine[1].cover(x, y)); b = 255 * (1 - mine[2].cover(x, y)) }
+                1 -> {
+                    val grid = mine[0]
+                    val cov = grid.cover(x, y)
+                    val center = grid.colorAt(x, y)
+                    r = 255 + (((center shr 16) and 255) - 255) * cov
+                    g = 255 + (((center shr 8) and 255) - 255) * cov
+                    b = 255 + ((center and 255) - 255) * cov
                 }
-                floatArrayOf(255 + (((center shr 16) and 255) - 255) * cov, 255 + (((center shr 8) and 255) - 255) * cov,
-                    255 + ((center and 255) - 255) * cov)
+                else -> { val v = 255 * (1 - mine[0].cover(x, y)) * .96f + 8; r = v; g = v; b = v * .94f }
             }
-            else -> {
-                val cov = cover(x, y, .7854f) { q ->
-                    1f - (((q shr 16) and 255) * 54 + ((q shr 8) and 255) * 183 + (q and 255) * 19 shr 8) / 255f
-                }
-                val v = 255 * (1 - cov) * .96f + 8
-                floatArrayOf(v, v, v * .94f)
+            fun ch(shift: Int, value: Float): Int {
+                val base = (c shr shift) and 255
+                return (base + (value - base) * k).roundToInt().coerceIn(0, 255)
             }
+            px[i] = (c and -0x1000000) or (ch(16, r) shl 16) or (ch(8, g) shl 8) or ch(0, b)
         }
-        fun ch(shift: Int, value: Float): Int {
-            val b = (c shr shift) and 255
-            return (b + (value - b) * k).roundToInt().coerceIn(0, 255)
-        }
-        px[i] = (c and -0x1000000) or (ch(16, out[0]) shl 16) or (ch(8, out[1]) shl 8) or ch(0, out[2])
-    } }
+    }
 }
 
 /**

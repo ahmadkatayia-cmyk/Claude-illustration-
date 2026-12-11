@@ -3171,14 +3171,19 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.HALFTONE -> "Halftone ${params.amount.roundToInt()}%"
             AdjustKind.CHROMATIC -> "Chromatic Aberration ${params.amount.roundToInt()}%"
         }
+        // The full-size pixels left by the last adjustment or fill on this layer, if still current.
+        val cached = fillPixels?.takeIf { it.strokes === a.source.strokes && it.image === a.source.image && it.pixels.size == w * h }
+        var resultPixels: IntArray? = null
         adjustExecutor.execute {
             val started = SystemClock.uptimeMillis()
             var raster: Bitmap? = null
             var renderMs = 0L; var effectMs = 0L; var pngMs = 0L
             val image = try {
-                val layerPixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                drawVectorLayer(Canvas(layerPixels), a.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
-                    isolated = layerPixels, documentWidth = w, documentHeight = h)
+                val layerPixels = if (cached != null) Bitmap.createBitmap(cached.pixels, w, h, Bitmap.Config.ARGB_8888)
+                else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    drawVectorLayer(Canvas(it), a.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+                        isolated = it, documentWidth = w, documentHeight = h)
+                }
                 renderMs = SystemClock.uptimeMillis() - started
                 val result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
                     if (it !== layerPixels) layerPixels.recycle()
@@ -3189,6 +3194,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 raster = if (result.width == rasterW && result.height == rasterH) result
                     else Bitmap.createScaledBitmap(result, rasterW, rasterH, true).also { result.recycle() }
                 val pngStart = SystemClock.uptimeMillis()
+                resultPixels = px
                 LayerImage(fastPng(px, w, h)).also { pngMs = SystemClock.uptimeMillis() - pngStart }
             } catch (_: OutOfMemoryError) { null }
             val ms = SystemClock.uptimeMillis() - started
@@ -3205,8 +3211,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                             if (ok) raster?.let { seedFillRaster(strokes, image, it) }
                         }
                     }
+                    resultPixels?.let { fillPixels = FillPixels(strokes, image, it) }
                     bakingPaused = false
-                    done("$label · $ms ms (layer $renderMs · effect $effectMs · png $pngMs · ${w}×$h · $cores cores)")
+                    done("$label · $ms ms (layer ${if (cached != null) "reused" else "$renderMs"} · effect $effectMs · png $pngMs · ${w}×$h · $cores cores)")
                 } else {
                     cancelAdjust()
                     done(if (image == null) "Not enough memory for this adjustment" else "The layer changed; nothing applied")
