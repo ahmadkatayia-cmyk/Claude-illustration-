@@ -3083,14 +3083,29 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         merging = true
         bakingPaused = true
         val started = SystemClock.uptimeMillis()
+        val rasterW = current?.bitmap?.width ?: 0
+        val rasterH = current?.bitmap?.height ?: 0
+        val docW = docWidth
+        val docH = docHeight
         mergeExecutor.execute {
+            var timing = ""
+            var raster: Bitmap? = null
             val image = try {
-                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val merged = renderMerged(render, docW, docH, w, h)
+                val bitmap = merged.bitmap
                 try {
-                    renderClippedProject(Sketch(docWidth, docHeight, render), bitmap, 1f, null, Color.TRANSPARENT)
+                    val t0 = SystemClock.uptimeMillis()
                     val px = IntArray(w * h)
                     bitmap.getPixels(px, 0, w, 0, 0, w, h)
-                    LayerImage(fastPng(px, w, h))
+                    val png = fastPng(px, w, h)
+                    val pngMs = SystemClock.uptimeMillis() - t0
+                    // The screen raster comes from these pixels, so the new layer shows without decoding.
+                    if (rasterW > 0 && rasterH > 0) raster = runCatching {
+                        if (rasterW == w && rasterH == h) bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        else Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
+                    }.getOrNull()
+                    timing = "decode ${merged.decodeMs} · draw ${merged.drawMs} · png $pngMs"
+                    LayerImage(png)
                 } finally { bitmap.recycle() }
             } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
             post {
@@ -3098,15 +3113,19 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 bakingPaused = false
                 val now = history.state.layers
                 val same = set.all { now.getOrNull(it) === state.layers[it] } && now.size == state.layers.size
-                if (image == null) return@post done("Not enough memory to merge these layers")
-                if (!same) return@post done("The layers changed; nothing merged")
-                val result = bottom.copy(image = image, strokes = emptyList(), mask = null, visible = true,
+                if (image == null) { raster?.recycle(); return@post done("Not enough memory to merge these layers") }
+                if (!same) { raster?.recycle(); return@post done("The layers changed; nothing merged") }
+                val strokes = emptyList<Stroke>()
+                val result = bottom.copy(image = image, strokes = strokes, mask = null, visible = true,
                     reference = sources.any { it.reference } && bottom.reference,
                     opacity = if (down) bottom.opacity else 100,
                     blend = if (down) bottom.blend else LayerBlend.NORMAL,
                     clipped = down && bottom.clipped)
-                val ok = historyStep { history.mergeLayers(set, result) }
-                done(if (ok) "Merged ${set.size} layers · ${SystemClock.uptimeMillis() - started} ms"
+                val ok = historyStep {
+                    history.mergeLayers(set, result).also { merged -> if (merged) raster?.let { seedFillRaster(strokes, image, it) } }
+                }
+                raster?.recycle()
+                done(if (ok) "Merged ${set.size} layers · ${SystemClock.uptimeMillis() - started} ms ($timing)"
                     else "These layers can't be merged (too much picture data)")
             }
         }
