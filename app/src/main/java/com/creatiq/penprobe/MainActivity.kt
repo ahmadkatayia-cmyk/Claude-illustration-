@@ -2090,10 +2090,12 @@ class MainActivity : Activity() {
     }
 
     private fun confirmStressBenchmark() {
-        val counts = intArrayOf(16, 32, 48)
+        val counts = intArrayOf(16, 32, 48, 64, 96)
+        val sparse = booleanArrayOf(false, false, false, false, true)
         AlertDialog.Builder(this).setTitle("Stress benchmark · 3840×2160")
-            .setItems(counts.map { "$it layers" }.toTypedArray()) { _, which ->
-                replaceDraft("Replace the current canvas?") { runStressBenchmark(counts[which]) }
+            .setItems(counts.indices.map { "${counts[it]} layers" + if (sparse[it]) " · patches, like real artwork" else "" }
+                .toTypedArray()) { _, which ->
+                replaceDraft("Replace the current canvas?") { runStressBenchmark(counts[which], sparse[which]) }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -2101,7 +2103,7 @@ class MainActivity : Activity() {
             "Don't touch the screen while it runs.", Toast.LENGTH_LONG).show()
     }
 
-    private fun runStressBenchmark(count: Int) {
+    private fun runStressBenchmark(count: Int, sparse: Boolean = false) {
         if (busy) return
         closeLayersPanel()
         colorPanel?.close()
@@ -2111,7 +2113,7 @@ class MainActivity : Activity() {
         lastOpenTiming = null
         val memoryBefore = BenchmarkReport.memory(this)
         drawing.bakingPaused = true
-        val sketch = stressProject(count)
+        val sketch = stressProject(count, sparse)
         val openStart = SystemClock.elapsedRealtimeNanos()
         val opened = drawing.openSketch(sketch, measurePhases = true)
         val openNs = SystemClock.elapsedRealtimeNanos() - openStart

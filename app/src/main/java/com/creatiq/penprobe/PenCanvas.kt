@@ -370,7 +370,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     }
                 }
             } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
-            val gpu = buffer?.bitmap?.toGpuRaster()
+            val gpu = buffer?.bitmap?.let { if (mask == null) cropRaster(it) else it.toGpuRaster() }
             post { finishRaster(session, a, b, gpu) }
         }
     }
@@ -663,6 +663,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             // Every painted layer needs one raster of this size on screen: the budget sets the layer limit.
             history.layerLimit = (layerRasters.capacity / (w.toLong() * h * 4)).toInt()
                 .coerceIn(MIN_LAYER_LIMIT, MAX_LAYERS)
+            baseLayerLimit = history.layerLimit
             currentStrokes = null
             currentImage = null
             currentMask = null
@@ -1052,6 +1053,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         try {
             val copy = bitmap.copy(Bitmap.Config.HARDWARE, false) ?: bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
             layerRasters.put(strokes, image, copy, rasterBytes(copy))
+            recropLater(strokes, image, copy)
         } catch (_: OutOfMemoryError) {
         }
     }
@@ -1376,7 +1378,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 if (only.active) drawCurrent(canvas, groupAlpha, clipped = false)
                 else only.raster?.let {
                     stackPaint.alpha = groupAlpha
-                    canvas.drawBitmap(it, null, displayBounds, stackPaint)
+                    drawRaster(canvas, it, stackPaint)
                 }
                 continue
             }
@@ -1398,7 +1400,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 if (mask == null) {
                     val paint = if (member.clipped) stackClipPaint else stackPaint
                     paint.alpha = member.alpha
-                    canvas.drawBitmap(raster, null, displayBounds, paint)
+                    drawRaster(canvas, raster, paint)
                 } else {
                     // Isolate so the mask only removes this layer's pixels.
                     val isolated = if (member.clipped) {
@@ -1406,7 +1408,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         canvas.saveLayer(documentBounds, stackClipPaint)
                     } else canvas.saveLayer(documentBounds, null)
                     stackPaint.alpha = 255
-                    canvas.drawBitmap(raster, null, displayBounds, stackPaint)
+                    drawRaster(canvas, raster, stackPaint)
                     canvas.drawBitmap(mask, null, displayBounds, maskDisplayPaint)
                     canvas.restoreToCount(isolated)
                 }
@@ -1446,11 +1448,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (member.active) drawCurrent(canvas, 255, clipped = false)
         else member.raster?.let {
             stackBlendPaint.alpha = 255
-            canvas.drawBitmap(it, null, displayBounds, stackBlendPaint)
+            drawRaster(canvas, it, stackBlendPaint)
             member.mask?.let { mask -> canvas.drawBitmap(mask, null, displayBounds, maskDisplayPaint) }
         }
         val base = if (group.activeIsBase) activeStandIn ?: current?.bitmap else group.baseRaster
-        if (base != null) canvas.drawBitmap(base, null, displayBounds, baseClipPaint)
+        if (base != null) drawRasterDstIn(canvas, base, baseClipPaint)
         else canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val baseMask = if (group.activeIsBase) currentMask?.bitmap else group.baseMask
         baseMask?.let { canvas.drawBitmap(it, null, displayBounds, maskDisplayPaint) }
@@ -1464,7 +1466,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val buffer = Buffer(base.bitmap.width, base.bitmap.height)
             buffer.bitmap.density = density
             draw(buffer)
-            val gpu = buffer.bitmap.toGpuRaster()
+            val gpu = if (b === MaskKey) buffer.bitmap.toGpuRaster() else cropRaster(buffer.bitmap)
             layerRasters.put(a, b, gpu, rasterBytes(gpu))
             gpu
         } catch (_: OutOfMemoryError) {
@@ -1500,6 +1502,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val copy = source.bitmap.copy(Bitmap.Config.HARDWARE, false)
                 ?: source.bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
             layerRasters.put(strokes, image, copy, rasterBytes(copy))
+            recropLater(strokes, image, copy)
         } catch (_: OutOfMemoryError) {
             layerRasters.clear()
             layerRastersDisabled = true
@@ -1507,12 +1510,130 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
     }
 
+    /** The layer limit if every layer covered the whole canvas. */
+    private var baseLayerLimit = MIN_LAYER_LIMIT
+
+    /**
+     * With cropped rasters, layers usually take less than a full canvas each: the limit follows what the
+     * painted layers really use (never less than the full-canvas limit, never above MAX_LAYERS).
+     */
+    private fun updateLayerLimit() {
+        val full = (current?.bitmap?.let { it.width.toLong() * it.height * 4 } ?: return).coerceAtLeast(1)
+        val painted = history.state.layers.count { it.hasPixels() }
+        if (painted < 4 || layerRasters.size < 4) { history.layerLimit = baseLayerLimit; return }
+        // Average raster per painted layer, with a margin, and never below an eighth of the canvas.
+        val average = maxOf(layerRasters.bytes / layerRasters.size * 5 / 4, full / 8)
+        history.layerLimit = (layerRasters.capacity / average).toInt().coerceIn(baseLayerLimit, MAX_LAYERS)
+    }
+
+    // ---- Cropped rasters: a layer raster holds only its painted area (plus where that sits). ----
+    /** Where each cropped raster sits in the full raster, in raster pixels. Rasters not listed are full size. */
+    private val rasterCrop: MutableMap<Bitmap, Rect> =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<Bitmap, Rect>()) // Bitmap keys compare by identity
+    private val cropDst = RectF()
+    var rasterBytesSaved = 0L
+        private set
+
+    /**
+     * Turn a full-size software layer raster into a GPU raster of just its painted area. Layers that cover
+     * most of the canvas stay full size. Runs off the UI thread where possible.
+     */
+    private fun cropRaster(full: Bitmap): Bitmap {
+        val w = full.width
+        val h = full.height
+        val px = IntArray(w * h)
+        full.getPixels(px, 0, w, 0, 0, w, h)
+        var top = 0
+        while (top < h && rowEmpty(px, w, top)) top++
+        if (top == h) {
+            full.recycle()
+            val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            rasterCrop[empty] = Rect(0, 0, 1, 1)
+            synchronized(this) { rasterBytesSaved += w.toLong() * h * 4 - 4 }
+            return empty
+        }
+        var bottom = h
+        while (bottom > top && rowEmpty(px, w, bottom - 1)) bottom--
+        var left = w
+        var right = 0
+        for (y in top until bottom) {
+            val row = y * w
+            var x = 0
+            while (x < left && px[row + x] ushr 24 == 0) x++
+            if (x < left) left = x
+            x = w - 1
+            while (x >= right && px[row + x] ushr 24 == 0) x--
+            if (x + 1 > right) right = x + 1
+        }
+        left = (left - 1).coerceAtLeast(0); top = (top - 1).coerceAtLeast(0)
+        right = (right + 1).coerceAtMost(w); bottom = (bottom + 1).coerceAtMost(h)
+        val area = (right - left).toLong() * (bottom - top)
+        if (area * 10 > w.toLong() * h * 8) return full.toGpuRaster() // covers most of the canvas: keep it whole
+        val part = Bitmap.createBitmap(full, left, top, right - left, bottom - top)
+        full.recycle()
+        val gpu = part.toGpuRaster()
+        rasterCrop[gpu] = Rect(left, top, right, bottom)
+        synchronized(this) { rasterBytesSaved += w.toLong() * h * 4 - area * 4 }
+        return gpu
+    }
+
+    private fun rowEmpty(px: IntArray, w: Int, y: Int): Boolean {
+        val row = y * w
+        for (x in 0 until w) if (px[row + x] ushr 24 != 0) return false
+        return true
+    }
+
+    /** A full-size copy made on the UI thread is cropped in the background, then swapped in. */
+    private fun recropLater(a: Any, b: Any?, copy: Bitmap) {
+        if (rasterCrop.containsKey(copy)) return
+        rasterPool.execute {
+            val soft = try {
+                if (copy.config == Bitmap.Config.HARDWARE) copy.copy(Bitmap.Config.ARGB_8888, false) else copy.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (_: RuntimeException) { null } catch (_: OutOfMemoryError) { null } ?: return@execute
+            val cropped = try { cropRaster(soft) } catch (_: OutOfMemoryError) { null } ?: return@execute
+            post {
+                if (layerRasters.peek(a, b) === copy && rasterCrop.containsKey(cropped)) {
+                    layerRasters.put(a, b, cropped, rasterBytes(cropped))
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    /** Where a raster is drawn: the whole layer area, or just its cropped part. */
+    private fun rasterDst(bitmap: Bitmap): RectF {
+        val c = rasterCrop[bitmap] ?: return displayBounds
+        val full = current?.bitmap ?: return displayBounds
+        val sx = displayBounds.width() / full.width
+        val sy = displayBounds.height() / full.height
+        cropDst.set(displayBounds.left + c.left * sx, displayBounds.top + c.top * sy,
+            displayBounds.left + c.right * sx, displayBounds.top + c.bottom * sy)
+        return cropDst
+    }
+
+    private fun drawRaster(canvas: Canvas, bitmap: Bitmap, paint: Paint?) {
+        canvas.drawBitmap(bitmap, null, rasterDst(bitmap), paint)
+    }
+
+    /** For DST_IN: outside a cropped raster there is nothing, so that area is cleared too. */
+    private fun drawRasterDstIn(canvas: Canvas, bitmap: Bitmap, paint: Paint) {
+        val dst = rasterDst(bitmap)
+        canvas.drawBitmap(bitmap, null, dst, paint)
+        if (dst === displayBounds) return
+        canvas.save()
+        canvas.clipOutRect(dst)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        canvas.restore()
+    }
+
     private fun restoreFromLayerRaster(middle: Buffer, layer: SketchLayer?): Boolean {
         if (layer == null || layerStack == null) return false
         val raster = layerRasters.get(layer.strokes, layer.image) ?: return false
-        if (raster.width != middle.bitmap.width || raster.height != middle.bitmap.height) return false
+        val crop = rasterCrop[raster]
+        if (crop == null && (raster.width != middle.bitmap.width || raster.height != middle.bitmap.height)) return false
         if (raster.config != Bitmap.Config.HARDWARE) {
-            middle.canvas.drawBitmap(raster, 0f, 0f, checkpointCopyPaint)
+            if (crop != null) middle.bitmap.eraseColor(Color.TRANSPARENT)
+            middle.canvas.drawBitmap(raster, (crop?.left ?: 0).toFloat(), (crop?.top ?: 0).toFloat(), checkpointCopyPaint)
             return true
         }
         // The GPU copy is shown at once; its pixels are read back in the background so the live layer
@@ -1545,7 +1666,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val target = current ?: return
         val copy = pixels ?: try { standIn.copy(Bitmap.Config.ARGB_8888, false) } catch (_: RuntimeException) { null }
         if (copy != null) {
-            target.canvas.drawBitmap(copy, 0f, 0f, checkpointCopyPaint)
+            val crop = rasterCrop[standIn]
+            if (crop != null) target.bitmap.eraseColor(Color.TRANSPARENT)
+            target.canvas.drawBitmap(copy, (crop?.left ?: 0).toFloat(), (crop?.top ?: 0).toFloat(), checkpointCopyPaint)
             copy.recycle()
         } else {
             // Read-back failed: redraw the layer from its strokes instead.
@@ -1646,6 +1769,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             if (folder != null) folderItems += entry else plan += entry
         }
         flushFolder()
+        updateLayerLimit()
         return plan
     }
 
@@ -1658,7 +1782,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (!multi) {
             val paint = if (clipped) clipDisplayPaint else if (alpha < 255) activeOpacityPaint else filtered
             paint.alpha = alpha
-            (activeStandIn ?: current?.bitmap)?.let { canvas.drawBitmap(it, null, displayBounds, paint) }
+            (activeStandIn ?: current?.bitmap)?.let { drawRaster(canvas, it, paint) }
             drawPrediction(canvas)
             return
         }
@@ -1785,7 +1909,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun drawActiveLayer(canvas: Canvas, bitmap: Bitmap) {
         val chosen = selection
         if (chosen?.moved != true) {
-            canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+            drawRaster(canvas, bitmap, filtered)
             return
         }
         val m = chosen.raster(backingScale, bitmap.width, bitmap.height)
@@ -2259,8 +2383,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             "$readbacksDropped not needed"
 
     fun rasterEventSummary(): String =
-        if (rasterEvents.isEmpty()) "Raster cache resets: none"
-        else "Raster cache resets: " + rasterEvents.entries.joinToString(", ") { "${it.key} ×${it.value}" }
+        (if (rasterEvents.isEmpty()) "Raster cache resets: none"
+        else "Raster cache resets: " + rasterEvents.entries.joinToString(", ") { "${it.key} ×${it.value}" }) +
+            "\n" + rasterMemorySummary()
+
+    /** Layer raster memory: used of the budget, how much cropping saved, and the layer limit it allows. */
+    fun rasterMemorySummary(): String {
+        val mb = 1024 * 1024
+        return "Layer rasters: ${layerRasters.bytes / mb} of ${layerRasters.capacity / mb} MB in ${layerRasters.size} · " +
+            "cropping saved ${rasterBytesSaved / mb} MB · layer limit ${history.layerLimit} (full-canvas limit $baseLayerLimit)"
+    }
 
     fun releaseRenderCheckpoints() {
         releaseLowerCheckpoint()

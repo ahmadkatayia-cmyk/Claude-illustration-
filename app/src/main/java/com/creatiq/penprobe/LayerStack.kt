@@ -26,6 +26,9 @@ internal class IdentityRasterCache<T>(private val budget: Long) {
     val bytes get() = entries.sumOf { it.bytes }
     val capacity get() = budget
 
+    /** Look without counting it as a use. */
+    fun peek(a: Any, b: Any?): T? = entries.firstOrNull { it.a === a && it.b === b }?.item
+
     fun get(a: Any, b: Any?): T? {
         val hit = entries.firstOrNull { it.a === a && it.b === b } ?: return null
         hit.used = ++clock

@@ -4,7 +4,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /** Deterministic UHD drawing with the same first 8 layers in both fixtures. */
-internal fun stressProject(count: Int): Sketch {
+internal fun stressProject(count: Int, sparse: Boolean = false): Sketch {
     require(count in 8..MAX_LAYERS)
     val palette = intArrayOf(0x173f5f, 0x2b9a91, 0x6b4b91, 0xd35850, 0xe4a34f, 0x2d5680)
     val layers = List(count) { layer ->
@@ -17,8 +17,9 @@ internal fun stressProject(count: Int): Sketch {
             val color = (alpha shl 24) or palette[(line + layer) % palette.size]
             val dots = List(112) { i ->
                 val t = i / 111.0
-                val x = (128.0 + 3584.0 * t).toFloat()
-                val offset = (layer * 283 + line * 119) % 1590
+                // Sparse: each layer is a patch about a quarter of the canvas, like most layers of real artwork.
+                val x = if (sparse) (100.0 + (layer * 397) % 2700 + 900.0 * t).toFloat() else (128.0 + 3584.0 * t).toFloat()
+                val offset = if (sparse) (layer * 211) % 1300 + (line * 23) % 300 else (layer * 283 + line * 119) % 1590
                 val phase = layer * 0.6 + line * 0.16
                 val y = (300 + offset + 161 * sin(t * 4 * PI + phase) + 68 * sin(t * 8 * PI - phase)).toFloat()
                 val pressure = (0.53 + 0.44 * sin(t * PI * 3 + phase)).toFloat()

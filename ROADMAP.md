@@ -13,7 +13,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 3 | GPU compositing: blend modes, masks, clipping, layer groups | ✅ blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); folders (0.42), drag and drop (0.43), folder opacity/blend with Pass Through (0.44), multi-select group/delete/drag (0.45) |
 | 4 | GPU brush engine and low-latency S Pen drawing | 🟡 pen prediction and unbuffered input (0.36), StreamLine (0.37), eyedropper (0.38) |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ✅ all 15 of Procreate's tools + Pencil mode (0.46–0.52); Apply ~1–1.6 s at 4K on the Note 9 (Clone 1.3 s) |
-| 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
+| 6 | Memory at scale: compression, disk swap, huge canvases | 🟡 step 1: layer rasters cropped to their painted area, layer limit follows real use (0.54) |
 | 7 | PSD export, Arabic translation, Google Play requirements | 🟡 PSD export with layers, folders, masks, blend modes ✅ (0.53.1); Arabic UI postponed (artists use English UIs); Google Play later |
 
 ## Phase 2 steps
