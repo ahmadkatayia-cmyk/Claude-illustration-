@@ -158,6 +158,21 @@ internal class LayerHistory {
     var state = LayerState()
         private set
     val canUndo get() = before.isNotEmpty()
+
+    /** Undo memory: picture-layer PNGs kept only by undo/redo steps (shared ones counted once). */
+    fun memorySummary(): String {
+        val mb = 1024.0 * 1024.0
+        val current = java.util.IdentityHashMap<LayerImage, Unit>()
+        state.layers.forEach { l -> l.image?.let { current[it] = Unit } }
+        val extra = java.util.IdentityHashMap<LayerImage, Unit>()
+        for (s in before.asSequence() + after.asSequence())
+            s.layers.forEach { l -> l.image?.let { if (it !in current) extra[it] = Unit } }
+        val currentBytes = current.keys.sumOf { it.png.size.toLong() }
+        val extraBytes = extra.keys.sumOf { it.png.size.toLong() }
+        return String.format(java.util.Locale.US,
+            "Undo history: %d undo + %d redo steps · pictures only in history: %d, %.1f MB · pictures in the drawing: %d, %.1f MB",
+            before.size, after.size, extra.size, extraBytes / mb, current.size, currentBytes / mb)
+    }
     val canRedo get() = after.isNotEmpty()
 
     private fun commit(next: LayerState): Boolean {

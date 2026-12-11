@@ -2442,7 +2442,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun rasterMemorySummary(): String {
         val mb = 1024 * 1024
         return "Layer rasters: ${layerRasters.bytes / mb} of ${layerRasters.capacity / mb} MB in ${layerRasters.size} · " +
-            "cropping saved ${rasterBytesSaved / mb} MB · layer limit ${history.layerLimit} (full-canvas limit $baseLayerLimit)"
+            "cropping saved ${rasterBytesSaved / mb} MB · layer limit ${history.layerLimit} (full-canvas limit $baseLayerLimit)" +
+            "\n" + history.memorySummary() + "\nJava heap: ${(Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / mb} " +
+            "of ${Runtime.getRuntime().maxMemory() / mb} MB"
     }
 
     fun releaseRenderCheckpoints() {
