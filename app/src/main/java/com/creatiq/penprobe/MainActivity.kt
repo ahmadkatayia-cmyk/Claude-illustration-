@@ -87,7 +87,8 @@ private const val CREATE_BRUSH_FILE = 20
 private const val PICK_PHOTO = 21
 private enum class ExportKind(val mime: String, val extension: String) {
     PNG("image/png", "png"),
-    PROJECT("application/octet-stream", "creatiq")
+    PROJECT("application/octet-stream", "creatiq"),
+    PSD("image/vnd.adobe.photoshop", "psd")
 }
 
 class MainActivity : Activity() {
@@ -2708,8 +2709,8 @@ class MainActivity : Activity() {
 
     private fun chooseExport() {
         AlertDialog.Builder(this).setTitle("Export current canvas")
-            .setItems(arrayOf("PNG image", "Editable project (.creatiq)")) { _, selection ->
-                startExport(if (selection == 0) ExportKind.PNG else ExportKind.PROJECT)
+            .setItems(arrayOf("PNG image", "Photoshop (.psd) with layers", "Editable project (.creatiq)")) { _, selection ->
+                startExport(when (selection) { 0 -> ExportKind.PNG; 1 -> ExportKind.PSD; else -> ExportKind.PROJECT })
             }.show()
     }
 
@@ -2729,7 +2730,7 @@ class MainActivity : Activity() {
         body.addView(stageLabel, LinearLayout.LayoutParams(0, -2, 1f))
         pngStageLabel = stageLabel
         pngProgress = AlertDialog.Builder(this)
-            .setTitle("Exporting PNG")
+            .setTitle("Exporting")
             .setView(body)
             .setCancelable(false)
             .show()
@@ -2747,6 +2748,8 @@ class MainActivity : Activity() {
         setBusy(true)
         status.text = "Preparing export…"
         if (kind == ExportKind.PNG) showPngProgress("Rendering layers at full resolution…")
+        if (kind == ExportKind.PSD) showPngProgress("Preparing the Photoshop file…")
+        val psdStart = SystemClock.elapsedRealtime()
         io.execute {
             var staged: File? = null
             var timing: PngPreparation? = null
@@ -2761,6 +2764,9 @@ class MainActivity : Activity() {
                         ExportKind.PROJECT -> DataOutputStream(out).let { data ->
                             SketchCodec.write(data, sketch)
                             data.flush()
+                        }
+                        ExportKind.PSD -> writePsd(sketch, out, cacheDir) { done, total ->
+                            runOnUiThread { showPngProgress("Layer $done of $total…") }
                         }
                     }
                 }
@@ -2782,6 +2788,8 @@ class MainActivity : Activity() {
                         status.text = if (result.exceptionOrNull() is ExportSizeException)
                             "Canvas is too large for PNG export on this test build" else "Could not prepare export"
                     } else {
+                        if (kind == ExportKind.PSD) status.text = "PSD ready · ${sketch.layers.size} layers · " +
+                            "${SystemClock.elapsedRealtime() - psdStart} ms · ${file.length() / 1024 / 1024} MB"
                         preparedExport = file
                         preparedPngTiming = timing
                         val tag = activeProject?.takeLast(4)?.uppercase(Locale.ROOT) ?: "Sketch"
@@ -3222,6 +3230,7 @@ class MainActivity : Activity() {
         options += "Duplicate" to { mutateGalleryCards(cards, delete = false) }
         options += ("Export PNG" + suffix) to { exportGalleryCards(cards, ExportKind.PNG) }
         options += ("Export Creatiq" + suffix) to { exportGalleryCards(cards, ExportKind.PROJECT) }
+        options += ("Export PSD" + suffix) to { exportGalleryCards(cards, ExportKind.PSD) }
         options += "Delete…" to { confirmGalleryDelete(cards) }
         AlertDialog.Builder(this).setTitle("${cards.size} selected")
             .setItems(options.map { it.first }.toTypedArray()) { _, item -> options[item].second() }.show()
@@ -3398,6 +3407,9 @@ class MainActivity : Activity() {
                             val data = DataOutputStream(output)
                             SketchCodec.write(data, sketch)
                             data.flush()
+                        }
+                        ExportKind.PSD -> writePsd(sketch, output, cacheDir) { done, total ->
+                            runOnUiThread { showPngProgress("${index + 1} of ${cards.size} · layer $done of $total…") }
                         }
                     }
                 }

@@ -14,7 +14,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 4 | GPU brush engine and low-latency S Pen drawing | 🟡 pen prediction and unbuffered input (0.36), StreamLine (0.37), eyedropper (0.38) |
 | 5 | Filters and adjustments (blur, hue/saturation, curves…) | ✅ all 15 of Procreate's tools + Pencil mode (0.46–0.52); Apply ~1–1.6 s at 4K on the Note 9 (Clone 1.3 s) |
 | 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
-| 7 | PSD export, Arabic translation, Google Play requirements | ⬜ |
+| 7 | PSD export, Arabic translation, Google Play requirements | 🟡 PSD export (0.53, testing) |
 
 ## Phase 2 steps
 
