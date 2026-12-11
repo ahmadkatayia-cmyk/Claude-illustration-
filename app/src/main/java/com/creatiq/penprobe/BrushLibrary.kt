@@ -1,0 +1,218 @@
+package com.creatiq.penprobe
+
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** The shape stamped at every dab, drawn in code (never copied from another app). */
+internal enum class StampShape { HARD, SOFT, CHALK, BRISTLE, ROUGH, SPECKLE, GRUNGE, FLAT }
+
+/** Paper texture that shows through the stroke, fixed to the canvas (it does not slide with the brush). */
+internal enum class GrainKind { NONE, PAPER, CANVAS, COARSE }
+
+/** How each dab is turned. */
+internal enum class StampAngle { NONE, FOLLOW, FIXED_45, RANDOM }
+
+/**
+ * A library brush: everything about how it paints. Values are fixed once released, because strokes
+ * store only the brush's id and are redrawn from it (a changed brush gets a new id).
+ */
+internal class LibraryBrush(
+    val shape: StampShape,
+    /** Dab spacing as a fraction of the dab diameter. */
+    val spacing: Float,
+    /** Width at no pressure, as a fraction of full width. */
+    val minSize: Float = .1f,
+    /** Pressure response: 1 = linear, below 1 = full width sooner. */
+    val pressureGamma: Float = 1f,
+    /** Opacity of each dab (dabs build up where they overlap). */
+    val flow: Float = 1f,
+    /** How much pressure lowers flow at a light touch (0 = not at all). */
+    val pressureFlow: Float = 0f,
+    val sizeJitter: Float = 0f,
+    /** Random offset of each dab, as a fraction of its radius. */
+    val scatter: Float = 0f,
+    val angle: StampAngle = StampAngle.NONE,
+    /** Height of the stamp relative to its width (1 = round). */
+    val roundness: Float = 1f,
+    val grain: GrainKind = GrainKind.NONE,
+    /** Grain tile size in canvas pixels. */
+    val grainScale: Float = 1f,
+    /** Added to the stamp's turn (a flat brush is held across its stroke). */
+    val angleOffset: Float = 0f
+)
+
+/** A set in the brush library. */
+internal enum class BrushSet(val label: String) {
+    SKETCHING("Sketching"), INKING("Inking"), PAINTING("Painting"), AIRBRUSHING("Airbrushing"),
+    CALLIGRAPHY("Calligraphy"), CHARCOALS("Charcoals"), TEXTURES("Textures"), CLASSIC("Classic")
+}
+
+internal object BrushStamps {
+    const val SIZE = 128
+    private val stamps = HashMap<StampShape, Bitmap>()
+    private val grains = HashMap<GrainKind, Bitmap>()
+
+    @Synchronized fun stamp(shape: StampShape): Bitmap = stamps.getOrPut(shape) { makeStamp(shape) }
+    @Synchronized fun grain(kind: GrainKind): Bitmap? = if (kind == GrainKind.NONE) null else grains.getOrPut(kind) { makeGrain(kind) }
+
+    private fun hash(x: Int, y: Int, seed: Int): Float {
+        var h = x * 374761393 + y * 668265263 + seed * 1442695040
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return (h and 0xffff) / 65535f
+    }
+
+    private fun noise(x: Float, y: Float, seed: Int): Float {
+        val xi = floor(x).toInt(); val yi = floor(y).toInt()
+        val xf = x - xi; val yf = y - yi
+        val u = xf * xf * (3 - 2 * xf); val v = yf * yf * (3 - 2 * yf)
+        val a = hash(xi, yi, seed); val b = hash(xi + 1, yi, seed)
+        val c = hash(xi, yi + 1, seed); val d = hash(xi + 1, yi + 1, seed)
+        val top = a + (b - a) * u
+        return top + (c + (d - c) * u - top) * v
+    }
+
+    private fun fbm(x: Float, y: Float, seed: Int, octaves: Int): Float {
+        var sum = 0f; var amp = 1f; var f = 1f; var total = 0f
+        repeat(octaves) { o -> sum += noise(x * f, y * f, seed + o) * amp; total += amp; amp *= .5f; f *= 2f }
+        return sum / total
+    }
+
+    private fun makeStamp(shape: StampShape): Bitmap {
+        val n = SIZE
+        val alpha = ByteArray(n * n)
+        val c = (n - 1) / 2f
+        // Bristles: a band of small soft tips.
+        val bristles = if (shape == StampShape.BRISTLE) List(26) { k ->
+            val a = hash(k, 1, 77) * 2 * PI.toFloat()
+            val r = sqrt(hash(k, 2, 77)) * .78f
+            floatArrayOf(cos(a) * r, sin(a) * r * .55f, .16f + .12f * hash(k, 3, 77), .55f + .45f * hash(k, 4, 77))
+        } else emptyList()
+        for (y in 0 until n) for (x in 0 until n) {
+            val dx = (x - c) / c; val dy = (y - c) / c
+            val d = sqrt(dx * dx + dy * dy)
+            val v = when (shape) {
+                StampShape.HARD -> ((1f - d) * c * .9f).coerceIn(0f, 1f)
+                StampShape.SOFT -> if (d >= 1f) 0f else exp(-d * d * 4.5f) * (1f - d * d)
+                StampShape.CHALK -> {
+                    val edge = ((1f - d) * 6f).coerceIn(0f, 1f)
+                    val tex = fbm(x / 9f, y / 9f, 11, 3)
+                    (edge * ((tex - .32f) * 2.6f).coerceIn(0f, 1f))
+                }
+                StampShape.ROUGH -> {
+                    val a = kotlin.math.atan2(dy, dx)
+                    val rim = .82f + .18f * fbm(a * 3f + 10f, 0f, 5, 3)
+                    ((rim - d) * 14f).coerceIn(0f, 1f)
+                }
+                StampShape.SPECKLE -> if (d >= 1f) 0f else {
+                    val cell = hash(x / 6, y / 6, 31)
+                    if (cell > .55f && hash(x, y, 9) > .25f) (1f - d * d) else 0f
+                }
+                StampShape.GRUNGE -> if (d >= 1f) 0f else {
+                    val t = fbm(x / 14f, y / 14f, 3, 4)
+                    ((t - .42f) * 3.2f).coerceIn(0f, 1f) * (1f - d * d)
+                }
+                StampShape.FLAT -> {
+                    // A flat brush: wide, thin, with streaks along its width.
+                    val inside = ((1f - kotlin.math.abs(dx)) * 8f).coerceIn(0f, 1f) * ((.35f - kotlin.math.abs(dy)) * 18f).coerceIn(0f, 1f)
+                    inside * (.7f + .3f * hash(x / 3, 0, 21))
+                }
+                StampShape.BRISTLE -> {
+                    var m = 0f
+                    for (b in bristles) {
+                        val bx = dx - b[0]; val by = dy - b[1]
+                        val dd = (bx * bx + by * by) / (b[2] * b[2])
+                        if (dd < 1f) m = maxOf(m, (1f - dd) * b[3])
+                    }
+                    m
+                }
+            }
+            alpha[y * n + x] = (v.coerceIn(0f, 1f) * 255).toInt().toByte()
+        }
+        return Bitmap.createBitmap(n, n, Bitmap.Config.ALPHA_8).also { it.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(alpha)) }
+    }
+
+    /** A white, repeatable tile whose alpha is the texture (tinted by the brush color when drawn). */
+    private fun makeGrain(kind: GrainKind): Bitmap {
+        val n = SIZE
+        val px = IntArray(n * n)
+        for (y in 0 until n) for (x in 0 until n) {
+            val v = when (kind) {
+                GrainKind.PAPER -> {
+                    // Tileable: noise on a torus.
+                    val a = x * 2 * PI / n; val b = y * 2 * PI / n
+                    val t = fbm((cos(a) * 6 + 10).toFloat(), (sin(a) * 6 + sin(b) * 4 + 10).toFloat(), 41, 4) * .6f +
+                        hash(x, y, 13) * .4f
+                    (.25f + t).coerceIn(0f, 1f)
+                }
+                GrainKind.CANVAS -> {
+                    val weave = (sin(x * 2 * PI / 8) * sin(y * 2 * PI / 8)).toFloat()
+                    (.62f + .3f * weave + .12f * (hash(x, y, 5) - .5f)).coerceIn(0f, 1f)
+                }
+                GrainKind.COARSE -> if (hash(x / 2, y / 2, 17) > .38f) 1f else .1f
+                GrainKind.NONE -> 1f
+            }
+            px[y * n + x] = ((v * 255).toInt() shl 24) or 0xffffff
+        }
+        return Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
+    }
+
+    /** A grain shader placed in canvas space. */
+    fun grainShader(kind: GrainKind, grainScale: Float, scale: Float, left: Float, top: Float): BitmapShader? {
+        val tile = grain(kind) ?: return null
+        return BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also {
+            it.setLocalMatrix(Matrix().apply { setScale(scale * grainScale, scale * grainScale); postTranslate(left, top) })
+        }
+    }
+}
+
+/**
+ * Draw one library dab. (docX, docY) seed the brush's randomness, so a stroke redraws the same at any
+ * size; [direction] is the stroke's direction in radians.
+ */
+internal fun drawLibraryDab(canvas: Canvas, paint: Paint, brush: LibraryBrush, x: Float, y: Float, radius: Float,
+                            force: Float, docX: Float, docY: Float, direction: Float, matrix: Matrix) {
+    val qx = (docX * 8).toInt(); val qy = (docY * 8).toInt()
+    fun rnd(k: Int): Float {
+        var h = qx * 374761393 + qy * 668265263 + k * 1442695040
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return (h and 0xffff) / 65535f
+    }
+    var r = radius * (1f - brush.sizeJitter * rnd(1))
+    if (r < .3f) return
+    var cx = x; var cy = y
+    if (brush.scatter > 0f) {
+        val a = rnd(2) * 2 * PI.toFloat()
+        val d = rnd(3) * brush.scatter * radius
+        cx += cos(a) * d; cy += sin(a) * d
+    }
+    val flow = brush.flow * (1f - brush.pressureFlow * (1f - force.coerceIn(0f, 1f)))
+    val oldAlpha = paint.alpha
+    paint.alpha = (oldAlpha * flow).toInt().coerceIn(1, 255)
+    val stamp = BrushStamps.stamp(brush.shape)
+    val rotation = when (brush.angle) {
+        StampAngle.NONE -> 0f
+        StampAngle.FOLLOW -> Math.toDegrees(direction.toDouble()).toFloat() + brush.angleOffset
+        StampAngle.FIXED_45 -> -45f
+        StampAngle.RANDOM -> rnd(4) * 360f
+    }
+    val s = r * 2 / BrushStamps.SIZE
+    matrix.reset()
+    matrix.postTranslate(-BrushStamps.SIZE / 2f, -BrushStamps.SIZE / 2f)
+    matrix.postScale(s, s * brush.roundness)
+    matrix.postRotate(rotation)
+    matrix.postTranslate(cx, cy)
+    canvas.drawBitmap(stamp, matrix, paint)
+    paint.alpha = oldAlpha
+}

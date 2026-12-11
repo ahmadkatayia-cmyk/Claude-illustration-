@@ -179,11 +179,39 @@ internal class StrokeInk {
 
     fun warm(tip: BrushTip, recipe: BrushRecipe) { if (tip.hasGrain) shaders(tip, recipe.grain) }
 
+    private val libraryMatrix = Matrix()
+    private var libraryGrainKey: Any? = null
+    private var libraryGrain: BitmapShader? = null
+
     fun bind(color: Int, erase: Boolean, tip: BrushTip, scale: Float, left: Float, top: Float,
              recipe: BrushRecipe = BrushRecipe.BASE) {
         val opaque = color or Color.BLACK
         paint.color = if (erase) Color.BLACK else opaque
         paint.xfermode = if (erase) ERASE_BLEND else null
+        paint.alpha = 255
+        val def = tip.def
+        if (def != null) {
+            // Library brushes: the stamp's alpha masks the color (or the grain, tinted by the color).
+            boundTip = BrushTip.CLASSIC
+            shading = null
+            if (def.grain == GrainKind.NONE || erase) {
+                paint.shader = null
+                paint.colorFilter = null
+            } else {
+                val key = listOf(def.grain, def.grainScale, scale, left, top)
+                if (key != libraryGrainKey) {
+                    libraryGrain = BrushStamps.grainShader(def.grain, def.grainScale, scale, left, top)
+                    libraryGrainKey = key
+                }
+                if (tint == null || filterColor != opaque) {
+                    tint = PorterDuffColorFilter(opaque, PorterDuff.Mode.SRC_IN)
+                    filterColor = opaque
+                }
+                paint.shader = libraryGrain
+                paint.colorFilter = tint
+            }
+            return
+        }
         if (erase || !tip.hasGrain) {
             paint.shader = null
             paint.colorFilter = null
@@ -212,7 +240,9 @@ internal class StrokeInk {
         }
     }
 
-    fun dab(canvas: Canvas, tip: BrushTip, x: Float, y: Float, radius: Float, force: Float) {
+    fun dab(canvas: Canvas, tip: BrushTip, x: Float, y: Float, radius: Float, force: Float,
+            docX: Float = x, docY: Float = y, direction: Float = 0f) {
+        tip.def?.let { drawLibraryDab(canvas, paint, it, x, y, radius, force, docX, docY, direction, libraryMatrix); return }
         val grain = shading
         if (grain != null) {
             val level = tip.grainLevel(force)
@@ -242,9 +272,11 @@ internal fun paintSegment(c: Canvas, ink: StrokeInk, tip: BrushTip, scale: Float
     val dr = (b.radius - a.radius) * scale
     val steps = ceil(hypot(dx, dy) / maxOf(0.45f, minOf(r0, r0 + dr) * (if (recipe.spacing == 100) tip.spacing else tip.spacing * recipe.spacing / 100f)))
         .toInt().coerceIn(1, 4096)
+    val direction = if (tip.def != null) kotlin.math.atan2(b.y - a.y, b.x - a.x) else 0f
     for (j in 1..steps) {
         val t = j.toFloat() / steps
-        ink.dab(c, tip, startX + dx * t, startY + dy * t, r0 + dr * t, a.force + (b.force - a.force) * t)
+        ink.dab(c, tip, startX + dx * t, startY + dy * t, r0 + dr * t, a.force + (b.force - a.force) * t,
+            a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, direction)
     }
 
 }

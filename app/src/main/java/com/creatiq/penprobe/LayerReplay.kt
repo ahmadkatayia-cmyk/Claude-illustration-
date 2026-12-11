@@ -262,7 +262,8 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
         }
         brush.bind(stroke.color, stroke.erase, stroke.tip, scale, left, top, stroke.recipe)
         var last = stroke.points.first()
-        brush.dab(canvas, stroke.tip, left + last.x * scale, top + last.y * scale, last.radius * scale, last.force)
+        brush.dab(canvas, stroke.tip, left + last.x * scale, top + last.y * scale, last.radius * scale, last.force,
+            last.x, last.y)
         for (i in 1 until stroke.points.size) {
             val dot = stroke.points[i]
             val margin = maxOf(last.radius, dot.radius) * scale + 1f

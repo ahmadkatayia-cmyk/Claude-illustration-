@@ -203,7 +203,7 @@ class MainActivity : Activity() {
         val lastNamed = preferences.getString("selectedBrushName", null)
         customBrush = customBrushes.firstOrNull { it.name == lastNamed }
         brushTip = customBrush?.base ?: BrushTip.fromId(preferences.getInt("brushTip", BrushTip.INK.id))
-            ?.takeIf { it in BrushTip.choices } ?: BrushTip.INK
+            ?.takeIf { it in BrushTip.choices || it.def != null } ?: BrushTip.INK
         toolSettings = BrushSettings(preferences.getInt("brushPx", 24),
             preferences.getInt("brushOpacity", 100), preferences.getInt("eraserPx", 64)).normalized()
         val container = FrameLayout(this).apply { setBackgroundColor(0xff17191e.toInt()) }
@@ -2428,20 +2428,87 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The brush library: sets across the top, each brush with a preview of its stroke. */
     private fun selectBrushTip() {
-        val tips = BrushTip.choices
-        val names = listOf("HB Pencil · soft graphite grain", "Smooth Ink · clean solid line",
-            "Dry Gouache · broad bristle texture") + customBrushes.map { "${it.name} · Custom" }
-        val selected = customBrush?.let { tips.size + customBrushes.indexOf(it) } ?: tips.indexOf(brushTip)
-        AlertDialog.Builder(this).setTitle("Brush tips")
-            .setSingleChoiceItems(names.toTypedArray(), selected) { dialog, index ->
-                if (index < tips.size) useBrush(tips[index], null)
-                else customBrushes[index - tips.size].let { useBrush(it.base, it) }
-                dialog.dismiss()
+        val sets = BrushTip.library
+        val setNames = sets.keys.filter { it != BrushSet.CLASSIC } + BrushSet.CLASSIC
+        var shownSet = brushTip.def?.let { brushTip.set } ?: if (customBrush != null) null else BrushSet.CLASSIC
+        val body = column().apply { setPadding(dp(10), dp(4), dp(10), dp(4)) }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val list = column()
+        lateinit var dialog: AlertDialog
+        lateinit var fill: () -> Unit
+        val tabButtons = ArrayList<Pair<Button, BrushSet?>>()
+        fun tab(label: String, set: BrushSet?) {
+            val b = galleryButton(label) { shownSet = set; fill() }.apply {
+                textSize = 12f
+                setPadding(dp(12), 0, dp(12), 0)
             }
+            tabButtons += b to set
+            tabs.addView(b, LinearLayout.LayoutParams(-2, dp(36)).apply { rightMargin = dp(6) })
+        }
+        for (set in setNames) tab(set.label, set)
+        if (customBrushes.isNotEmpty()) tab("Custom", null)
+        body.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) })
+        body.addView(list)
+        fun row(name: String, tip: BrushTip, named: NamedBrush?) {
+            val chosen = tip == brushTip && named == customBrush
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = galleryShape(if (chosen) 0xff263b53.toInt() else 0xff20252d.toInt(), 12,
+                    if (chosen) 0xff258cfc.toInt() else 0xff353d49.toInt())
+                setOnClickListener { useBrush(tip, named); dialog.dismiss() }
+            }
+            item.addView(label(name).apply { textSize = 13f })
+            item.addView(ImageView(this).apply {
+                setImageBitmap(brushPreview(tip, named?.recipe ?: BrushRecipe.BASE))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, LinearLayout.LayoutParams(-1, dp(46)))
+            list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        fill = {
+            list.removeAllViews()
+            tabButtons.forEach { (b, set) -> b.background = gallerySurface(if (set == shownSet) 0xff087bf2.toInt() else 0xff2a313b.toInt(), 10) }
+            val set = shownSet
+            if (set == null) customBrushes.forEach { row(it.name, it.base, it) }
+            else if (set == BrushSet.CLASSIC) BrushTip.choices.forEach { row(it.label, it, null) }
+            else sets[set].orEmpty().forEach { row(it.label, it, null) }
+        }
+        fill()
+        dialog = AlertDialog.Builder(this).setTitle("Brush library")
+            .setView(ScrollView(this).apply { addView(body) })
             .setNeutralButton("Brush Studio") { _, _ -> showBrushStudio() }
             .setPositiveButton("Brush files") { _, _ -> showBrushFiles() }
             .setNegativeButton("Close", null).show()
+    }
+
+    private val brushPreviews = HashMap<String, Bitmap>()
+
+    /** A short S-shaped stroke with rising then falling pressure, drawn with the brush. */
+    private fun brushPreview(tip: BrushTip, recipe: BrushRecipe): Bitmap {
+        val key = "${tip.id}:${recipe.grain}:${recipe.spacing}:${recipe.pressure}"
+        brushPreviews[key]?.let { return it }
+        val w = dp(300); val h = dp(46)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val ink = StrokeInk()
+        ink.bind(0xffe8ecf2.toInt(), false, tip, 1f, 0f, 0f, recipe)
+        var last: Dot? = null
+        for (i in 0..60) {
+            val t = i / 60f
+            val p = kotlin.math.sin(t * Math.PI).toFloat().coerceAtLeast(.05f)
+            val x = dp(12) + t * (w - dp(24))
+            val y = h / 2f + kotlin.math.sin(t * Math.PI * 2).toFloat() * h * .22f
+            val radius = h * .28f * recipe.width(tip, p)
+            val dot = Dot(x, y, radius, if (tip.hasGrain) recipe.grainForce(p) else p)
+            val before = last
+            if (before == null) ink.dab(canvas, tip, x, y, radius, dot.force)
+            else paintSegment(canvas, ink, tip, 1f, 0f, 0f, before, dot, recipe)
+            last = dot
+        }
+        brushPreviews[key] = bitmap
+        return bitmap
     }
 
     private fun showBrushFiles() {

@@ -4347,7 +4347,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         clipWork(c)
         if (old == null) {
             ink.dab(c, strokeTip, workBounds.left + point.x * workScale, workBounds.top + point.y * workScale,
-                point.radius * workScale, point.force)
+                point.radius * workScale, point.force, point.x, point.y)
         } else paintSegment(c, ink, strokeTip, workScale, workBounds.left, workBounds.top, old, point, strokeRecipe)
         c.restore()
         ink.paint.xfermode = null
