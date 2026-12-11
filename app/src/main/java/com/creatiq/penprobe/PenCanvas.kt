@@ -1526,6 +1526,43 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         history.layerLimit = (layerRasters.capacity / average).toInt().coerceIn(baseLayerLimit, MAX_LAYERS)
     }
 
+    /** Estimated sizes by stroke list, so the estimate is not redone on every rebuild. */
+    private val rasterEstimates = java.util.IdentityHashMap<List<Stroke>, Long>()
+
+    /**
+     * How much a layer's raster will take: its real size when it is already made, otherwise the bounding
+     * box of its strokes (a whole canvas for pictures, selection moves, or layers covering most of it).
+     */
+    private fun estimatedRasterBytes(layer: SketchLayer, perRaster: Long): Long {
+        layerRasters.peek(layer.strokes, layer.image)?.let { return rasterBytes(it) }
+        if (layer.image != null) return perRaster
+        rasterEstimates[layer.strokes]?.let { return it }
+        if (rasterEstimates.size > 512) rasterEstimates.clear()
+        val full = current?.bitmap ?: return perRaster
+        val sx = full.width / docWidth.coerceAtLeast(1f)
+        val sy = full.height / docHeight.coerceAtLeast(1f)
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        var estimate: Long? = null
+        for (stroke in layer.strokes) {
+            if (stroke.selection != null) { estimate = perRaster; break }
+            if (stroke.erase) continue
+            for (d in stroke.points) {
+                if (d.x - d.radius < l) l = d.x - d.radius
+                if (d.y - d.radius < t) t = d.y - d.radius
+                if (d.x + d.radius > r) r = d.x + d.radius
+                if (d.y + d.radius > b) b = d.y + d.radius
+            }
+        }
+        if (estimate == null) estimate = if (r < l) 4L else {
+            val w = ((r - l) * sx + 4).coerceIn(1f, full.width.toFloat())
+            val h = ((b - t) * sy + 4).coerceIn(1f, full.height.toFloat())
+            val bytes = (w * h * 4).toLong()
+            if (bytes * 10 > perRaster * 8) perRaster else bytes
+        }
+        rasterEstimates[layer.strokes] = estimate
+        return estimate
+    }
+
     // ---- Cropped rasters: a layer raster holds only its painted area (plus where that sits). ----
     /** Where each cropped raster sits in the full raster, in raster pixels. Rasters not listed are full size. */
     private val rasterCrop: MutableMap<Bitmap, Rect> =
@@ -1698,8 +1735,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val base = current ?: return null
         val state = history.state
         val perRaster = base.bitmap.width.toLong() * base.bitmap.height * 4
+        // With cropped rasters a layer needs its painted area, not the whole canvas.
         val needed = state.layers.withIndex().sumOf { (i, l) ->
-            if (i == state.active || !l.drawsInk()) 0L else perRaster * (if (l.mask.isNullOrEmpty()) 1 else 2)
+            if (i == state.active || !l.drawsInk()) 0L
+            else estimatedRasterBytes(l, perRaster) + (if (l.mask.isNullOrEmpty()) 0L else perRaster)
         }
         if (needed > layerRasters.capacity) {
             noteRasterEvent("over budget: fallback")
