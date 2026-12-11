@@ -3145,7 +3145,7 @@ class MainActivity : Activity() {
         saveSketch(closeAfter = true)
     }
 
-    private fun saveSketch(closeAfter: Boolean = false) {
+    private fun saveSketch(closeAfter: Boolean = false, quiet: Boolean = false) {
         if (busy) return
         // snapshot finalizes a pending stroke before testing whether the document has changed.
         val sketch = drawing.snapshot() ?: return
@@ -3183,7 +3183,7 @@ class MainActivity : Activity() {
                             finishGalleryExit()
                         } else {
                             status.text = "Saved to Gallery"
-                            Toast.makeText(this, status.text, Toast.LENGTH_SHORT).show()
+                            if (!quiet) Toast.makeText(this, status.text, Toast.LENGTH_SHORT).show()
                         }
                     } else {
                         // Do not leave the canvas, clear undo, or move the saved/dirty marker.
@@ -3968,6 +3968,13 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        // Leaving the app (home, app switcher, screen off): keep the open drawing safe in the gallery.
+        if (::drawing.isInitialized && !inGallery && dirty && !busy && benchmark == null &&
+            !drawing.selectionGestureInProgress && !drawing.selecting) saveSketch(quiet = true)
+        super.onStop()
     }
 
     override fun onPause() {
