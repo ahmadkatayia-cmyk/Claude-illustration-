@@ -69,14 +69,14 @@ internal class PsdWriter(private val width: Int, private val height: Int, scratc
         } else {
             for (id in intArrayOf(-1, 0, 1, 2)) {
                 val shift = when (id) { -1 -> 24; 0 -> 16; 1 -> 8; else -> 0 }
-                val bytes = packChannel(right - left, bottom - top) { x, y -> (px[(top + y) * width + left + x] ushr shift) and 255 }
+                val bytes = packInts(px, width, left, top, right - left, bottom - top, shift)
                 writeData(bytes)
                 channels += id to bytes.size.toLong()
             }
         }
         val mask = e.mask
         if (mask != null) {
-            val bytes = packChannel(width, height) { x, y -> mask[y * width + x].toInt() and 255 }
+            val bytes = packRows(width, height) { y, line -> System.arraycopy(mask, y * width, line, 0, width) }
             writeData(bytes)
             channels += -2 to bytes.size.toLong()
         }
@@ -85,13 +85,20 @@ internal class PsdWriter(private val width: Int, private val height: Int, scratc
             if (mask != null) intArrayOf(0, 0, height, width) else null, e.name, null, null))
     }
 
-    /** PackBits rows: compression 1, the byte count of every row, then the rows. */
-    private fun packChannel(w: Int, h: Int, value: (Int, Int) -> Int): ByteArray {
+    /** One 8-bit channel (at [shift]) of a rectangle of ARGB pixels, PackBits-compressed. */
+    private fun packInts(px: IntArray, stride: Int, left: Int, top: Int, w: Int, h: Int, shift: Int): ByteArray =
+        packRows(w, h) { y, line ->
+            val row = (top + y) * stride + left
+            for (x in 0 until w) line[x] = (px[row + x] ushr shift).toByte()
+        }
+
+    /** PackBits rows: compression 1, the byte count of every row, then the rows. [fill] writes one row. */
+    private fun packRows(w: Int, h: Int, fill: (Int, ByteArray) -> Unit): ByteArray {
         val rows = arrayOfNulls<ByteArray>(h)
         parallelRows(h) { y0, y1 ->
             val line = ByteArray(w)
             for (y in y0 until y1) {
-                for (x in 0 until w) line[x] = value(x, y).toByte()
+                fill(y, line)
                 rows[y] = packBits(line)
             }
         }
@@ -178,11 +185,13 @@ internal class PsdWriter(private val width: Int, private val height: Int, scratc
         // Merged image: R, G, B over white.
         val planes = (0..2).map { c ->
             val shift = 16 - c * 8
-            packChannel(width, height) { x, y ->
-                val p = merged[y * width + x]
-                val a = p ushr 24
-                val v = (p shr shift) and 255
-                (v * a + 255 * (255 - a) + 127) / 255
+            packRows(width, height) { y, line ->
+                val row = y * width
+                for (x in 0 until width) {
+                    val p = merged[row + x]
+                    val a = p ushr 24
+                    line[x] = ((((p shr shift) and 255) * a + 255 * (255 - a) + 127) / 255).toByte()
+                }
             }
         }
         out.writeShort(1)
@@ -234,50 +243,80 @@ internal fun LayerBlend.psdKey() = when (this) {
     LayerBlend.COLOR -> "colr"; LayerBlend.LUMINOSITY -> "lum "
 }
 
-/** Write [sketch] as a layered PSD. [progress] gets (layer done, layer count). */
-internal fun writePsd(sketch: Sketch, out: OutputStream, scratchDir: File, progress: (Int, Int) -> Unit) {
+/** Write [sketch] as a layered PSD. [progress] gets (layer done, layer count). Returns a timing summary. */
+internal fun writePsd(sketch: Sketch, out: OutputStream, scratchDir: File, progress: (Int, Int) -> Unit): String {
     val (w, h) = exportDimensions(sketch.width, sketch.height)
     val writer = PsdWriter(w, h, scratchDir)
-    val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    // Layers are drawn a few at a time on worker threads (as many as memory allows), and written in order.
+    val perLayer = w.toLong() * h * 9
+    val workers = ((Runtime.getRuntime().maxMemory() / 3) / perLayer).toInt().coerceIn(1, 3)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+    val started = android.os.SystemClock.elapsedRealtime()
+    val renderNs = java.util.concurrent.atomic.AtomicLong()
+    var writeMs = 0L
+    class Drawn(val pixels: IntArray, val mask: ByteArray?)
+    fun draw(layer: SketchLayer): Drawn {
+        val t0 = System.nanoTime()
+        val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            drawVectorLayer(android.graphics.Canvas(bitmap), layer.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+                isolated = bitmap, documentWidth = w, documentHeight = h)
+            val px = IntArray(w * h)
+            bitmap.getPixels(px, 0, w, 0, 0, w, h)
+            val mask = layer.mask?.takeIf { it.isNotEmpty() }?.let { strokes ->
+                // Saved masks hold the hidden coverage in red; Photoshop's mask is white where shown.
+                bitmap.eraseColor(android.graphics.Color.BLACK)
+                drawVectorLayer(android.graphics.Canvas(bitmap), SketchLayer(strokes = strokes), StrokeInk(), 1f, 0f, 0f)
+                val mp = IntArray(w * h)
+                bitmap.getPixels(mp, 0, w, 0, 0, w, h)
+                ByteArray(w * h) { (255 - ((mp[it] shr 16) and 255)).toByte() }
+            }
+            return Drawn(px, mask)
+        } finally {
+            bitmap.recycle()
+            renderNs.addAndGet(System.nanoTime() - t0)
+        }
+    }
     try {
-        val px = IntArray(w * h)
-        val canvas = android.graphics.Canvas(bitmap)
+        val layers = sketch.layers
+        val pending = ArrayDeque<java.util.concurrent.Future<Drawn>>()
+        var next = 0
+        fun refill() { while (pending.size < workers && next < layers.size) { val l = layers[next++]; pending += pool.submit<Drawn> { draw(l) } } }
+        refill()
         var folder: LayerGroup? = null
-        for ((i, layer) in sketch.layers.withIndex()) {
+        for ((i, layer) in layers.withIndex()) {
+            val drawn = pending.removeFirst().get()
+            refill()
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val group = layer.group
             if (group?.id != folder?.id) {
                 folder?.let { writer.add(PsdWriter.Entry.Folder(it.name, it.opacity, it.blend?.psdKey() ?: "pass", it.visible)) }
                 if (group != null) writer.add(PsdWriter.Entry.FolderEnd)
                 folder = group
             }
-            bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
-            drawVectorLayer(canvas, layer.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
-                isolated = bitmap, documentWidth = w, documentHeight = h)
-            bitmap.getPixels(px, 0, w, 0, 0, w, h)
-            val maskBytes = layer.mask?.takeIf { it.isNotEmpty() }?.let { strokes ->
-                // Saved masks hold the hidden coverage in red; Photoshop's mask is white where shown.
-                val m = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                val mc = android.graphics.Canvas(m)
-                mc.drawColor(android.graphics.Color.BLACK)
-                drawVectorLayer(mc, SketchLayer(strokes = strokes), StrokeInk(), 1f, 0f, 0f)
-                val mp = IntArray(w * h)
-                m.getPixels(mp, 0, w, 0, 0, w, h)
-                m.recycle()
-                ByteArray(w * h) { (255 - ((mp[it] shr 16) and 255)).toByte() }
-            }
             writer.add(PsdWriter.Entry.Pixels(layer.name, layer.opacity, layer.blend.psdKey(), layer.visible,
-                layer.clipped, layer.alphaLock, px, maskBytes))
-            progress(i + 1, sketch.layers.size)
+                layer.clipped, layer.alphaLock, drawn.pixels, drawn.mask))
+            writeMs += android.os.SystemClock.elapsedRealtime() - t0
+            progress(i + 1, layers.size)
         }
         folder?.let { writer.add(PsdWriter.Entry.Folder(it.name, it.opacity, it.blend?.psdKey() ?: "pass", it.visible)) }
-        bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
-        renderFlattened(sketch, bitmap, 1f)
-        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val merged = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val px = IntArray(w * h)
+        try {
+            renderFlattened(sketch, merged, 1f)
+            merged.getPixels(px, 0, w, 0, 0, w, h)
+        } finally { merged.recycle() }
+        val mergeMs = android.os.SystemClock.elapsedRealtime() - t0
+        val t1 = android.os.SystemClock.elapsedRealtime()
         writer.finish(out, px)
+        writeMs += android.os.SystemClock.elapsedRealtime() - t1
+        val total = android.os.SystemClock.elapsedRealtime() - started
+        return "$total ms (draw ${renderNs.get() / 1_000_000} ms on $workers threads · compress ${writeMs} ms · merged $mergeMs ms)"
     } catch (failure: Throwable) {
         writer.discard()
         throw failure
     } finally {
-        bitmap.recycle()
+        pool.shutdownNow()
     }
 }

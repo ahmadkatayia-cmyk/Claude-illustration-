@@ -2749,7 +2749,7 @@ class MainActivity : Activity() {
         status.text = "Preparing export…"
         if (kind == ExportKind.PNG) showPngProgress("Rendering layers at full resolution…")
         if (kind == ExportKind.PSD) showPngProgress("Preparing the Photoshop file…")
-        val psdStart = SystemClock.elapsedRealtime()
+        var psdTiming = ""
         io.execute {
             var staged: File? = null
             var timing: PngPreparation? = null
@@ -2765,7 +2765,7 @@ class MainActivity : Activity() {
                             SketchCodec.write(data, sketch)
                             data.flush()
                         }
-                        ExportKind.PSD -> writePsd(sketch, out, cacheDir) { done, total ->
+                        ExportKind.PSD -> psdTiming = writePsd(sketch, out, cacheDir) { done, total ->
                             runOnUiThread { showPngProgress("Layer $done of $total…") }
                         }
                     }
@@ -2788,8 +2788,8 @@ class MainActivity : Activity() {
                         status.text = if (result.exceptionOrNull() is ExportSizeException)
                             "Canvas is too large for PNG export on this test build" else "Could not prepare export"
                     } else {
-                        if (kind == ExportKind.PSD) status.text = "PSD ready · ${sketch.layers.size} layers · " +
-                            "${SystemClock.elapsedRealtime() - psdStart} ms · ${file.length() / 1024 / 1024} MB"
+                        if (kind == ExportKind.PSD) status.text = "PSD · ${sketch.layers.size} layers · " +
+                            "${file.length() / 1024 / 1024} MB · $psdTiming"
                         preparedExport = file
                         preparedPngTiming = timing
                         val tag = activeProject?.takeLast(4)?.uppercase(Locale.ROOT) ?: "Sketch"
