@@ -77,3 +77,7 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 
 Apply timing, Note 9, 3840×2160 (0.49.3): Halftone 1586 ms (layer 597, effect 388 — was 1523 — png 462);
 Noise 1049 ms with the layer pixels reused (effect 333, png 457). Effects run on all cores, PNG in parallel slices.
+
+Brush benchmark (0.55, Note 9, 4K, 48 layers): every brush at 12/60/200 px, one pen move per frame —
+work 0.1–0.3 ms median (max 1.4 ms), frame 15.0–15.9 ms median (60 fps). The brush engine is not a
+bottleneck, so a GPU brush engine is not needed for speed; revisit only for new brush features.
