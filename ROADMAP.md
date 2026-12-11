@@ -12,7 +12,7 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 | 2 | Pixel-based layers, new undo and file format, no fixed limits | 🟡 steps 1, 3 and 4 done (0.32–0.34) |
 | 3 | GPU compositing: blend modes, masks, clipping, layer groups | ✅ blend modes, masks, clipping (0.29–0.31); cached GPU chunks and GPU rasters (0.35); folders (0.42), drag and drop (0.43), folder opacity/blend with Pass Through (0.44), multi-select group/delete/drag (0.45) |
 | 4 | GPU brush engine and low-latency S Pen drawing | 🟡 pen prediction and unbuffered input (0.36), StreamLine (0.37), eyedropper (0.38) |
-| 5 | Filters and adjustments (blur, hue/saturation, curves…) | ⬜ |
+| 5 | Filters and adjustments (blur, hue/saturation, curves…) | ✅ all 15 of Procreate's tools + Pencil mode (0.46–0.52); Apply ~1–1.6 s at 4K on the Note 9 (Clone 1.3 s) |
 | 6 | Memory at scale: compression, disk swap, huge canvases | ⬜ |
 | 7 | PSD export, Arabic translation, Google Play requirements | ⬜ |
 
@@ -72,7 +72,7 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 | 12 | Halftone | filter | Full Color / Screen Print / Newspaper, dot size | ✅ 0.49 |
 | 13 | Chromatic Aberration | filter | Perspective (focal point) or Displace, amount, transparency, falloff | ✅ 0.49 |
 | 14 | Liquify | warp | Push, Twirl right/left, Pinch, Expand, Crystals, Edge, Reconstruct, Adjust, Reset; size, pressure, distortion, momentum | ✅ 0.50: Push, Twirl ↻/↺, Pinch, Expand, Reconstruct; Size, Pressure (Crystals, Edge, Adjust, Momentum later) |
-| 15 | Clone | paint | source point, any brush | 🟡 0.52: aligned clone, source by tap/hold, soft brush with pressure |
+| 15 | Clone | paint | source point, any brush | ✅ 0.52: aligned clone, source by tap/hold, soft brush with pressure |
 | — | Pencil mode | all except Liquify and Clone | paint the adjustment on with the S Pen instead of the whole layer | ✅ 0.51 |
 
 Apply timing, Note 9, 3840×2160 (0.49.3): Halftone 1586 ms (layer 597, effect 388 — was 1523 — png 462);
