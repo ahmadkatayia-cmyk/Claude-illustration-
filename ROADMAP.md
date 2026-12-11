@@ -62,10 +62,10 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 | 2 | Gaussian Blur | filter | amount (drag on canvas) | ✅ 0.46 |
 | 3 | Curves | color | Gamma (all) and R/G/B curves, histogram | ✅ 0.47 |
 | 4 | Sharpen | filter | amount | ✅ 0.47 |
-| 5 | Color Balance | color | cyan–red, magenta–green, yellow–blue for shadows / midtones / highlights | 🟡 0.48 |
-| 6 | Gradient Map | color | gradient from dark to light, presets, editable stops | 🟡 0.48 |
-| 7 | Motion Blur | filter | amount and direction (drag sets the angle) | 🟡 0.48 |
-| 8 | Perspective Blur | filter | Positional (point) or Directional, focal point, amount | 🟡 0.48 |
+| 5 | Color Balance | color | cyan–red, magenta–green, yellow–blue for shadows / midtones / highlights | ✅ 0.48 |
+| 6 | Gradient Map | color | gradient from dark to light, presets, editable stops | ✅ 0.48 |
+| 7 | Motion Blur | filter | amount and direction (drag sets the angle) | ✅ 0.48 |
+| 8 | Perspective Blur | filter | Positional (point) or Directional, focal point, amount | ✅ 0.48 |
 | 9 | Noise | filter | Clouds / Billows / Ridges, scale, octaves, turbulence | ⬜ |
 | 10 | Bloom | filter | amount, transition, size, burn | ⬜ |
 | 11 | Glitch | filter | Artifact / Wave / Signal / Diverge, amount, block size, zoom | ⬜ |
