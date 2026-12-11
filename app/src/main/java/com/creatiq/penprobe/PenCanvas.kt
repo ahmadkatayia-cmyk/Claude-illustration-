@@ -3104,7 +3104,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         if (rasterW == w && rasterH == h) bitmap.copy(Bitmap.Config.ARGB_8888, false)
                         else Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
                     }.getOrNull()
-                    timing = "decode ${merged.decodeMs} · draw ${merged.drawMs} · png $pngMs"
+                    timing = "layers ${merged.drawMs} (waiting ${merged.waitMs}) · png $pngMs · ${merged.workers} at once"
                     LayerImage(png)
                 } finally { bitmap.recycle() }
             } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
