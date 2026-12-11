@@ -14,7 +14,12 @@ internal enum class AdjustKind(val label: String) {
     BLUR("Blur"),
     MOTION("Motion"),
     PERSPECTIVE("Perspective"),
-    SHARPEN("Sharpen")
+    NOISE("Noise"),
+    SHARPEN("Sharpen"),
+    BLOOM("Bloom"),
+    GLITCH("Glitch"),
+    HALFTONE("Halftone"),
+    CHROMATIC("Aberration")
 }
 
 /** Everything an adjustment needs, copied so the background work never sees later slider moves. */
@@ -31,7 +36,12 @@ internal data class AdjustParams(
     /** Color Balance: cyan–red, magenta–green, yellow–blue (−100..100) for shadows, midtones, highlights. */
     val balance: FloatArray? = null,
     /** Gradient Map: 256 ARGB colors from dark to light. */
-    val gradient: IntArray? = null
+    val gradient: IntArray? = null,
+    /** A tool's style (Noise type, Glitch type, Halftone type, Aberration type). */
+    val mode: Int = 0,
+    /** A tool's extra sliders (0..100 each). */
+    val p1: Float = 50f, val p2: Float = 50f, val p3: Float = 50f,
+    val seed: Int = 1
 )
 
 /**
@@ -408,3 +418,256 @@ internal val GRADIENT_PRESETS: List<Triple<String, FloatArray, IntArray>> = list
     Triple("Vintage", floatArrayOf(0f, .5f, 1f), intArrayOf(0xff2b1d0e.toInt(), 0xffa0522d.toInt(), 0xfff5deb3.toInt())),
     Triple("Mint", floatArrayOf(0f, .55f, 1f), intArrayOf(0xff0f2a24.toInt(), 0xff3fb68b.toInt(), 0xffe6fff5.toInt()))
 )
+
+
+private fun hash01(x: Int, y: Int, seed: Int): Float {
+    var h = x * 374761393 + y * 668265263 + seed * 1442695040
+    h = (h xor (h ushr 13)) * 1274126177
+    h = h xor (h ushr 16)
+    return (h and 0xffff) / 65535f
+}
+
+private fun valueNoise(x: Float, y: Float, seed: Int): Float {
+    val xi = kotlin.math.floor(x).toInt()
+    val yi = kotlin.math.floor(y).toInt()
+    val xf = x - xi
+    val yf = y - yi
+    val u = xf * xf * (3 - 2 * xf)
+    val v = yf * yf * (3 - 2 * yf)
+    val a = hash01(xi, yi, seed); val b = hash01(xi + 1, yi, seed)
+    val c = hash01(xi, yi + 1, seed); val d = hash01(xi + 1, yi + 1, seed)
+    return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v
+}
+
+/** Noise 0..1 at document position (x, y): 0 Clouds, 1 Billows, 2 Ridges. */
+internal fun noiseAt(x: Float, y: Float, type: Int, octaves: Int, seed: Int): Float {
+    var sum = 0f; var amp = 1f; var freq = 1f; var total = 0f
+    for (o in 0 until octaves) {
+        var n = valueNoise(x * freq, y * freq, seed + o * 31)
+        n = when (type) {
+            1 -> kotlin.math.abs(n * 2 - 1)
+            2 -> (1 - kotlin.math.abs(n * 2 - 1)).let { it * it }
+            else -> n
+        }
+        sum += n * amp; total += amp
+        amp *= .5f; freq *= 2f
+    }
+    return sum / total
+}
+
+/** Noise blended over the colors (overlay), [mix] 0..1; [pxPerDoc] converts pixels to document units. */
+internal fun applyNoise(px: IntArray, w: Int, h: Int, pxPerDoc: Float, feature: Float, octaves: Int, type: Int,
+                        mix: Float, seed: Int, cancelled: () -> Boolean = { false }): Boolean {
+    val k = mix.coerceIn(0f, 1f)
+    if (k <= 0f) return true
+    val inv = 1f / (pxPerDoc * feature.coerceAtLeast(.5f))
+    for (y in 0 until h) {
+        if (y and 31 == 0 && cancelled()) return false
+        for (x in 0 until w) {
+            val i = y * w + x
+            val c = px[i]
+            if (c ushr 24 == 0) continue
+            val n = noiseAt(x * inv, y * inv, type, octaves, seed)
+            fun ch(shift: Int): Int {
+                val b = ((c shr shift) and 255) / 255f
+                val o = if (b < .5f) 2 * b * n else 1 - 2 * (1 - b) * (1 - n)
+                return ((b + (o - b) * k) * 255f).roundToInt().coerceIn(0, 255)
+            }
+            px[i] = (c and -0x1000000) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+        }
+    }
+    return true
+}
+
+/** Bloom step 1: the bright parts (above [threshold] 0..1, softly), opaque on black. */
+internal fun brightPass(px: IntArray, threshold: Float): IntArray {
+    val t = threshold.coerceIn(0f, .95f)
+    return IntArray(px.size) { i ->
+        val c = px[i]
+        val a = (c ushr 24) / 255f
+        val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+        val l = (r * 54 + g * 183 + b * 19) shr 8
+        val e = ((l / 255f - t) / (1 - t)).coerceIn(0f, 1f)
+        val f = e * e * (3 - 2 * e) * a
+        (0xff shl 24) or ((r * f).toInt() shl 16) or ((g * f).toInt() shl 8) or (b * f).toInt()
+    }
+}
+
+/** Bloom step 2: screen the blurred glow over the pixels; [burn] pushes the glow to white. It may spill into empty areas. */
+internal fun bloomCombine(px: IntArray, glow: IntArray, amount: Float, burn: Float) {
+    val k = (amount / 100f).coerceIn(0f, 1f) * 2f
+    val white = (burn / 100f).coerceIn(0f, 1f)
+    for (i in px.indices) {
+        val g0 = glow[i]
+        var gr = ((g0 shr 16) and 255) * k; var gg = ((g0 shr 8) and 255) * k; var gb = (g0 and 255) * k
+        val gl = maxOf(gr, gg, gb).coerceAtMost(255f)
+        gr += (gl - gr) * white; gg += (gl - gg) * white; gb += (gl - gb) * white
+        gr = gr.coerceAtMost(255f); gg = gg.coerceAtMost(255f); gb = gb.coerceAtMost(255f)
+        val c = px[i]
+        val a = c ushr 24
+        if (a == 0 && gl < 1f) continue
+        fun screen(base: Int, add: Float) = (255 - (255 - base) * (255 - add) / 255f).roundToInt().coerceIn(0, 255)
+        val na = maxOf(a, gl.roundToInt())
+        if (a == 0) { px[i] = (na shl 24) or (screen(0, gr) shl 16) or (screen(0, gg) shl 8) or screen(0, gb); continue }
+        px[i] = (na shl 24) or (screen((c shr 16) and 255, gr) shl 16) or (screen((c shr 8) and 255, gg) shl 8) or screen(c and 255, gb)
+    }
+}
+
+/** Glitch in place: 0 Artifact, 1 Wave, 2 Signal, 3 Diverge. [block] is the block size in pixels. */
+internal fun glitch(px: IntArray, w: Int, h: Int, mode: Int, amount: Float, block: Float, seed: Int) {
+    val k = (amount / 100f).coerceIn(0f, 1f)
+    if (k <= 0f) return
+    val src = px.copyOf()
+    val b = block.coerceAtLeast(2f)
+    fun at(x: Int, y: Int) = src[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)]
+    for (y in 0 until h) {
+        val band = (y / b).toInt()
+        var dx = 0f
+        var split = 0f
+        var dim = 1f
+        when (mode) {
+            0 -> if (hash01(band, 0, seed) < k * .6f) {
+                dx = (hash01(band, 1, seed) - .5f) * 8f * b * k
+                split = b * .5f * k
+            }
+            1 -> { dx = kotlin.math.sin(y / (b * 2f) * 6.2832f + seed) * b * 2f * k; split = b * .25f * k }
+            2 -> {
+                val thin = (y / (b * .5f)).toInt()
+                if (hash01(thin, 3, seed) < k * .5f) dx = (hash01(thin, 4, seed) - .5f) * 6f * b * k
+                if ((y / maxOf(1f, b / 6f)).toInt() % 2 == 0) dim = 1f - .25f * k
+            }
+            else -> {
+                split = b * 1.5f * k
+                if ((y / maxOf(1f, b / 5f)).toInt() % 2 == 0) dim = 1f - .2f * k
+            }
+        }
+        for (x in 0 until w) {
+            var ox = dx
+            if (mode == 0) {
+                val bx = (x / (b * 2f)).toInt()
+                if (hash01(bx, band, seed + 7) < k * .25f) ox += (hash01(bx, band, seed + 9) - .5f) * b * 3f
+            }
+            val sx = (x - ox).roundToInt()
+            val g = at(sx, y)
+            val r = at((sx + split).roundToInt(), y)
+            val bl = at((sx - split).roundToInt(), y)
+            val a = maxOf(g ushr 24, r ushr 24, bl ushr 24)
+            var rr = (r shr 16) and 255; var gg = (g shr 8) and 255; var bb = bl and 255
+            if (dim < 1f) { rr = (rr * dim).toInt(); gg = (gg * dim).toInt(); bb = (bb * dim).toInt() }
+            if (mode == 2 && hash01(x, y, seed + 11) < .015f * k) { rr = 255; gg = 255; bb = 255 }
+            px[y * w + x] = if (a == 0) 0 else (a shl 24) or (rr shl 16) or (gg shl 8) or bb
+        }
+    }
+}
+
+/** Halftone in place: 0 Full Color (CMY dots), 1 Screen Print (colored dots), 2 Newspaper (black dots). */
+internal fun halftone(px: IntArray, w: Int, h: Int, mode: Int, cell: Float, mix: Float) {
+    val k = mix.coerceIn(0f, 1f)
+    if (k <= 0f) return
+    val size = cell.coerceAtLeast(3f)
+    val src = px.copyOf()
+    fun sample(x: Float, y: Float) = src[y.roundToInt().coerceIn(0, h - 1) * w + x.roundToInt().coerceIn(0, w - 1)]
+    // Coverage 0..1 of a dot grid at [angle] for a value [of] (0 = no ink, 1 = full) read at the cell's center.
+    fun cover(x: Int, y: Int, angle: Float, of: (Int) -> Float): Float {
+        val c = cos(angle); val s = sin(angle)
+        val u = (x * c + y * s) / size
+        val v = (-x * s + y * c) / size
+        val cu = kotlin.math.floor(u) + .5f
+        val cv = kotlin.math.floor(v) + .5f
+        val ink = of(sample((cu * c - cv * s) * size, (cu * s + cv * c) * size))
+        val r = sqrt(ink) * .7071f
+        val dist = kotlin.math.hypot(u - cu, v - cv)
+        return ((r - dist) * size + .5f).coerceIn(0f, 1f)
+    }
+    for (y in 0 until h) for (x in 0 until w) {
+        val i = y * w + x
+        val c = src[i]
+        if (c ushr 24 == 0) continue
+        val out = when (mode) {
+            0 -> {
+                val cc = cover(x, y, .2618f) { 1f - ((it shr 16) and 255) / 255f }
+                val mm = cover(x, y, 1.309f) { 1f - ((it shr 8) and 255) / 255f }
+                val yy = cover(x, y, 0f) { 1f - (it and 255) / 255f }
+                floatArrayOf(255 * (1 - cc), 255 * (1 - mm), 255 * (1 - yy))
+            }
+            1 -> {
+                val ang = .7854f
+                val cs = cos(ang); val sn = sin(ang)
+                val u = (x * cs + y * sn) / size; val v = (-x * sn + y * cs) / size
+                val center = sample(((kotlin.math.floor(u) + .5f) * cs - (kotlin.math.floor(v) + .5f) * sn) * size,
+                    ((kotlin.math.floor(u) + .5f) * sn + (kotlin.math.floor(v) + .5f) * cs) * size)
+                val cov = cover(x, y, ang) { q ->
+                    (1f - (((q shr 16) and 255) * 54 + ((q shr 8) and 255) * 183 + (q and 255) * 19 shr 8) / 255f) * .85f + .15f
+                }
+                floatArrayOf(255 + (((center shr 16) and 255) - 255) * cov, 255 + (((center shr 8) and 255) - 255) * cov,
+                    255 + ((center and 255) - 255) * cov)
+            }
+            else -> {
+                val cov = cover(x, y, .7854f) { q ->
+                    1f - (((q shr 16) and 255) * 54 + ((q shr 8) and 255) * 183 + (q and 255) * 19 shr 8) / 255f
+                }
+                val v = 255 * (1 - cov) * .96f + 8
+                floatArrayOf(v, v, v * .94f)
+            }
+        }
+        fun ch(shift: Int, value: Float): Int {
+            val b = (c shr shift) and 255
+            return (b + (value - b) * k).roundToInt().coerceIn(0, 255)
+        }
+        px[i] = (c and -0x1000000) or (ch(16, out[0]) shl 16) or (ch(8, out[1]) shl 8) or ch(0, out[2])
+    }
+}
+
+/**
+ * Chromatic aberration in place: red and blue are pulled apart by [shift] pixels. Mode 0 Perspective:
+ * away from / toward (cx, cy). Mode 1 Displace: along [angle] degrees.
+ */
+internal fun chromatic(px: IntArray, w: Int, h: Int, mode: Int, shift: Float, angle: Float, cx: Float, cy: Float) {
+    if (shift < .3f) return
+    premultiplyPixels(px)
+    val src = px.copyOf()
+    fun at(x: Float, y: Float) = src[y.roundToInt().coerceIn(0, h - 1) * w + x.roundToInt().coerceIn(0, w - 1)]
+    val far = maxOf(kotlin.math.hypot(cx, cy), kotlin.math.hypot(w - cx, cy), kotlin.math.hypot(cx, h - cy),
+        kotlin.math.hypot(w - cx, h - cy)).coerceAtLeast(1f)
+    val rad = Math.toRadians(angle.toDouble())
+    val dxs = (cos(rad) * shift).toFloat(); val dys = (sin(rad) * shift).toFloat()
+    for (y in 0 until h) for (x in 0 until w) {
+        val r: Int; val b: Int
+        if (mode == 0) {
+            val k = shift / far
+            r = at(cx + (x - cx) * (1 - k), cy + (y - cy) * (1 - k))
+            b = at(cx + (x - cx) * (1 + k), cy + (y - cy) * (1 + k))
+        } else {
+            r = at(x - dxs, y - dys)
+            b = at(x + dxs, y + dys)
+        }
+        val g = src[y * w + x]
+        val ar = r ushr 24; val ag = g ushr 24; val ab = b ushr 24
+        // Premultiplied channels from three places; alpha is the strongest so a colored fringe can show.
+        val a = maxOf(ar, ag, ab)
+        px[y * w + x] = (a shl 24) or (((r shr 16) and 255).coerceAtMost(a) shl 16) or
+            (((g shr 8) and 255).coerceAtMost(a) shl 8) or (b and 255).coerceAtMost(a)
+    }
+    unpremultiplyPixels(px)
+}
+
+internal fun premultiplyPixels(px: IntArray) {
+    for (i in px.indices) {
+        val c = px[i]; val a = c ushr 24
+        if (a == 255) continue
+        px[i] = if (a == 0) 0 else (a shl 24) or ((((c shr 16) and 255) * a + 127) / 255 shl 16) or
+            ((((c shr 8) and 255) * a + 127) / 255 shl 8) or (((c and 255) * a + 127) / 255)
+    }
+}
+
+internal fun unpremultiplyPixels(px: IntArray) {
+    for (i in px.indices) {
+        val c = px[i]; val a = c ushr 24
+        if (a == 255) continue
+        if (a == 0) { px[i] = 0; continue }
+        val r = ((((c shr 16) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        val g = ((((c shr 8) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        val b = (((c and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        px[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}

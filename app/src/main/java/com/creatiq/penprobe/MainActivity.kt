@@ -884,6 +884,65 @@ class MainActivity : Activity() {
                 update()
                 adjustMain = amount
             }
+            AdjustKind.NOISE, AdjustKind.BLOOM, AdjustKind.GLITCH, AdjustKind.HALFTONE, AdjustKind.CHROMATIC -> {
+                var mode = 0
+                var seed = 1
+                var cx = .5f
+                var cy = .5f
+                var angle = 0f
+                lateinit var amount: SeekBar
+                var e1: SeekBar? = null
+                var e2: SeekBar? = null
+                var e3: SeekBar? = null
+                val update = {
+                    drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), mode = mode, seed = seed,
+                        p1 = (e1?.progress ?: 50).toFloat(), p2 = (e2?.progress ?: 50).toFloat(), p3 = (e3?.progress ?: 50).toFloat(),
+                        centerX = cx, centerY = cy, angle = angle))
+                }
+                val modes = when (kind) {
+                    AdjustKind.NOISE -> listOf("Clouds", "Billows", "Ridges")
+                    AdjustKind.GLITCH -> listOf("Artifact", "Wave", "Signal", "Diverge")
+                    AdjustKind.HALFTONE -> listOf("Full Color", "Screen Print", "Newspaper")
+                    AdjustKind.CHROMATIC -> listOf("Perspective", "Displace")
+                    else -> emptyList()
+                }
+                if (modes.isNotEmpty()) {
+                    val tabs = row()
+                    val tabButtons = ArrayList<Button>()
+                    for ((i, name) in modes.withIndex()) {
+                        tabButtons += button(tabs, name) {
+                            mode = i
+                            tabButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
+                            update()
+                        }.also { it.alpha = if (i == 0) 1f else .55f }
+                    }
+                    panel.addView(tabs)
+                }
+                val title = when (kind) {
+                    AdjustKind.NOISE -> "Noise"; AdjustKind.BLOOM -> "Bloom"; AdjustKind.GLITCH -> "Glitch"
+                    AdjustKind.HALFTONE -> "Halftone"; else -> "Chromatic Aberration"
+                }
+                amount = slider(title, 0, 100, "%") { update() }
+                fun extra(name: String, start: Int) = slider(name, 0, 100, "%") { update() }.also { it.progress = start }
+                when (kind) {
+                    AdjustKind.NOISE -> { e1 = extra("Scale", 40); e2 = extra("Octaves", 50) }
+                    AdjustKind.BLOOM -> { e1 = extra("Transition", 55); e2 = extra("Size", 40); e3 = extra("Burn", 20) }
+                    AdjustKind.GLITCH -> e1 = extra("Block size", 40)
+                    AdjustKind.HALFTONE -> e1 = extra("Dot size", 35)
+                    else -> {
+                        lateinit var dir: SeekBar
+                        dir = slider("Direction (Displace)", 0, 360, "°") { angle = dir.progress.toFloat(); update() }
+                        drawing.adjustTapped = { fx, fy -> cx = fx; cy = fy; update() }
+                    }
+                }
+                if (kind == AdjustKind.NOISE || kind == AdjustKind.GLITCH) {
+                    val shuffle = row()
+                    button(shuffle, "Shuffle") { seed = (seed * 1103515245 + 12345) and 0x7fffffff; update() }
+                    panel.addView(shuffle)
+                }
+                curvesReset = { mode = 0; seed = 1; cx = .5f; cy = .5f; angle = 0f; update() }
+                adjustMain = amount
+            }
             AdjustKind.CURVES -> {
                 lateinit var editor: CurvesEditor
                 editor = CurvesEditor(this) {
@@ -926,6 +985,7 @@ class MainActivity : Activity() {
             AdjustKind.MOTION -> "Drag across the canvas: the direction sets the angle, the length the amount · hold to compare"
             AdjustKind.PERSPECTIVE -> "Tap the canvas to place the focal point · slide to change the amount · hold to compare"
             AdjustKind.GRADIENT -> "Tap the bar to add a stop · drag a stop down to remove it · hold the canvas to compare"
+            AdjustKind.CHROMATIC -> "Perspective: tap the canvas to place the focal point · slide to change the amount · hold to compare"
             AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
             else -> "Slide across the canvas to change the amount · hold to compare"
         }).apply {

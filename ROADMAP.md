@@ -66,11 +66,11 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 | 6 | Gradient Map | color | gradient from dark to light, presets, editable stops | ✅ 0.48 |
 | 7 | Motion Blur | filter | amount and direction (drag sets the angle) | ✅ 0.48 |
 | 8 | Perspective Blur | filter | Positional (point) or Directional, focal point, amount | ✅ 0.48 |
-| 9 | Noise | filter | Clouds / Billows / Ridges, scale, octaves, turbulence | ⬜ |
-| 10 | Bloom | filter | amount, transition, size, burn | ⬜ |
-| 11 | Glitch | filter | Artifact / Wave / Signal / Diverge, amount, block size, zoom | ⬜ |
-| 12 | Halftone | filter | Full Color / Screen Print / Newspaper, dot size | ⬜ |
-| 13 | Chromatic Aberration | filter | Perspective (focal point) or Displace, amount, transparency, falloff | ⬜ |
+| 9 | Noise | filter | Clouds / Billows / Ridges, scale, octaves, turbulence | 🟡 0.49 |
+| 10 | Bloom | filter | amount, transition, size, burn | 🟡 0.49 |
+| 11 | Glitch | filter | Artifact / Wave / Signal / Diverge, amount, block size, zoom | 🟡 0.49 |
+| 12 | Halftone | filter | Full Color / Screen Print / Newspaper, dot size | 🟡 0.49 |
+| 13 | Chromatic Aberration | filter | Perspective (focal point) or Displace, amount, transparency, falloff | 🟡 0.49 |
 | 14 | Liquify | warp | Push, Twirl right/left, Pinch, Expand, Crystals, Edge, Reconstruct, Adjust, Reset; size, pressure, distortion, momentum | ⬜ |
 | 15 | Clone | paint | source point, any brush | ⬜ |
 | — | Pencil mode | all except Liquify and Clone | paint the adjustment on with the S Pen instead of the whole layer | ⬜ |

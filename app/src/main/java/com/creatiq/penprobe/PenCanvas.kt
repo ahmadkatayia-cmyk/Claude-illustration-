@@ -2947,7 +2947,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         AdjustKind.GRADIENT -> p.gradient == null || p.amount <= 0f
         AdjustKind.MOTION -> motionLength(p.amount) < 1f
         AdjustKind.PERSPECTIVE -> p.amount <= 0f
+        AdjustKind.NOISE, AdjustKind.BLOOM, AdjustKind.GLITCH, AdjustKind.HALFTONE, AdjustKind.CHROMATIC -> p.amount <= 0f
     }
+
+    private val longestSide get() = maxOf(docWidth, docHeight)
 
     /** Motion Blur streak length in document pixels for 0..100%. */
     private fun motionLength(percent: Float): Float {
@@ -3017,6 +3020,44 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             pixelOp(source, factor, keepAlpha) { px, w, h ->
                 zoomBlur(px, w, h, p.centerX * w, p.centerY * h, p.amount, cancelled)
             }
+        }
+        AdjustKind.NOISE -> {
+            val factor = if (preview) (maxOf(source.width, source.height) / 1024).coerceIn(1, 3) else 1
+            val feature = longestSide * (.004f + .2f * (p.p1 / 100f) * (p.p1 / 100f))
+            pixelOp(source, factor, false) { px, w, h ->
+                applyNoise(px, w, h, scale / factor, feature, 1 + (p.p2 / 100f * 6).roundToInt(), p.mode,
+                    p.amount / 100f, p.seed, cancelled)
+            }
+        }
+        AdjustKind.BLOOM -> {
+            val w = source.width
+            val h = source.height
+            val px = IntArray(w * h)
+            source.getPixels(px, 0, w, 0, 0, w, h)
+            val glowBits = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            glowBits.setPixels(brightPass(px, p.p1 / 100f), 0, w, 0, 0, w, h)
+            val sigma = longestSide * (.003f + .05f * (p.p2 / 100f)) * scale
+            val blurred = blurBitmap(glowBits, sigma, false, cancelled)
+            glowBits.recycle()
+            if (blurred == null) null else {
+                val glow = IntArray(w * h)
+                blurred.getPixels(glow, 0, w, 0, 0, w, h)
+                blurred.recycle()
+                bloomCombine(px, glow, p.amount, p.p3)
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.setPixels(px, 0, w, 0, 0, w, h) }
+            }
+        }
+        AdjustKind.GLITCH -> pixelOp(source, 1, false) { px, w, h ->
+            glitch(px, w, h, p.mode, p.amount, longestSide * (.004f + .05f * p.p1 / 100f) * scale, p.seed); true
+        }
+        AdjustKind.HALFTONE -> {
+            val factor = if (preview) (maxOf(source.width, source.height) / 1400).coerceIn(1, 2) else 1
+            pixelOp(source, factor, false) { px, w, h ->
+                halftone(px, w, h, p.mode, longestSide * (.003f + .03f * p.p1 / 100f) * scale / factor, p.amount / 100f); true
+            }
+        }
+        AdjustKind.CHROMATIC -> pixelOp(source, 1, keepAlpha) { px, w, h ->
+            chromatic(px, w, h, p.mode, longestSide * .025f * (p.amount / 100f) * scale, p.angle, p.centerX * w, p.centerY * h); true
         }
         AdjustKind.CURVES, AdjustKind.SHARPEN -> {
             val w = source.width
@@ -3124,6 +3165,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.GRADIENT -> "Gradient Map ${params.amount.roundToInt()}%"
             AdjustKind.MOTION -> "Motion Blur ${params.amount.roundToInt()}%"
             AdjustKind.PERSPECTIVE -> "Perspective Blur ${params.amount.roundToInt()}%"
+            AdjustKind.NOISE -> "Noise ${params.amount.roundToInt()}%"
+            AdjustKind.BLOOM -> "Bloom ${params.amount.roundToInt()}%"
+            AdjustKind.GLITCH -> "Glitch ${params.amount.roundToInt()}%"
+            AdjustKind.HALFTONE -> "Halftone ${params.amount.roundToInt()}%"
+            AdjustKind.CHROMATIC -> "Chromatic Aberration ${params.amount.roundToInt()}%"
         }
         adjustExecutor.execute {
             val started = SystemClock.uptimeMillis()
@@ -3213,7 +3259,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** Perspective Blur's focal point, drawn as a ring on the canvas. */
     private fun drawAdjustFocus(canvas: Canvas) {
         val a = adjust ?: return
-        if (a.kind != AdjustKind.PERSPECTIVE || a.comparing) return
+        val focal = a.kind == AdjustKind.PERSPECTIVE || (a.kind == AdjustKind.CHROMATIC && a.params.mode == 0)
+        if (!focal || a.comparing) return
         val x = a.params.centerX * docWidth
         val y = a.params.centerY * docHeight
         val r = 22f * density / scale

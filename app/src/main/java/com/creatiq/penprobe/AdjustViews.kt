@@ -126,6 +126,53 @@ internal class AdjustTile(context: android.content.Context, val kind: AdjustKind
                     canvas.drawLine(cx - half, y, cx + half, y, paint)
                 }
             }
+            AdjustKind.NOISE -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                for (i in 0 until 26) {
+                    val px = cx - s + ((i * 37) % 23) / 23f * 2 * s
+                    val py = cy - s + ((i * 53) % 19) / 19f * 2 * s
+                    paint.alpha = 120 + (i * 41) % 135
+                    canvas.drawCircle(px, py, (1.2f + (i % 3) * .7f) * d, paint)
+                }
+                paint.alpha = 255
+            }
+            AdjustKind.BLOOM -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.shader = android.graphics.RadialGradient(cx, cy, s * 1.3f,
+                    intArrayOf(0xffffffff.toInt(), if (isSelected) 0x993e9bff.toInt() else 0x88ffffff.toInt(), 0x00ffffff),
+                    floatArrayOf(0f, .35f, 1f), android.graphics.Shader.TileMode.CLAMP)
+                canvas.drawCircle(cx, cy, s * 1.3f, paint)
+                paint.shader = null
+            }
+            AdjustKind.GLITCH -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                val rows = floatArrayOf(-.9f, -.45f, 0f, .45f)
+                val shifts = floatArrayOf(.2f, -.35f, .4f, -.1f)
+                for (i in rows.indices) {
+                    paint.color = 0xffff5a5a.toInt(); paint.alpha = 170
+                    canvas.drawRect(cx - s + shifts[i] * s - 2 * d, cy + rows[i] * s, cx + s * .7f + shifts[i] * s - 2 * d, cy + (rows[i] + .3f) * s, paint)
+                    paint.color = 0xff4db8ff.toInt(); paint.alpha = 170
+                    canvas.drawRect(cx - s + shifts[i] * s + 2 * d, cy + rows[i] * s, cx + s * .7f + shifts[i] * s + 2 * d, cy + (rows[i] + .3f) * s, paint)
+                }
+                paint.alpha = 255
+            }
+            AdjustKind.HALFTONE -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                for (r in 0..3) for (c in 0..3) {
+                    val f = (r + c) / 6f
+                    canvas.drawCircle(cx - s * .75f + c * s * .5f, cy - s * .75f + r * s * .5f, (.8f + 2.6f * f) * d, paint)
+                }
+            }
+            AdjustKind.CHROMATIC -> {
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 2.4f * d
+                paint.color = 0xffff5a5a.toInt()
+                canvas.drawCircle(cx - 2.5f * d, cy, s * .8f, paint)
+                paint.color = 0xff4db8ff.toInt()
+                canvas.drawCircle(cx + 2.5f * d, cy, s * .8f, paint)
+                paint.color = silver
+                canvas.drawCircle(cx, cy, s * .8f, paint)
+            }
             AdjustKind.BLUR -> {
                 paint.style = android.graphics.Paint.Style.FILL
                 paint.shader = android.graphics.LinearGradient(cx - s, cy - s, cx + s, cy + s,
