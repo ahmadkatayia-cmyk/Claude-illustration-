@@ -80,9 +80,10 @@ import kotlin.math.sqrt
 
 /** PNG/thumbnail replay uses the same stack rules as the editor.
  *  Strips suffice unless an operation has to read pixels from another row. */
-internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, profile: PngRenderProfile?) {
+internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, profile: PngRenderProfile?,
+                                  background: Int = Color.WHITE) {
     val out = Canvas(bitmap)
-    out.drawColor(Color.WHITE)
+    if (background != Color.TRANSPARENT) out.drawColor(background)
     val ink = StrokeInk()
     val over = Paint()
     val atop = Paint().apply { xfermode = CLIP_BLEND }

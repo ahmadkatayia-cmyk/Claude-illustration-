@@ -360,6 +360,22 @@ internal class LayerHistory {
         return moveUnits(ranges, otherTop, group, setGroup = true)
     }
 
+    /** Replace the layers at [indices] with [result], placed where the lowest of them was. One undo step. */
+    fun mergeLayers(indices: Collection<Int>, result: SketchLayer): Boolean {
+        val set = indices.filter { it in state.layers.indices }.toSet()
+        if (set.size < 2) return false
+        val bottom = set.min()
+        val kept = state.layers.filterIndexed { i, _ -> i !in set }.sumOf { it.image?.png?.size?.toLong() ?: 0L }
+        if (kept + (result.image?.png?.size ?: 0) > MAX_IMAGE_BYTES) return false
+        val next = ArrayList<SketchLayer>(state.layers.size - set.size + 1)
+        var active = 0
+        for ((i, layer) in state.layers.withIndex()) {
+            if (i == bottom) { active = next.size; next += result } else if (i !in set) next += layer
+        }
+        if (next[0].clipped) next[0] = next[0].copy(clipped = false)
+        return commit(LayerState(next, active))
+    }
+
     /** Delete several layers in one step. At least one layer must remain. */
     fun deleteLayers(indices: Collection<Int>): Boolean {
         val doomed = indices.filter { it in state.layers.indices }.toSet()

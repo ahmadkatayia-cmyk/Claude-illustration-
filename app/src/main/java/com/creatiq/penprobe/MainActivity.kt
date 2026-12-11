@@ -1286,6 +1286,20 @@ class MainActivity : Activity() {
             } else Toast.makeText(this, "These layers can't be grouped here", Toast.LENGTH_SHORT).show()
             redraw()
         }
+        barButton("Merge", 0xff6a4fd8.toInt()) {
+            val chosen = selectedIndices()
+            if (chosen.size < 2) {
+                Toast.makeText(this, "Select at least two layers", Toast.LENGTH_SHORT).show()
+                return@barButton
+            }
+            status.text = "Merging ${chosen.size} layers…"
+            drawing.mergeLayers(chosen, down = false) { message ->
+                selected.clear()
+                status.text = message
+                refreshButtons()
+                redraw()
+            }
+        }
         barButton("Delete", 0xffed4146.toInt()) {
             val chosen = selectedIndices()
             if (chosen.size >= drawing.layerState.layers.size) {
@@ -1838,6 +1852,14 @@ class MainActivity : Activity() {
             if (canUp) items += "Move up" to { if (drawing.moveLayer(1)) { redraw(); scrollToActive() } }
             if (canDown) items += "Move down" to { if (drawing.moveLayer(-1)) { redraw(); scrollToActive() } }
             if (state.layers.size < drawing.layerLimit) items += "Duplicate" to { duplicate(index) }
+            if (drawing.canMergeDown(index)) items += "Merge Down" to {
+                status.text = "Merging ${layer.name} down…"
+                drawing.mergeLayers(listOf(index - 1, index), down = true) { message ->
+                    status.text = message
+                    refreshButtons()
+                    redraw()
+                }
+            }
             if (state.layers.size > 1) items += "Delete…" to { deletion(index, layer) }
             showMenu(items)
         }

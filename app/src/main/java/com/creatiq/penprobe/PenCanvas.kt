@@ -3037,6 +3037,80 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun layerBlocks(indices: Collection<Int>) = history.blocksOf(indices)
     fun groupLayers(indices: Collection<Int>) = historyStep { history.groupLayers(indices) }
     fun deleteLayers(indices: Collection<Int>) = historyStep { history.deleteLayers(indices) }
+
+    /** True when the layer at [index] can merge into the one below: same folder, and an unclipped
+     *  layer never merges into a clipped one (its pixels would be cut to that base). */
+    fun canMergeDown(index: Int): Boolean {
+        val layers = history.state.layers
+        val upper = layers.getOrNull(index) ?: return false
+        val lower = layers.getOrNull(index - 1) ?: return false
+        return upper.group?.id == lower.group?.id && (upper.clipped || !lower.clipped)
+    }
+
+    var merging = false
+        private set
+    private val mergeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /**
+     * Merge layers into one picture layer where the lowest was. Merge Down ([down]) keeps the lower
+     * layer's opacity, blend mode and clipping and bakes the upper layer onto it; merging a selection
+     * (whole clipping groups) bakes everything as it looks into a Normal, 100% layer.
+     */
+    fun mergeLayers(indices: Collection<Int>, down: Boolean, done: (String) -> Unit) {
+        if (merging || smudgePending > 0 || adjust != null) return done("Busy, try again in a moment")
+        cancelLowerWarmup()
+        finishStroke()
+        val state = history.state
+        val set = (if (down) indices.toList() else history.blocksOf(indices).flatMap { it.toList() })
+            .filter { it in state.layers.indices }.distinct().sorted()
+        if (set.size < 2) return done("Choose at least two layers")
+        val sources = set.map { state.layers[it] }
+        val inSet = set.toHashSet()
+        val render = set.mapIndexed { k, i ->
+            val layer = state.layers[i]
+            var base = i
+            while (base > 0 && state.layers[base].clipped) base--
+            // A clipped layer stays clipped only to a base that is merged with it; the result is
+            // clipped to an outside base again (Merge Down keeps the lower layer's clipping).
+            var copy = layer.copy(visible = true, group = null, reference = false,
+                clipped = k > 0 && layer.clipped && base != i && base in inSet)
+            if (k == 0 && down) copy = copy.copy(opacity = 100, blend = LayerBlend.NORMAL)
+            copy
+        }
+        val bottom = sources[0]
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        merging = true
+        bakingPaused = true
+        val started = SystemClock.uptimeMillis()
+        mergeExecutor.execute {
+            val image = try {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    renderClippedProject(Sketch(docWidth, docHeight, render), bitmap, 1f, null, Color.TRANSPARENT)
+                    val px = IntArray(w * h)
+                    bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                    LayerImage(fastPng(px, w, h))
+                } finally { bitmap.recycle() }
+            } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
+            post {
+                merging = false
+                bakingPaused = false
+                val now = history.state.layers
+                val same = set.all { now.getOrNull(it) === state.layers[it] } && now.size == state.layers.size
+                if (image == null) return@post done("Not enough memory to merge these layers")
+                if (!same) return@post done("The layers changed; nothing merged")
+                val result = bottom.copy(image = image, strokes = emptyList(), mask = null, visible = true,
+                    reference = sources.any { it.reference } && bottom.reference,
+                    opacity = if (down) bottom.opacity else 100,
+                    blend = if (down) bottom.blend else LayerBlend.NORMAL,
+                    clipped = down && bottom.clipped)
+                val ok = historyStep { history.mergeLayers(set, result) }
+                done(if (ok) "Merged ${set.size} layers · ${SystemClock.uptimeMillis() - started} ms"
+                    else "These layers can't be merged (too much picture data)")
+            }
+        }
+    }
     fun newGroup() = change { history.newGroup() }
     fun leaveGroup() = historyStep { history.leaveGroup() }
     fun renameGroup(id: Int, name: String) = change { history.renameGroup(id, name) }
