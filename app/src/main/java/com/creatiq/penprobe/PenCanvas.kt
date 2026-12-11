@@ -1858,7 +1858,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             penLatency.add(SystemClock.uptimeMillis() - lastPenEventMs)
             lastPenEventMs = 0L
         }
-        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked) return
+        // The prediction is a plain round line; on a textured or scattered library brush it shows
+        // as a solid dot riding the pen tip, so only the classic tips get it.
+        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked || strokeTip.def != null) return
         val last = stroke.lastOrNull() ?: return
         if (!predictor.predict(PREDICTION_MS, 24f * density, predicted)) return
         val px = viewport.documentX(predicted[0], predicted[1]).coerceIn(0f, docWidth)
@@ -2828,7 +2830,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         stylus = false
         if (!uncommitted.isNullOrEmpty() && !hasStrokeOverlay) {
             if (strokeIsMask) refreshActiveMask(force = true)
-            else repairMiddle(history.state.layer, Stroke(uncommitted).bounds)
+            else repairMiddle(history.state.layer, Stroke(uncommitted, tip = strokeTip).bounds)
         }
         postInvalidateOnAnimation()
     }
@@ -4065,7 +4067,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 rendered = ClipBands.from(history.state)
                 afterHistoryChange()
             } else {
-                if (!hasStrokeOverlay) repairMiddle(history.state.layer, Stroke(stroke).bounds)
+                if (!hasStrokeOverlay) repairMiddle(history.state.layer, Stroke(stroke, tip = strokeTip).bounds)
                 invalidate()
             }
         }

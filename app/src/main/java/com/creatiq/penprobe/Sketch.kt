@@ -45,9 +45,12 @@ internal data class Stroke(val points: List<Dot>, val color: Int = DEFAULT_INK, 
         var t = Float.POSITIVE_INFINITY
         var r = Float.NEGATIVE_INFINITY
         var b = Float.NEGATIVE_INFINITY
+        // Scattered and rotated library stamps land outside the pen path.
+        val reach = tip.reach
         for (p in points) {
-            l = minOf(l, p.x - p.radius); t = minOf(t, p.y - p.radius)
-            r = maxOf(r, p.x + p.radius); b = maxOf(b, p.y + p.radius)
+            val pr = p.radius * reach
+            l = minOf(l, p.x - pr); t = minOf(t, p.y - pr)
+            r = maxOf(r, p.x + pr); b = maxOf(b, p.y + pr)
         }
         InkBounds(l, t, r, b)
     }

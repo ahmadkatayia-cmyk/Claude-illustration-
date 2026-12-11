@@ -135,6 +135,9 @@ internal enum class BrushTip(val id: Int, val label: String, val spacing: Float,
 
     val hasGrain get() = this == HB || this == GOUACHE
 
+    /** How far a dab can reach from its point, in point radii (scatter, plus a rotated square stamp). */
+    val reach: Float get() = def?.let { (1f + it.scatter) * if (it.angle == StampAngle.NONE) 1f else 1.42f } ?: 1f
+
     fun pressureWidth(force: Float): Float {
         def?.let { d ->
             val f = force.coerceIn(0f, 1f)
