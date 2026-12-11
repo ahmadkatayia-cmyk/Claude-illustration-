@@ -1100,6 +1100,9 @@ class MainActivity : Activity() {
         actions += "Export…" to { chooseExport() }
         actions += "Fit canvas" to { drawing.fitCanvas(); status.text = "Canvas fitted to screen" }
         actions += "Stress benchmark (4K)…" to { confirmStressBenchmark() }
+        actions += "Brush benchmark (4K)…" to {
+            replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
+        }
         actions += "Brush & eraser settings" to { showBrushSettings() }
         if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) {
             actions += "Clear active layer…" to {
@@ -2171,6 +2174,77 @@ class MainActivity : Activity() {
             layersReadyMs = ms
             if (benchmark === run) run.start()
         }
+    }
+
+    /**
+     * Draws strokes with every brush at three sizes (and one at 60% opacity) on the 48-layer 4K project,
+     * one pen event per frame, timing the event's work and the frame it lands in.
+     */
+    private fun runBrushBenchmark() {
+        if (busy) return
+        closeLayersPanel()
+        colorPanel?.close()
+        val memoryBefore = BenchmarkReport.memory(this)
+        drawing.bakingPaused = true
+        val sketch = stressProject(48)
+        val openStart = SystemClock.elapsedRealtimeNanos()
+        val opened = drawing.openSketch(sketch, measurePhases = true)
+        val openNs = SystemClock.elapsedRealtimeNanos() - openStart
+        setBusy(true)
+        showEditor("Brush benchmark running…")
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val saved = toolSettings
+        val steps = ArrayList<BenchmarkStep>()
+        val cases = ArrayList<Triple<BrushTip, Int, Int>>()
+        for (tip in BrushTip.entries) for (size in intArrayOf(12, 60, 200)) cases += Triple(tip, size, 100)
+        cases += Triple(BrushTip.GOUACHE, 60, 60)
+        for ((tip, size, opacity) in cases) {
+            val group = "${tip.label} · ${size}px" + if (opacity < 100) " · $opacity%" else ""
+            var downTime = 0L
+            val w = drawing.width.toFloat()
+            val h = drawing.height.toFloat()
+            steps += BenchmarkStep(group, "$group setup") {
+                drawing.setBrushTip(tip)
+                drawing.setBrushSettings(BrushSettings(size, opacity, size))
+                downTime = SystemClock.uptimeMillis()
+                drawing.benchmarkPen(MotionEvent.ACTION_DOWN, downTime, w * .1f, h * .5f, .6f)
+                null
+            }
+            for (k in 1..40) {
+                val t = k / 40f
+                val x = w * (.1f + .8f * t)
+                val y = h * (.5f + .18f * kotlin.math.sin(t * 6.28f * 2))
+                val p = (.35f + .6f * kotlin.math.abs(kotlin.math.sin(t * 3.14f))).toFloat()
+                steps += BenchmarkStep(group, "$group point $k") {
+                    drawing.benchmarkPen(MotionEvent.ACTION_MOVE, downTime, x, y, p); null
+                }
+            }
+            steps += BenchmarkStep(group, "$group lift") {
+                drawing.benchmarkPen(MotionEvent.ACTION_UP, downTime, w * .9f, h * .5f, .4f); null
+            }
+        }
+        val run = StressBenchmark(steps,
+            onProgress = { done, total -> status.text = "Brush benchmark · $done / $total" },
+            onFinished = { results ->
+                benchmark = null
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                drawing.setBrushSettings(saved)
+                drawing.setBrushTip(brushTip, customBrush?.recipe ?: BrushRecipe.BASE)
+                setBusy(false)
+                dirty = false
+                drawing.bakingPaused = false
+                // Only the pen moves count; setup and lift are listed but not part of the per-brush rows.
+                val moves = results.filter { it.label.contains(" point ") }
+                val text = BenchmarkReport.build(this, "4K · 48 layers · brushes", openNs, opened.phases, moves,
+                    "One pen move per frame, 40 per brush. Work = the pen event; frame = until the next frame,\n" +
+                        "which includes showing the updated layer.\n" + drawing.renderBufferSummary(), memoryBefore)
+                lastBenchmarkReport = text
+                showBenchmarkReport(text)
+            })
+        benchmark = run
+        benchmarkPartial = { note -> "Brush benchmark$note" }
+        status.text = "Brush benchmark · loading layers…"
+        drawing.whenLayersLoaded { if (benchmark === run) run.start() }
     }
 
     private fun showBenchmarkReport(report: String) {

@@ -330,6 +330,16 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     val layerLimit get() = history.layerLimit
 
     /** Benchmark helper: pan and zoom like a two-finger gesture around the view center. */
+    /** Brush benchmark: one synthetic S Pen event at view position (x, y), through the normal touch path. */
+    fun benchmarkPen(action: Int, downTime: Long, x: Float, y: Float, pressure: Float) {
+        val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_STYLUS }
+        val coords = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; this.pressure = pressure; size = 1f }
+        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, arrayOf(props), arrayOf(coords),
+            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_STYLUS, 0)
+        onTouchEvent(event)
+        event.recycle()
+    }
+
     fun benchmarkNudge(dx: Float, zoom: Float) {
         val cx = width / 2f
         val cy = height / 2f
