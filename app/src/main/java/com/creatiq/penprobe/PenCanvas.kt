@@ -3174,20 +3174,25 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         adjustExecutor.execute {
             val started = SystemClock.uptimeMillis()
             var raster: Bitmap? = null
+            var renderMs = 0L; var effectMs = 0L; var pngMs = 0L
             val image = try {
                 val layerPixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 drawVectorLayer(Canvas(layerPixels), a.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
                     isolated = layerPixels, documentWidth = w, documentHeight = h)
+                renderMs = SystemClock.uptimeMillis() - started
                 val result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
                     if (it !== layerPixels) layerPixels.recycle()
                 }
+                effectMs = SystemClock.uptimeMillis() - started - renderMs
                 val px = IntArray(w * h)
                 result.getPixels(px, 0, w, 0, 0, w, h)
                 raster = if (result.width == rasterW && result.height == rasterH) result
                     else Bitmap.createScaledBitmap(result, rasterW, rasterH, true).also { result.recycle() }
-                LayerImage(fastPng(px, w, h))
+                val pngStart = SystemClock.uptimeMillis()
+                LayerImage(fastPng(px, w, h)).also { pngMs = SystemClock.uptimeMillis() - pngStart }
             } catch (_: OutOfMemoryError) { null }
             val ms = SystemClock.uptimeMillis() - started
+            val cores = Runtime.getRuntime().availableProcessors()
             post {
                 adjustBusy = false
                 val same = adjust === a && history.state.layers.getOrNull(a.index) === a.source
@@ -3201,7 +3206,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         }
                     }
                     bakingPaused = false
-                    done("$label applied · $ms ms")
+                    done("$label · $ms ms (layer $renderMs · effect $effectMs · png $pngMs · ${w}×$h · $cores cores)")
                 } else {
                     cancelAdjust()
                     done(if (image == null) "Not enough memory for this adjustment" else "The layer changed; nothing applied")

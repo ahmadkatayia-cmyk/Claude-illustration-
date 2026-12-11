@@ -168,8 +168,9 @@ internal fun applyColorDrop(px: IntArray, cost: ByteArray, w: Int, h: Int, level
 }
 
 /**
- * PNG of unpremultiplied ARGB pixels, written with the fastest deflate level. Much quicker than
- * Bitmap.compress on large canvases; the file is a little larger, and any PNG reader opens it.
+ * PNG of unpremultiplied ARGB pixels at the fastest deflate level, compressed in slices on all cores
+ * (each slice its own raw-deflate run, joined with sync flushes; the checksums are combined), so any
+ * PNG reader opens it. Much quicker than Bitmap.compress on large canvases.
  */
 internal fun fastPng(px: IntArray, w: Int, h: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream(w * h / 8 + 1024)
@@ -185,28 +186,65 @@ internal fun fastPng(px: IntArray, w: Int, h: Int): ByteArray {
     data.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
     chunk("IHDR", java.nio.ByteBuffer.allocate(13).putInt(w).putInt(h)
         .put(8).put(6).put(0).put(0).put(0).array())
-    val compressed = java.io.ByteArrayOutputStream(w * h / 8 + 1024)
-    val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
-    java.util.zip.DeflaterOutputStream(compressed, deflater, 1 shl 16).use { z ->
-        val line = ByteArray(1 + w * 4)
-        for (y in 0 until h) {
-            line[0] = 0
-            var o = 1
-            val row = y * w
-            for (x in 0 until w) {
-                val c = px[row + x]
-                if (c ushr 24 == 0) { line[o] = 0; line[o + 1] = 0; line[o + 2] = 0; line[o + 3] = 0 }
-                else {
-                    line[o] = (c shr 16).toByte(); line[o + 1] = (c shr 8).toByte()
-                    line[o + 2] = c.toByte(); line[o + 3] = (c ushr 24).toByte()
+    val slices = (Runtime.getRuntime().availableProcessors()).coerceIn(1, 8).let { if (h < 64) 1 else it }
+    val parts = arrayOfNulls<ByteArray>(slices)
+    val sums = LongArray(slices)
+    val lengths = LongArray(slices)
+    parallelRows(slices) { s0, s1 ->
+        for (s in s0 until s1) {
+            val y0 = h * s / slices
+            val y1 = h * (s + 1) / slices
+            val bytes = java.io.ByteArrayOutputStream((y1 - y0) * w / 2 + 64)
+            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED, true)
+            val z = java.util.zip.DeflaterOutputStream(bytes, deflater, 1 shl 16, true)
+            val adler = java.util.zip.Adler32()
+            val line = ByteArray(1 + w * 4)
+            for (y in y0 until y1) {
+                line[0] = 0
+                var o = 1
+                val row = y * w
+                for (x in 0 until w) {
+                    val c = px[row + x]
+                    if (c ushr 24 == 0) { line[o] = 0; line[o + 1] = 0; line[o + 2] = 0; line[o + 3] = 0 }
+                    else {
+                        line[o] = (c shr 16).toByte(); line[o + 1] = (c shr 8).toByte()
+                        line[o + 2] = c.toByte(); line[o + 3] = (c ushr 24).toByte()
+                    }
+                    o += 4
                 }
-                o += 4
+                z.write(line)
+                adler.update(line)
             }
-            z.write(line)
+            if (s == slices - 1) z.finish() else z.flush()
+            deflater.end()
+            parts[s] = bytes.toByteArray()
+            sums[s] = adler.value
+            lengths[s] = (y1 - y0).toLong() * line.size
         }
     }
-    deflater.end()
-    chunk("IDAT", compressed.toByteArray())
+    var adler = sums[0]
+    for (s in 1 until slices) adler = adler32Combine(adler, sums[s], lengths[s])
+    val idat = java.io.ByteArrayOutputStream(parts.sumOf { it!!.size } + 6)
+    idat.write(0x78); idat.write(0x01)
+    for (p in parts) idat.write(p!!)
+    idat.write((adler ushr 24).toInt() and 255); idat.write((adler ushr 16).toInt() and 255)
+    idat.write((adler ushr 8).toInt() and 255); idat.write(adler.toInt() and 255)
+    chunk("IDAT", idat.toByteArray())
     chunk("IEND", ByteArray(0))
     return out.toByteArray()
+}
+
+/** zlib's adler32_combine: the checksum of A followed by B from both checksums and B's length. */
+internal fun adler32Combine(a1: Long, a2: Long, len2: Long): Long {
+    val base = 65521L
+    val rem = len2 % base
+    var sum1 = a1 and 0xffff
+    var sum2 = (rem * sum1) % base
+    sum1 += (a2 and 0xffff) + base - 1
+    sum2 += ((a1 shr 16) and 0xffff) + ((a2 shr 16) and 0xffff) + base - rem
+    if (sum1 >= base) sum1 -= base
+    if (sum1 >= base) sum1 -= base
+    if (sum2 >= base shl 1) sum2 -= base shl 1
+    if (sum2 >= base) sum2 -= base
+    return sum1 or (sum2 shl 16)
 }
