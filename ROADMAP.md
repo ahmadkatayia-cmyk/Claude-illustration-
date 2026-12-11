@@ -71,7 +71,7 @@ Only finished tools are listed. Each applies to the active layer or the selectio
 | 11 | Glitch | filter | Artifact / Wave / Signal / Diverge, amount, block size, zoom | ✅ 0.49 |
 | 12 | Halftone | filter | Full Color / Screen Print / Newspaper, dot size | ✅ 0.49 |
 | 13 | Chromatic Aberration | filter | Perspective (focal point) or Displace, amount, transparency, falloff | ✅ 0.49 |
-| 14 | Liquify | warp | Push, Twirl right/left, Pinch, Expand, Crystals, Edge, Reconstruct, Adjust, Reset; size, pressure, distortion, momentum | 🟡 0.50: Push, Twirl ↻/↺, Pinch, Expand, Reconstruct; Size, Pressure (Crystals, Edge, Adjust, Momentum later) |
+| 14 | Liquify | warp | Push, Twirl right/left, Pinch, Expand, Crystals, Edge, Reconstruct, Adjust, Reset; size, pressure, distortion, momentum | ✅ 0.50: Push, Twirl ↻/↺, Pinch, Expand, Reconstruct; Size, Pressure (Crystals, Edge, Adjust, Momentum later) |
 | 15 | Clone | paint | source point, any brush | ⬜ |
 | — | Pencil mode | all except Liquify and Clone | paint the adjustment on with the S Pen instead of the whole layer | ⬜ |
 
