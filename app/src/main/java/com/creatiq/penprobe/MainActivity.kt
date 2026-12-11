@@ -2143,20 +2143,28 @@ class MainActivity : Activity() {
             val zoom = if (k % 30 < 15) 1.01f else 1f / 1.01f
             steps.add(BenchmarkStep("Pan/zoom", "Pan/zoom $k") { drawing.benchmarkNudge(dx, zoom); null })
         }
+        // Keep the screen on: a long run used to end when the phone turned the screen off.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val title = "4K · $n layers" + if (sparse) " (patches)" else ""
+        fun report(results: List<StressBenchmark.Result>, note: String) = BenchmarkReport.build(this, title + note,
+            openNs, opened.phases, results,
+            "Layers ready (background, parallel): $layersReadyMs ms after open\n" +
+                "Layer limit for this canvas on this device: ${drawing.layerLimit}\n" +
+                drawing.renderBufferSummary() + "\n" + drawing.readbackSummary() + "\n" +
+                drawing.rasterEventSummary(), memoryBefore)
         val run = StressBenchmark(steps,
             onProgress = { done, total -> status.text = "Stress benchmark · $done / $total" },
             onFinished = { results ->
                 benchmark = null
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 setBusy(false)
                 dirty = false
                 drawing.bakingPaused = false
-                val report = BenchmarkReport.build(this, "4K · $n layers", openNs, opened.phases, results,
-                    "Layers ready (background, parallel): $layersReadyMs ms after open\n" +
-                    "Layer limit for this canvas on this device: ${drawing.layerLimit}\n" +
-                    drawing.renderBufferSummary() + "\n" + drawing.readbackSummary() + "\n" +
-                    drawing.rasterEventSummary(), memoryBefore)
-                showBenchmarkReport(report)
+                val text = report(results, "")
+                lastBenchmarkReport = text
+                showBenchmarkReport(text)
             })
+        benchmarkPartial = { note -> report(run.partial, note) }
         benchmark = run
         status.text = "Stress benchmark · loading layers…"
         drawing.whenLayersLoaded { ms ->
@@ -2180,15 +2188,28 @@ class MainActivity : Activity() {
         val run = benchmark ?: return
         run.cancel()
         benchmark = null
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Keep what was measured: it is shown from Diagnostics → Last benchmark report.
+        lastBenchmarkReport = runCatching { benchmarkPartial?.invoke(" · stopped early after ${run.partial.size} steps") }.getOrNull()
         drawing.bakingPaused = false
         setBusy(false)
-        status.text = "Benchmark cancelled"
+        status.text = "Benchmark stopped · its results so far are in Diagnostics → Last benchmark report"
     }
 
+    /** The last benchmark report (finished or stopped early), shown again from Diagnostics. */
+    private var lastBenchmarkReport: String? = null
+    private var benchmarkPartial: ((String) -> String)? = null
+
     private fun showLayerDiagnostics() {
-        val labels = arrayOf("Memory details", "Layer timing", "Open timing", "Pen latency",
+        val labels = arrayOf("Last benchmark report", "Memory details", "Layer timing", "Open timing", "Pen latency",
             "Pen prediction: " + if (drawing.penPrediction) "On → turn off" else "Off → turn on")
-        AlertDialog.Builder(this).setTitle("Diagnostics").setItems(labels) { _, index ->
+        AlertDialog.Builder(this).setTitle("Diagnostics").setItems(labels) { _, picked ->
+            if (picked == 0) {
+                lastBenchmarkReport?.let { showBenchmarkReport(it) }
+                    ?: Toast.makeText(this, "Run a stress benchmark first (Actions)", Toast.LENGTH_SHORT).show()
+                return@setItems
+            }
+            val index = picked - 1
             if (index == 4) {
                 drawing.penPrediction = !drawing.penPrediction
                 drawing.penLatency.clear()
@@ -2201,7 +2222,7 @@ class MainActivity : Activity() {
                 3 -> drawing.penLatency.report(drawing.penPrediction)
                 else -> lastOpenTiming?.report() ?: "Open a saved project from Gallery first."
             }
-            AlertDialog.Builder(this).setTitle(labels[index]).setMessage(details).setPositiveButton("Done", null).show()
+            AlertDialog.Builder(this).setTitle(labels[picked]).setMessage(details).setPositiveButton("Done", null).show()
         }.setNegativeButton("Close", null).show()
     }
 

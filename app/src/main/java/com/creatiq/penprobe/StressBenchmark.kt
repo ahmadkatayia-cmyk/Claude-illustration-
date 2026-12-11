@@ -24,6 +24,8 @@ internal class StressBenchmark(
                  val phases: LayerRebuildTiming?)
 
     private val results = ArrayList<Result>(steps.size)
+    /** The steps measured so far (for a report when the run is stopped early). */
+    val partial: List<Result> get() = results.toList()
     private var index = 0
     private var stepStart = 0L
     private var pendingWork = 0L
