@@ -5,6 +5,25 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** Worker threads for pixel work: every core but one, so the UI stays smooth. */
+private val pixelPool: java.util.concurrent.ExecutorService by lazy {
+    java.util.concurrent.Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 7))
+}
+private val pixelThreads get() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 7)
+
+/** Run [body] over 0 until [count] in slices on the pixel threads; each slice must touch only its own rows. */
+internal fun parallelRows(count: Int, body: (from: Int, to: Int) -> Unit) {
+    val threads = pixelThreads
+    if (threads == 1 || count < 64) { body(0, count); return }
+    val slices = threads * 2
+    val futures = (0 until slices).map { k ->
+        val from = count * k / slices
+        val to = count * (k + 1) / slices
+        pixelPool.submit { body(from, to) }
+    }
+    futures.forEach { it.get() }
+}
+
 /** The adjustments and filters, in the dock's order. Only finished ones are listed in the dock. */
 internal enum class AdjustKind(val label: String) {
     HSL("HSL"),
@@ -241,7 +260,7 @@ private fun boxPass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizo
     val len = if (horizontal) w else h
     val step = if (horizontal) 1 else w
     val div = 2 * r + 1
-    for (line in 0 until lines) {
+    parallelRows(lines) { fromLine, toLine -> for (line in fromLine until toLine) {
         val start = if (horizontal) line * w else line
         var sa = 0; var sr = 0; var sg = 0; var sb = 0
         for (k in -r..r) {
@@ -259,7 +278,7 @@ private fun boxPass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizo
             sb += (inn and 255) - (out and 255)
             idx += step
         }
-    }
+    } }
 }
 
 
@@ -356,8 +375,9 @@ internal fun motionBlur(px: IntArray, w: Int, h: Int, length: Float, angle: Floa
     val oy = IntArray(2 * taps + 1) { ((it - taps) * step * sin(rad)).roundToInt() }
     val src = px.copyOf()
     val n = ox.size
-    for (y in 0 until h) {
-        if (y and 63 == 0 && cancelled()) return false
+    val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+    parallelRows(h) { y0, y1 -> for (y in y0 until y1) {
+        if (y and 63 == 0 && (stop.get() || cancelled())) { stop.set(true); return@parallelRows }
         for (x in 0 until w) {
             var sa = 0; var sr = 0; var sg = 0; var sb = 0
             for (k in 0 until n) {
@@ -366,7 +386,8 @@ internal fun motionBlur(px: IntArray, w: Int, h: Int, length: Float, angle: Floa
             }
             px[y * w + x] = ((sa / n) shl 24) or ((sr / n) shl 16) or ((sg / n) shl 8) or (sb / n)
         }
-    }
+    } }
+    if (stop.get()) return false
     unpremultiply(px)
     return true
 }
@@ -384,23 +405,28 @@ internal fun zoomBlur(px: IntArray, w: Int, h: Int, cx: Float, cy: Float, amount
     var src = px.copyOf()
     var dst = px
     var step = total / 63f
+    val stop = java.util.concurrent.atomic.AtomicBoolean(false)
     for (pass in 0..2) {
-        for (y in 0 until h) {
-            if (y and 63 == 0 && cancelled()) return false
+        val from = src
+        val into = dst
+        val passStep = step
+        parallelRows(h) { y0, y1 -> for (y in y0 until y1) {
+            if (y and 63 == 0 && (stop.get() || cancelled())) { stop.set(true); return@parallelRows }
             val dy = y - cy
             for (x in 0 until w) {
                 val dx = x - cx
                 var sa = 0; var sr = 0; var sg = 0; var sb = 0
                 for (k in 0..3) {
-                    val f = 1f - k * step
+                    val f = 1f - k * passStep
                     val sx = (cx + dx * f).roundToInt().coerceIn(0, w - 1)
                     val sy = (cy + dy * f).roundToInt().coerceIn(0, h - 1)
-                    val c = src[sy * w + sx]
+                    val c = from[sy * w + sx]
                     sa += c ushr 24; sr += (c shr 16) and 255; sg += (c shr 8) and 255; sb += c and 255
                 }
-                dst[y * w + x] = ((sa shr 2) shl 24) or ((sr shr 2) shl 16) or ((sg shr 2) shl 8) or (sb shr 2)
+                into[y * w + x] = ((sa shr 2) shl 24) or ((sr shr 2) shl 16) or ((sg shr 2) shl 8) or (sb shr 2)
             }
-        }
+        } }
+        if (stop.get()) return false
         step *= 4f
         if (pass < 2) { val t = src; src = dst; dst = t }
     }
@@ -461,8 +487,10 @@ internal fun applyNoise(px: IntArray, w: Int, h: Int, pxPerDoc: Float, feature: 
     val k = mix.coerceIn(0f, 1f)
     if (k <= 0f) return true
     val inv = 1f / (pxPerDoc * feature.coerceAtLeast(.5f))
-    for (y in 0 until h) {
-        if (y and 31 == 0 && cancelled()) return false
+    val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+    parallelRows(h) { y0, y1 -> for (y in y0 until y1) {
+        if (stop.get()) return@parallelRows
+        if (y and 31 == 0 && cancelled()) { stop.set(true); return@parallelRows }
         for (x in 0 until w) {
             val i = y * w + x
             val c = px[i]
@@ -475,8 +503,8 @@ internal fun applyNoise(px: IntArray, w: Int, h: Int, pxPerDoc: Float, feature: 
             }
             px[i] = (c and -0x1000000) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
         }
-    }
-    return true
+    } }
+    return !stop.get()
 }
 
 /** Bloom step 1: the bright parts (above [threshold] 0..1, softly), opaque on black. */
@@ -520,7 +548,7 @@ internal fun glitch(px: IntArray, w: Int, h: Int, mode: Int, amount: Float, bloc
     val src = px.copyOf()
     val b = block.coerceAtLeast(2f)
     fun at(x: Int, y: Int) = src[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)]
-    for (y in 0 until h) {
+    parallelRows(h) { y0, y1 -> for (y in y0 until y1) {
         val band = (y / b).toInt()
         var dx = 0f
         var split = 0f
@@ -557,7 +585,7 @@ internal fun glitch(px: IntArray, w: Int, h: Int, mode: Int, amount: Float, bloc
             if (mode == 2 && hash01(x, y, seed + 11) < .015f * k) { rr = 255; gg = 255; bb = 255 }
             px[y * w + x] = if (a == 0) 0 else (a shl 24) or (rr shl 16) or (gg shl 8) or bb
         }
-    }
+    } }
 }
 
 /** Halftone in place: 0 Full Color (CMY dots), 1 Screen Print (colored dots), 2 Newspaper (black dots). */
@@ -568,8 +596,11 @@ internal fun halftone(px: IntArray, w: Int, h: Int, mode: Int, cell: Float, mix:
     val src = px.copyOf()
     fun sample(x: Float, y: Float) = src[y.roundToInt().coerceIn(0, h - 1) * w + x.roundToInt().coerceIn(0, w - 1)]
     // Coverage 0..1 of a dot grid at [angle] for a value [of] (0 = no ink, 1 = full) read at the cell's center.
+    val trig = HashMap<Float, FloatArray>()
+    for (ang in floatArrayOf(0f, .2618f, 1.309f, .7854f)) trig[ang] = floatArrayOf(cos(ang), sin(ang))
     fun cover(x: Int, y: Int, angle: Float, of: (Int) -> Float): Float {
-        val c = cos(angle); val s = sin(angle)
+        val t = trig.getValue(angle)
+        val c = t[0]; val s = t[1]
         val u = (x * c + y * s) / size
         val v = (-x * s + y * c) / size
         val cu = kotlin.math.floor(u) + .5f
@@ -579,7 +610,7 @@ internal fun halftone(px: IntArray, w: Int, h: Int, mode: Int, cell: Float, mix:
         val dist = kotlin.math.hypot(u - cu, v - cv)
         return ((r - dist) * size + .5f).coerceIn(0f, 1f)
     }
-    for (y in 0 until h) for (x in 0 until w) {
+    parallelRows(h) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
         val i = y * w + x
         val c = src[i]
         if (c ushr 24 == 0) continue
@@ -592,7 +623,7 @@ internal fun halftone(px: IntArray, w: Int, h: Int, mode: Int, cell: Float, mix:
             }
             1 -> {
                 val ang = .7854f
-                val cs = cos(ang); val sn = sin(ang)
+                val cs = .70710677f; val sn = .70710677f
                 val u = (x * cs + y * sn) / size; val v = (-x * sn + y * cs) / size
                 val center = sample(((kotlin.math.floor(u) + .5f) * cs - (kotlin.math.floor(v) + .5f) * sn) * size,
                     ((kotlin.math.floor(u) + .5f) * sn + (kotlin.math.floor(v) + .5f) * cs) * size)
@@ -615,7 +646,7 @@ internal fun halftone(px: IntArray, w: Int, h: Int, mode: Int, cell: Float, mix:
             return (b + (value - b) * k).roundToInt().coerceIn(0, 255)
         }
         px[i] = (c and -0x1000000) or (ch(16, out[0]) shl 16) or (ch(8, out[1]) shl 8) or ch(0, out[2])
-    }
+    } }
 }
 
 /**
@@ -631,7 +662,7 @@ internal fun chromatic(px: IntArray, w: Int, h: Int, mode: Int, shift: Float, an
         kotlin.math.hypot(w - cx, h - cy)).coerceAtLeast(1f)
     val rad = Math.toRadians(angle.toDouble())
     val dxs = (cos(rad) * shift).toFloat(); val dys = (sin(rad) * shift).toFloat()
-    for (y in 0 until h) for (x in 0 until w) {
+    parallelRows(h) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
         val r: Int; val b: Int
         if (mode == 0) {
             val k = shift / far
@@ -647,7 +678,7 @@ internal fun chromatic(px: IntArray, w: Int, h: Int, mode: Int, shift: Float, an
         val a = maxOf(ar, ag, ab)
         px[y * w + x] = (a shl 24) or (((r shr 16) and 255).coerceAtMost(a) shl 16) or
             (((g shr 8) and 255).coerceAtMost(a) shl 8) or (b and 255).coerceAtMost(a)
-    }
+    } }
     unpremultiplyPixels(px)
 }
 
