@@ -14,10 +14,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** The shape stamped at every dab, drawn in code (never copied from another app). */
-internal enum class StampShape { HARD, SOFT, CHALK, BRISTLE, ROUGH, SPECKLE, GRUNGE, FLAT }
+internal enum class StampShape { HARD, SOFT, CHALK, BRISTLE, ROUGH, SPECKLE, GRUNGE, FLAT,
+    HATCH, SPONGE, DOTS, CLOUD, BLADES, SPARKLE, LEAF, RAIN }
 
 /** Paper texture that shows through the stroke, fixed to the canvas (it does not slide with the brush). */
-internal enum class GrainKind { NONE, PAPER, CANVAS, COARSE }
+internal enum class GrainKind { NONE, PAPER, CANVAS, COARSE, WATERCOLOR }
 
 /** How each dab is turned. */
 internal enum class StampAngle { NONE, FOLLOW, FIXED_45, RANDOM }
@@ -53,8 +54,9 @@ internal class LibraryBrush(
 
 /** A set in the brush library. */
 internal enum class BrushSet(val label: String) {
-    SKETCHING("Sketching"), INKING("Inking"), PAINTING("Painting"), AIRBRUSHING("Airbrushing"),
-    CALLIGRAPHY("Calligraphy"), CHARCOALS("Charcoals"), TEXTURES("Textures"), CLASSIC("Classic")
+    SKETCHING("Sketching"), INKING("Inking"), DRAWING("Drawing"), PAINTING("Painting"), ARTISTIC("Artistic"),
+    CALLIGRAPHY("Calligraphy"), AIRBRUSHING("Airbrushing"), SPRAYPAINTS("Spraypaints"), CHARCOALS("Charcoals"),
+    TEXTURES("Textures"), ELEMENTS("Elements"), CLASSIC("Classic")
 }
 
 internal object BrushStamps {
@@ -127,6 +129,52 @@ internal object BrushStamps {
                     val inside = ((1f - kotlin.math.abs(dx)) * 8f).coerceIn(0f, 1f) * ((.35f - kotlin.math.abs(dy)) * 18f).coerceIn(0f, 1f)
                     inside * (.7f + .3f * hash(x / 3, 0, 21))
                 }
+                StampShape.HATCH -> {
+                    val edge = ((1f - d) * 8f).coerceIn(0f, 1f)
+                    val f = ((dx - dy) * 5f).let { it - floor(it) }
+                    edge * ((.16f - kotlin.math.abs(f - .5f)) * 30f + .5f).coerceIn(0f, 1f)
+                }
+                StampShape.SPONGE -> if (d >= 1f) 0f else {
+                    val t = fbm(x / 7f, y / 7f, 23, 3)
+                    ((t - .47f) * 9f).coerceIn(0f, 1f) * ((1f - d) * 5f).coerceIn(0f, 1f)
+                }
+                StampShape.DOTS -> if (d >= 1f) 0f else {
+                    val gx = (x % 16) - 7.5f; val gy = (y % 16) - 7.5f
+                    ((5f - sqrt(gx * gx + gy * gy)) * .9f).coerceIn(0f, 1f)
+                }
+                StampShape.CLOUD -> if (d >= 1f) 0f else {
+                    val t = fbm(x / 22f, y / 22f, 61, 4)
+                    (exp(-d * d * 3f) * (.35f + t)).coerceIn(0f, 1f) * (1f - d * d)
+                }
+                StampShape.BLADES -> {
+                    // Blades of grass growing up from the bottom middle.
+                    var m = 0f
+                    for (k in 0 until 7) {
+                        val lean = (hash(k, 5, 91) - .5f) * 1.1f
+                        val tall = .55f + .45f * hash(k, 6, 91)
+                        val t = ((1f - dy) / 2f / tall)
+                        if (t < 0f || t > 1f) continue
+                        val bx = (hash(k, 7, 91) - .5f) * .5f + lean * t * t
+                        val wdt = .07f * (1f - t)
+                        m = maxOf(m, ((wdt - kotlin.math.abs(dx - bx)) * c * .8f).coerceIn(0f, 1f))
+                    }
+                    m
+                }
+                StampShape.SPARKLE -> {
+                    val ax = kotlin.math.abs(dx); val ay = kotlin.math.abs(dy)
+                    val ray = maxOf(exp(-ay * ay * 900f) * (1f - ax).coerceAtLeast(0f), exp(-ax * ax * 900f) * (1f - ay).coerceAtLeast(0f))
+                    (ray + exp(-d * d * 30f)).coerceIn(0f, 1f)
+                }
+                StampShape.LEAF -> {
+                    val half = .42f * (1f - dx * dx).coerceAtLeast(0f)
+                    val inside = ((half - kotlin.math.abs(dy)) * c * .5f).coerceIn(0f, 1f)
+                    val rib = if (kotlin.math.abs(dy) < .025f && kotlin.math.abs(dx) < .9f) .55f else 1f
+                    inside * rib
+                }
+                StampShape.RAIN -> {
+                    val t = ((1f - dy) / 2f).coerceIn(0f, 1f)
+                    ((.04f * t + .008f - kotlin.math.abs(dx)) * c).coerceIn(0f, 1f) * t
+                }
                 StampShape.BRISTLE -> {
                     var m = 0f
                     for (b in bristles) {
@@ -160,6 +208,11 @@ internal object BrushStamps {
                     (.62f + .3f * weave + .12f * (hash(x, y, 5) - .5f)).coerceIn(0f, 1f)
                 }
                 GrainKind.COARSE -> if (hash(x / 2, y / 2, 17) > .38f) 1f else .1f
+                GrainKind.WATERCOLOR -> {
+                    val a = x * 2 * PI / n; val b = y * 2 * PI / n
+                    val t = fbm((cos(a) * 3 + 20).toFloat(), (sin(a) * 3 + sin(b) * 3 + 20).toFloat(), 71, 5)
+                    (.45f + .7f * (t - .5f) + .1f * hash(x, y, 29)).coerceIn(0f, 1f)
+                }
                 GrainKind.NONE -> 1f
             }
             px[y * n + x] = ((v * 255).toInt() shl 24) or 0xffffff
