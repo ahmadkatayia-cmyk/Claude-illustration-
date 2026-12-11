@@ -627,6 +627,7 @@ class MainActivity : Activity() {
                 refreshButtons()
             }
             EditorTool.BRUSH -> when {
+                drawing.smudging -> { drawing.setSmudge(false); status.text = "Brush"; refreshButtons() }
                 drawing.maskShade != null -> leaveEditorMask()
                 drawing.erasing -> {
                     drawing.setTool(false, activeInk.argb)
@@ -635,6 +636,7 @@ class MainActivity : Activity() {
                 else -> selectBrushTip()
             }
             EditorTool.ERASER -> {
+                drawing.setSmudge(false)
                 drawing.setTool(true, activeInk.argb)
                 refreshButtons()
             }
@@ -645,7 +647,13 @@ class MainActivity : Activity() {
                 else -> chooseSelectionShape(forTransform = true)
             }
             EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
-            EditorTool.SMUDGE -> Unit
+            EditorTool.SMUDGE -> {
+                // A third tool next to brush and eraser; size and opacity (= strength) come from the sliders.
+                if (drawing.erasing) drawing.setTool(false, activeInk.argb)
+                drawing.setSmudge(!drawing.smudging)
+                status.text = if (drawing.smudging) "Smudge · drag to blend · opacity sets the strength" else "Brush"
+                refreshButtons()
+            }
         }
     }
 
@@ -686,6 +694,7 @@ class MainActivity : Activity() {
             leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
         })
         adjustDock = dock
+        drawing.smudgeStatus = { message -> status.text = message }
         drawing.adjustEnded = {
             adjustControls?.let { editorWorkspace.removeView(it) }
             adjustControls = null
@@ -3674,7 +3683,7 @@ class MainActivity : Activity() {
         for (tool in EditorTool.entries) {
             val icon = editorStrip[tool]
             val enabled = when (tool) {
-                EditorTool.SMUDGE -> false
+                EditorTool.SMUDGE -> editing && !maskMode
                 EditorTool.ADJUSTMENTS -> editing && !maskMode && !drawing.adjustBusy
                 EditorTool.GALLERY, EditorTool.SIZE_OPACITY -> !busy
                 EditorTool.SELECTION, EditorTool.TRANSFORM -> !busy && !editingOpacity && !maskMode && !alphaLock
@@ -3685,8 +3694,9 @@ class MainActivity : Activity() {
             val selected = when (tool) {
                 EditorTool.LAYERS -> layerOverlay != null
                 EditorTool.ADJUSTMENTS -> adjustDock != null
-                EditorTool.BRUSH -> !erase && adjustDock == null
-                EditorTool.ERASER -> erase && adjustDock == null
+                EditorTool.SMUDGE -> drawing.smudging && adjustDock == null
+                EditorTool.BRUSH -> !erase && adjustDock == null && !drawing.smudging
+                EditorTool.ERASER -> erase && adjustDock == null && !drawing.smudging
                 EditorTool.SELECTION -> drawing.selecting && !drawing.canMoveSelection
                 EditorTool.TRANSFORM -> drawing.selecting && drawing.canMoveSelection
                 else -> false

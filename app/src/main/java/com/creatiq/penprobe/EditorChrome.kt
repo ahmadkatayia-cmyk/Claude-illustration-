@@ -27,7 +27,7 @@ internal enum class EditorTool(val label: String, val asset: Rect?) {
     TRANSFORM("Transform", Rect(803, 115, 1000, 306)),
     SELECTION("Selection", Rect(1050, 116, 1240, 310)),
     SIZE_OPACITY("Show or hide size and opacity", Rect(57, 442, 253, 653)),
-    SMUDGE("Smudge · not available yet", Rect(298, 433, 527, 659)),
+    SMUDGE("Smudge", Rect(298, 433, 527, 659)),
     BRUSH("Brush", Rect(550, 429, 758, 656)),
     ERASER("Eraser", Rect(803, 451, 1026, 660)),
     LAYERS("Layers", Rect(1050, 445, 1240, 618)),

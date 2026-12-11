@@ -3049,8 +3049,162 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         afterHistoryChange()
         return timing
     }
-    fun undo(): Boolean { cancelAdjust(); return historyStep { history.undo() } }
-    fun redo(): Boolean { cancelAdjust(); return historyStep { history.redo() } }
+    fun undo(): Boolean { if (smudgePending > 0) return false; cancelAdjust(); return historyStep { history.undo() } }
+    fun redo(): Boolean { if (smudgePending > 0) return false; cancelAdjust(); return historyStep { history.redo() } }
+
+    // ---- Smudge: drag paint around on the active layer. Shown at once on screen; each stroke is then
+    // redone on the full-size layer in the background and saved as one undo step. ----
+    var smudging = false
+        private set
+    /** Strokes still being saved; other edits wait for them. */
+    var smudgePending = 0
+        private set
+    var smudgeStatus: (String) -> Unit = {}
+    private var smudger: Smudger? = null
+    private var smudgeDabs = ArrayList<SmudgeDab>()
+    private var smudgeRadiusDoc = 0f
+    private var smudgeLastX = 0f
+    private var smudgeLastY = 0f
+    private val smudgeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** Full-size pixels the saved smudges are applied to, kept from stroke to stroke. */
+    private var smudgeDoc: IntArray? = null
+    private var smudgeDocFor: SketchLayer? = null
+    private val smudgeQueued = java.util.concurrent.atomic.AtomicInteger()
+
+    fun setSmudge(on: Boolean) {
+        if (on == smudging) return
+        finishStroke()
+        smudging = on
+        invalidate()
+    }
+
+    private fun smudgeTouch(event: MotionEvent): Boolean? {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> { endSmudgeStroke(); return null }
+            MotionEvent.ACTION_DOWN -> {
+                val state = history.state
+                if (!state.layer.shown || maskShade != null || selecting || loadingLayers) return true
+                settleActivePixels()
+                val target = current ?: return true
+                if (smudgePending > 0 && smudgeDocFor == null) return true
+                val ratio = target.bitmap.width / docWidth
+                // The brush size, in canvas pixels like the other brushes.
+                smudgeRadiusDoc = (brushSettings.diameter / 2f).coerceAtLeast(2f)
+                smudger = Smudger(smudgeRadiusDoc * ratio)
+                smudgeDabs = ArrayList()
+                val x = viewport.documentX(event.x, event.y); val y = viewport.documentY(event.x, event.y)
+                smudgeLastX = x; smudgeLastY = y
+                smudgeAt(x, y, pressureOf(event))
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (smudger == null) return true
+                val x = viewport.documentX(event.x, event.y); val y = viewport.documentY(event.x, event.y)
+                val step = smudgeSpacing(smudgeRadiusDoc)
+                val d = distance(smudgeLastX, smudgeLastY, x, y)
+                if (d < step) return true
+                val n = (d / step).toInt().coerceIn(1, 200)
+                val p = pressureOf(event)
+                for (k in 1..n) {
+                    val t = k / n.toFloat()
+                    smudgeAt(smudgeLastX + (x - smudgeLastX) * t, smudgeLastY + (y - smudgeLastY) * t, p)
+                }
+                smudgeLastX = x; smudgeLastY = y
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endSmudgeStroke()
+        }
+        return true
+    }
+
+    private fun pressureOf(event: MotionEvent) =
+        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) pressureCurve.map(event.pressure).coerceIn(.05f, 1f) else 1f
+
+    /** One dab on screen now, and recorded for the full-size redo. */
+    private fun smudgeAt(x: Float, y: Float, pressure: Float) {
+        val target = current ?: return
+        val smudge = smudger ?: return
+        val strength = brushSettings.opacity / 100f * pressure
+        smudgeDabs += SmudgeDab(x, y, strength)
+        val bmp = target.bitmap
+        val ratio = bmp.width / docWidth
+        val r = smudgeRadiusDoc * ratio
+        val cx = x * ratio; val cy = y * ratio
+        // Work on just the area around the dab.
+        val x0 = (cx - r - 2).toInt().coerceIn(0, bmp.width); val y0 = (cy - r - 2).toInt().coerceIn(0, bmp.height)
+        val x1 = (cx + r + 3).toInt().coerceIn(0, bmp.width); val y1 = (cy + r + 3).toInt().coerceIn(0, bmp.height)
+        val w = x1 - x0; val h = y1 - y0
+        if (w <= 0 || h <= 0) return
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, x0, y0, w, h)
+        premultiplyPixels(px)
+        smudge.dab(px, w, h, cx - x0, cy - y0, strength)
+        unpremultiplyPixels(px)
+        if (history.state.layer.alphaLock) {
+            val orig = IntArray(w * h)
+            bmp.getPixels(orig, 0, w, x0, y0, w, h)
+            for (i in px.indices) { val a = orig[i] ushr 24; px[i] = if (a == 0) 0 else (px[i] and 0xffffff) or (a shl 24) }
+        }
+        bmp.setPixels(px, 0, w, x0, y0, w, h)
+        invalidate()
+    }
+
+    private fun endSmudgeStroke() {
+        val dabs = smudgeDabs
+        smudger = null
+        smudgeDabs = ArrayList()
+        if (dabs.size < 2) return
+        val state = history.state
+        val index = state.active
+        val source = state.layer
+        val w = docWidth.toInt(); val h = docHeight.toInt()
+        val radius = smudgeRadiusDoc
+        val alphaLock = source.alphaLock
+        val cached = fillPixels?.takeIf { it.strokes === source.strokes && it.image === source.image && it.pixels.size == w * h }
+        val chainStart = smudgeDocFor === source && smudgeDoc != null
+        if (smudgePending == 0 && !chainStart) { smudgeDoc = null; smudgeDocFor = null }
+        smudgePending++
+        smudgeQueued.incrementAndGet()
+        smudgeStatus("Saving smudge…")
+        smudgeExecutor.execute {
+            val started = SystemClock.uptimeMillis()
+            val image = try {
+                val px = smudgeDoc ?: (cached?.pixels ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).let { b ->
+                    drawVectorLayer(Canvas(b), source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
+                        isolated = b, documentWidth = w, documentHeight = h)
+                    IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h); b.recycle() }
+                })
+                smudgeDoc = px
+                replaySmudge(px, w, h, radius, dabs, alphaLock)
+                // Strokes made in quick succession are saved together: only the last one writes the file.
+                if (smudgeQueued.get() > 1) null else LayerImage(fastPng(px, w, h))
+            } catch (_: OutOfMemoryError) { null }
+            val skipped = smudgeQueued.decrementAndGet() > 0
+            val ms = SystemClock.uptimeMillis() - started
+            post {
+                smudgePending--
+                if (skipped && image == null) return@post
+                val layer = history.state.layers.getOrNull(index)
+                if (image != null && layer != null) {
+                    val strokes = emptyList<Stroke>()
+                    // The screen already shows the result: keep it as the layer's raster instead of decoding.
+                    val shown = if (index == history.state.active && smudgePending == 0)
+                        current?.bitmap?.copy(Bitmap.Config.ARGB_8888, false) else null
+                    change {
+                        history.fillLayer(index, image, strokes).also { ok ->
+                            if (ok) shown?.let { seedFillRaster(strokes, image, it) }
+                        }
+                    }
+                    shown?.recycle()
+                    smudgeDocFor = history.state.layers.getOrNull(index)
+                    smudgeDoc?.let { fillPixels = FillPixels(strokes, image, it) }
+                    if (smudgePending == 0) smudgeStatus("Smudge · saved in $ms ms")
+                } else {
+                    smudgeDoc = null
+                    smudgeDocFor = null
+                    if (smudgePending == 0) { rebuild("Smudge dropped"); smudgeStatus("Smudge could not be saved") }
+                }
+            }
+        }
+    }
 
     // ---- Adjustments: a live preview of the active layer, applied to its full-size pixels on Apply. ----
     private class AdjustSession(val kind: AdjustKind, val index: Int, val source: SketchLayer, val base: Bitmap) {
@@ -3802,6 +3956,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
 
     private fun begin(event: MotionEvent, index: Int) {
+        if (smudgePending > 0) return
         settleActivePixels()
         val x = event.getX(index)
         val y = event.getY(index)
@@ -4075,6 +4230,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val tap = trackTap(event)
         if (fillMode && !navigation) fillTouch(event)?.let { return it }
         if (adjust != null && !navigation) adjustTouch(event)?.let { return it }
+        if (smudging && !navigation) smudgeTouch(event)?.let { return it }
         if (navigation) {
             when (action) {
                 MotionEvent.ACTION_MOVE -> moveNavigation(event)
