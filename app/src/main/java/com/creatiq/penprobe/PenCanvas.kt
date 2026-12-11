@@ -3078,6 +3078,22 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             copy
         }
         val bottom = sources[0]
+        // Plain layers merge without drawing: the upper strokes simply continue the lower layer's.
+        // Only when that looks identical: no masks, the bottom keeps its style (Merge Down) or is
+        // already Normal 100%, and every layer above is Normal, 100%, unclipped, no picture, and has
+        // nothing that erases, is alpha-locked or moves pixels.
+        fun plainAbove(l: SketchLayer) = l.blend == LayerBlend.NORMAL && l.opacity == 100 && !l.clipped &&
+            l.mask == null && l.image == null &&
+            l.strokes.none { it.erase || it.alphaLocked || it.selection != null }
+        val bottomOk = bottom.mask == null &&
+            (down || (bottom.blend == LayerBlend.NORMAL && bottom.opacity == 100 && !bottom.clipped))
+        if (bottomOk && sources.drop(1).all(::plainAbove)) {
+            val t0 = SystemClock.uptimeMillis()
+            val result = bottom.copy(strokes = sources.flatMap { it.strokes }, visible = true)
+            val ok = historyStep { history.mergeLayers(set, result) }
+            return done(if (ok) "Merged ${set.size} layers · ${SystemClock.uptimeMillis() - t0} ms (strokes kept)"
+                else "These layers can't be merged")
+        }
         val w = docWidth.toInt()
         val h = docHeight.toInt()
         merging = true
@@ -3090,6 +3106,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         mergeExecutor.execute {
             var timing = ""
             var raster: Bitmap? = null
+            var rasterStart = 0L
             val image = try {
                 val merged = renderMerged(render, docW, docH, w, h)
                 val bitmap = merged.bitmap
@@ -3100,6 +3117,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     val png = fastPng(px, w, h)
                     val pngMs = SystemClock.uptimeMillis() - t0
                     // The screen raster comes from these pixels, so the new layer shows without decoding.
+                    rasterStart = SystemClock.uptimeMillis()
                     if (rasterW > 0 && rasterH > 0) raster = runCatching {
                         if (rasterW == w && rasterH == h) bitmap.copy(Bitmap.Config.ARGB_8888, false)
                         else Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
@@ -3108,6 +3126,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     LayerImage(png)
                 } finally { bitmap.recycle() }
             } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
+            if (rasterStart > 0) timing += " · screen ${SystemClock.uptimeMillis() - rasterStart}"
+            val queued = SystemClock.uptimeMillis()
             post {
                 merging = false
                 bakingPaused = false
@@ -3121,9 +3141,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     opacity = if (down) bottom.opacity else 100,
                     blend = if (down) bottom.blend else LayerBlend.NORMAL,
                     clipped = down && bottom.clipped)
+                val applyStart = SystemClock.uptimeMillis()
                 val ok = historyStep {
                     history.mergeLayers(set, result).also { merged -> if (merged) raster?.let { seedFillRaster(strokes, image, it) } }
                 }
+                timing += " · UI wait ${applyStart - queued} · apply ${SystemClock.uptimeMillis() - applyStart}"
                 raster?.recycle()
                 done(if (ok) "Merged ${set.size} layers · ${SystemClock.uptimeMillis() - started} ms ($timing)"
                     else "These layers can't be merged (too much picture data)")
