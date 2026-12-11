@@ -2466,8 +2466,12 @@ class MainActivity : Activity() {
         colorPanel?.close()
         val sets = BrushTip.library
         val setOrder = BrushSet.entries.filter { it == BrushSet.CLASSIC || sets.containsKey(it) }
-        var shown: BrushSet? = brushLibrarySet ?: brushTip.def?.let { brushTip.set }
-            ?: if (customBrush != null) null else BrushSet.CLASSIC
+        // Open on the set holding the selected brush (null = My Brushes).
+        var shown: BrushSet? = when {
+            customBrush != null && customBrushes.contains(customBrush) -> null
+            brushTip.def != null -> brushTip.set
+            else -> BrushSet.CLASSIC
+        }
         val overlay = FrameLayout(this).apply {
             setBackgroundColor(0x33000000)
             setOnClickListener { closeBrushLibrary() }
