@@ -173,6 +173,22 @@ internal class AdjustTile(context: android.content.Context, val kind: AdjustKind
                 paint.color = silver
                 canvas.drawCircle(cx, cy, s * .8f, paint)
             }
+            AdjustKind.LIQUIFY -> {
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 2.4f * d
+                paint.strokeCap = android.graphics.Paint.Cap.ROUND
+                path.reset()
+                var first = true
+                var t = 0f
+                while (t < 5.5f) {
+                    val rr = s * (.12f + t * .16f)
+                    val x = cx + rr * kotlin.math.cos(t * 2.2f)
+                    val y = cy + rr * kotlin.math.sin(t * 2.2f)
+                    if (first) { path.moveTo(x, y); first = false } else path.lineTo(x, y)
+                    t += .1f
+                }
+                canvas.drawPath(path, paint)
+            }
             AdjustKind.BLUR -> {
                 paint.style = android.graphics.Paint.Style.FILL
                 paint.shader = android.graphics.LinearGradient(cx - s, cy - s, cx + s, cy + s,

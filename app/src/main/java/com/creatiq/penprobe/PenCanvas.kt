@@ -2903,6 +2903,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         settleActivePixels()
         val base = current?.bitmap ?: return "The canvas is not ready"
         adjust = AdjustSession(kind, state.active, state.layer, base)
+        if (kind == AdjustKind.LIQUIFY) startLiquify(adjust!!)
         bakingPaused = true
         invalidate()
         return null
@@ -2948,6 +2949,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         AdjustKind.MOTION -> motionLength(p.amount) < 1f
         AdjustKind.PERSPECTIVE -> p.amount <= 0f
         AdjustKind.NOISE, AdjustKind.BLOOM, AdjustKind.GLITCH, AdjustKind.HALFTONE, AdjustKind.CHROMATIC -> p.amount <= 0f
+        AdjustKind.LIQUIFY -> p.liquify?.touched != true
     }
 
     private val longestSide get() = maxOf(docWidth, docHeight)
@@ -3059,6 +3061,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         AdjustKind.CHROMATIC -> pixelOp(source, 1, keepAlpha) { px, w, h ->
             chromatic(px, w, h, p.mode, longestSide * .025f * (p.amount / 100f) * scale, p.angle, p.centerX * w, p.centerY * h); true
         }
+        AdjustKind.LIQUIFY -> p.liquify?.let { field ->
+            pixelOp(source, 1, false) { px, w, h -> field.warp(px, w, h, keepAlpha); true }
+        }
         AdjustKind.CURVES, AdjustKind.SHARPEN -> {
             val w = source.width
             val h = source.height
@@ -3111,6 +3116,95 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return out
     }
 
+    // ---- Liquify: brush dabs bend a warp field; the preview is redrawn only around the brush. ----
+    private var liquifySource: IntArray? = null
+    private var liquifyPixels: IntArray? = null
+    private var liquifyMode = LiquifyMode.PUSH
+    private var liquifySize = 40f
+    private var liquifyPressure = 50f
+    private var liquifyLastX = 0f
+    private var liquifyLastY = 0f
+    private var liquifyDown = false
+
+    private fun startLiquify(a: AdjustSession) {
+        val w = a.base.width
+        val h = a.base.height
+        val px = IntArray(w * h)
+        a.base.getPixels(px, 0, w, 0, 0, w, h)
+        liquifyPixels = px.copyOf()
+        premultiplyPixels(px)
+        liquifySource = px
+        a.preview = a.base.copy(Bitmap.Config.ARGB_8888, true)
+        a.params = AdjustParams(AdjustKind.LIQUIFY, liquify = LiquifyField(w, h))
+    }
+
+    fun setLiquify(mode: LiquifyMode, size: Float, pressure: Float) {
+        liquifyMode = mode; liquifySize = size; liquifyPressure = pressure
+    }
+
+    fun resetLiquify() {
+        val a = adjust ?: return
+        val field = a.params.liquify ?: return
+        field.clear()
+        val px = liquifyPixels ?: return
+        a.base.getPixels(px, 0, a.base.width, 0, 0, a.base.width, a.base.height)
+        a.preview?.setPixels(px, 0, a.base.width, 0, 0, a.base.width, a.base.height)
+        invalidate()
+    }
+
+    /** Brush radius in working-copy pixels for 0..100. */
+    private fun liquifyRadius(a: AdjustSession): Float {
+        val t = (liquifySize / 100f).coerceIn(0f, 1f)
+        return (maxOf(docWidth, docHeight) * (.006f + .12f * t * t)) * a.base.width / docWidth
+    }
+
+    private fun liquifyTouch(a: AdjustSession, event: MotionEvent) {
+        val field = a.params.liquify ?: return
+        val src = liquifySource ?: return
+        val out = liquifyPixels ?: return
+        val preview = a.preview ?: return
+        val ratio = a.base.width / docWidth
+        val bx = viewport.documentX(event.x, event.y) * ratio
+        val by = viewport.documentY(event.x, event.y) * ratio
+        val pressure = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) pressureCurve.map(event.pressure).coerceIn(.1f, 1f) else 1f
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { liquifyDown = true; liquifyLastX = bx; liquifyLastY = by; return }
+            MotionEvent.ACTION_MOVE -> if (!liquifyDown) return
+            else -> { liquifyDown = false; return }
+        }
+        val r = liquifyRadius(a)
+        val strength = liquifyPressure / 100f * pressure
+        val dist = hypot(bx - liquifyLastX, by - liquifyLastY)
+        val spacing = (r * .2f).coerceAtLeast(1f)
+        if (dist < spacing && liquifyMode == LiquifyMode.PUSH) return
+        val steps = (dist / spacing).toInt().coerceIn(1, 64)
+        var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE; var x1 = 0; var y1 = 0
+        for (k in 1..steps) {
+            val t = k / steps.toFloat()
+            val cx = liquifyLastX + (bx - liquifyLastX) * t
+            val cy = liquifyLastY + (by - liquifyLastY) * t
+            val vx = (bx - liquifyLastX) / steps
+            val vy = (by - liquifyLastY) / steps
+            val box = field.dab(liquifyMode, cx, cy, r, strength, vx, vy) ?: continue
+            x0 = minOf(x0, box[0]); y0 = minOf(y0, box[1]); x1 = maxOf(x1, box[2]); y1 = maxOf(y1, box[3])
+        }
+        liquifyLastX = bx; liquifyLastY = by
+        if (x0 >= x1 || y0 >= y1) return
+        val w = a.base.width
+        field.render(src, out, x0, y0, x1, y1)
+        for (y in y0 until y1) for (x in x0 until x1) {
+            val i = y * w + x
+            val c = out[i]
+            val al = c ushr 24
+            out[i] = if (al == 255) c else if (al == 0) 0 else
+                (al shl 24) or (((((c shr 16) and 255) * 255 + al / 2) / al).coerceAtMost(255) shl 16) or
+                    (((((c shr 8) and 255) * 255 + al / 2) / al).coerceAtMost(255) shl 8) or
+                    ((((c and 255) * 255 + al / 2) / al).coerceAtMost(255))
+        }
+        preview.setPixels(out, y0 * w + x0, w, x0, y0, x1 - x0, y1 - y0)
+        invalidate()
+    }
+
     /** Show the layer before the adjustment while held. */
     fun compareAdjust(on: Boolean) {
         val a = adjust ?: return
@@ -3138,6 +3232,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         a.cancelled = true
         adjust = null
         a.preview?.recycle()
+        liquifySource = null
+        liquifyPixels = null
         bakingPaused = false
         invalidate()
         adjustEnded()
@@ -3170,6 +3266,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.GLITCH -> "Glitch ${params.amount.roundToInt()}%"
             AdjustKind.HALFTONE -> "Halftone ${params.amount.roundToInt()}%"
             AdjustKind.CHROMATIC -> "Chromatic Aberration ${params.amount.roundToInt()}%"
+            AdjustKind.LIQUIFY -> "Liquify"
         }
         // The full-size pixels left by the last adjustment or fill on this layer, if still current.
         val cached = fillPixels?.takeIf { it.strokes === a.source.strokes && it.image === a.source.image && it.pixels.size == w * h }
@@ -3205,6 +3302,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 if (image != null && same) {
                     adjust = null
                     a.preview?.recycle()
+                    liquifySource = null
+                    liquifyPixels = null
                     val strokes = emptyList<Stroke>()
                     change {
                         history.fillLayer(a.index, image, strokes).also { ok ->
@@ -3232,6 +3331,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     /** While adjusting: one finger slides the main value or, held still, shows the original. */
     private fun adjustTouch(event: MotionEvent): Boolean? {
+        val session = adjust
+        if (session != null && session.kind == AdjustKind.LIQUIFY) {
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) { liquifyDown = false; return null }
+            if (!adjustBusy) liquifyTouch(session, event)
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 adjustDownX = event.x; adjustDownY = event.y; adjustLastX = event.x

@@ -38,7 +38,8 @@ internal enum class AdjustKind(val label: String) {
     BLOOM("Bloom"),
     GLITCH("Glitch"),
     HALFTONE("Halftone"),
-    CHROMATIC("Aberration")
+    CHROMATIC("Aberration"),
+    LIQUIFY("Liquify")
 }
 
 /** Everything an adjustment needs, copied so the background work never sees later slider moves. */
@@ -60,7 +61,9 @@ internal data class AdjustParams(
     val mode: Int = 0,
     /** A tool's extra sliders (0..100 each). */
     val p1: Float = 50f, val p2: Float = 50f, val p3: Float = 50f,
-    val seed: Int = 1
+    val seed: Int = 1,
+    /** Liquify: the warp painted so far. */
+    val liquify: LiquifyField? = null
 )
 
 /**
@@ -736,4 +739,124 @@ internal fun unpremultiplyPixels(px: IntArray) {
         val b = (((c and 255) * 255 + a / 2) / a).coerceAtMost(255)
         px[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
     }
+}
+
+/** Liquify brushes. */
+internal enum class LiquifyMode(val label: String) {
+    PUSH("Push"), TWIRL_RIGHT("Twirl ↻"), TWIRL_LEFT("Twirl ↺"), PINCH("Pinch"), EXPAND("Expand"), RECONSTRUCT("Reconstruct")
+}
+
+/**
+ * A Liquify warp: for every pixel of a working copy (w × h), where to read the original from, as an
+ * offset in pixels. Brush dabs change the offsets near the brush; the same field, scaled, warps the
+ * full-size layer on Apply.
+ */
+internal class LiquifyField(val w: Int, val h: Int) {
+    val dx = FloatArray(w * h)
+    val dy = FloatArray(w * h)
+    var touched = false
+        private set
+
+    fun clear() { dx.fill(0f); dy.fill(0f); touched = false }
+
+    /**
+     * One dab at (cx, cy) with radius [r], strength 0..1 and, for Push, the brush motion (vx, vy).
+     * Returns the changed area as [x0, y0, x1, y1) or null.
+     */
+    fun dab(mode: LiquifyMode, cx: Float, cy: Float, r: Float, strength: Float, vx: Float, vy: Float): IntArray? {
+        if (r < 1f || strength <= 0f) return null
+        val x0 = (cx - r).toInt().coerceIn(0, w); val x1 = (cx + r + 1).toInt().coerceIn(0, w)
+        val y0 = (cy - r).toInt().coerceIn(0, h); val y1 = (cy + r + 1).toInt().coerceIn(0, h)
+        if (x0 >= x1 || y0 >= y1) return null
+        val r2 = r * r
+        val angle = .35f * strength * (if (mode == LiquifyMode.TWIRL_LEFT) -1 else 1)
+        for (y in y0 until y1) for (x in x0 until x1) {
+            val ox = x - cx; val oy = y - cy
+            val d2 = ox * ox + oy * oy
+            if (d2 >= r2) continue
+            val t = 1f - d2 / r2
+            val f = t * t
+            val i = y * w + x
+            when (mode) {
+                LiquifyMode.PUSH -> { dx[i] -= vx * f * strength; dy[i] -= vy * f * strength }
+                LiquifyMode.TWIRL_RIGHT, LiquifyMode.TWIRL_LEFT -> {
+                    val a = angle * f
+                    val c = cos(a); val s = sin(a)
+                    dx[i] += (ox * c - oy * s) - ox
+                    dy[i] += (ox * s + oy * c) - oy
+                }
+                LiquifyMode.PINCH -> { dx[i] += ox * f * strength * .12f; dy[i] += oy * f * strength * .12f }
+                LiquifyMode.EXPAND -> { dx[i] -= ox * f * strength * .12f; dy[i] -= oy * f * strength * .12f }
+                LiquifyMode.RECONSTRUCT -> { val k = 1f - f * strength * .5f; dx[i] *= k; dy[i] *= k }
+            }
+        }
+        touched = true
+        return intArrayOf(x0, y0, x1, y1)
+    }
+
+    /** Warp [src] (premultiplied, w × h) into [out] over the area [x0, y0, x1, y1). */
+    fun render(src: IntArray, out: IntArray, x0: Int, y0: Int, x1: Int, y1: Int) {
+        for (y in y0 until y1) for (x in x0 until x1) {
+            val i = y * w + x
+            out[i] = bilinear(src, w, h, x + dx[i], y + dy[i])
+        }
+    }
+
+    /** The warp applied to a full-size layer ([px] unpremultiplied, width × height), in place. */
+    fun warp(px: IntArray, width: Int, height: Int, keepAlpha: Boolean) {
+        val src = px.copyOf()
+        premultiplyPixels(src)
+        val sx = w.toFloat() / width
+        val sy = h.toFloat() / height
+        parallelRows(height) { y0, y1 ->
+            for (y in y0 until y1) for (x in 0 until width) {
+                val fx = (x * sx).coerceAtMost(w - 1f)
+                val fy = (y * sy).coerceAtMost(h - 1f)
+                val ox = sampleField(dx, fx, fy) / sx
+                val oy = sampleField(dy, fx, fy) / sy
+                val i = y * width + x
+                val c = bilinear(src, width, height, x + ox, y + oy)
+                px[i] = if (keepAlpha) {
+                    // Alpha lock: keep the transparency, take the warped color.
+                    val a = c ushr 24
+                    val keep = px[i] ushr 24
+                    if (a == 0 || keep == 0) 0 else {
+                        val r = ((((c shr 16) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+                        val g = ((((c shr 8) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+                        val b = (((c and 255) * 255 + a / 2) / a).coerceAtMost(255)
+                        (keep shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                } else c
+            }
+        }
+        if (!keepAlpha) unpremultiplyPixels(px)
+    }
+
+    private fun sampleField(f: FloatArray, x: Float, y: Float): Float {
+        val xi = x.toInt().coerceIn(0, w - 1); val yi = y.toInt().coerceIn(0, h - 1)
+        val x2 = (xi + 1).coerceAtMost(w - 1); val y2 = (yi + 1).coerceAtMost(h - 1)
+        val tx = x - xi; val ty = y - yi
+        val a = f[yi * w + xi]; val b = f[yi * w + x2]; val c = f[y2 * w + xi]; val d = f[y2 * w + x2]
+        return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty
+    }
+}
+
+/** Bilinear sample of premultiplied ARGB at (x, y), clamped to the edges. */
+internal fun bilinear(src: IntArray, w: Int, h: Int, x: Float, y: Float): Int {
+    val cx = x.coerceIn(0f, w - 1f); val cy = y.coerceIn(0f, h - 1f)
+    val xi = cx.toInt(); val yi = cy.toInt()
+    val x2 = (xi + 1).coerceAtMost(w - 1); val y2 = (yi + 1).coerceAtMost(h - 1)
+    val tx = ((cx - xi) * 256).toInt(); val ty = ((cy - yi) * 256).toInt()
+    val a = src[yi * w + xi]; val b = src[yi * w + x2]; val c = src[y2 * w + xi]; val d = src[y2 * w + x2]
+    var out = 0
+    var shift = 0
+    while (shift <= 24) {
+        val pa = (a ushr shift) and 255; val pb = (b ushr shift) and 255
+        val pc = (c ushr shift) and 255; val pd = (d ushr shift) and 255
+        val top = pa * (256 - tx) + pb * tx
+        val bottom = pc * (256 - tx) + pd * tx
+        out = out or (((top * (256 - ty) + bottom * ty) ushr 16) shl shift)
+        shift += 8
+    }
+    return out
 }

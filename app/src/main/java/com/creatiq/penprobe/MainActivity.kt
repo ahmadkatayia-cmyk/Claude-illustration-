@@ -943,6 +943,30 @@ class MainActivity : Activity() {
                 curvesReset = { mode = 0; seed = 1; cx = .5f; cy = .5f; angle = 0f; update() }
                 adjustMain = amount
             }
+            AdjustKind.LIQUIFY -> {
+                var mode = LiquifyMode.PUSH
+                lateinit var size: SeekBar
+                lateinit var pressure: SeekBar
+                val update = { drawing.setLiquify(mode, size.progress.toFloat(), pressure.progress.toFloat()) }
+                val tabButtons = ArrayList<Button>()
+                for (rowModes in LiquifyMode.entries.chunked(3)) {
+                    val tabs = row()
+                    for (m in rowModes) {
+                        tabButtons += button(tabs, m.label) {
+                            mode = m
+                            tabButtons.forEachIndexed { j, b -> b.alpha = if (LiquifyMode.entries[j] == m) 1f else .55f }
+                            update()
+                        }.also { it.alpha = if (m == LiquifyMode.PUSH) 1f else .55f }
+                    }
+                    panel.addView(tabs)
+                }
+                size = slider("Size", 0, 100, "%") { update() }
+                pressure = slider("Pressure", 0, 100, "%") { update() }
+                size.progress = 40
+                pressure.progress = 50
+                curvesReset = { drawing.resetLiquify() }
+                adjustMain = null
+            }
             AdjustKind.CURVES -> {
                 lateinit var editor: CurvesEditor
                 editor = CurvesEditor(this) {
@@ -986,6 +1010,7 @@ class MainActivity : Activity() {
             AdjustKind.PERSPECTIVE -> "Tap the canvas to place the focal point · slide to change the amount · hold to compare"
             AdjustKind.GRADIENT -> "Tap the bar to add a stop · drag a stop down to remove it · hold the canvas to compare"
             AdjustKind.CHROMATIC -> "Perspective: tap the canvas to place the focal point · slide to change the amount · hold to compare"
+            AdjustKind.LIQUIFY -> "Paint on the canvas with the pen or a finger · two fingers move the canvas · Reset undoes the warp"
             AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
             else -> "Slide across the canvas to change the amount · hold to compare"
         }).apply {
