@@ -3491,6 +3491,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     var adjustDragDoc: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> }
     /** A tap on the canvas while adjusting, as fractions of the canvas (for Perspective Blur's focal point). */
     var adjustTapped: (Float, Float) -> Unit = { _, _ -> }
+    /** Any tap during an adjustment (on or off the canvas). */
+    var adjustTap: () -> Unit = {}
 
     /** Start adjusting the active layer. Returns a reason when it cannot. */
     fun beginAdjust(kind: AdjustKind): String? {
@@ -4212,6 +4214,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 removeCallbacks(adjustHold)
                 val wasComparing = adjust?.comparing == true
                 compareAdjust(false)
+                if (event.actionMasked == MotionEvent.ACTION_UP && !adjustMoved && !wasComparing) adjustTap()
                 if (event.actionMasked == MotionEvent.ACTION_UP && !adjustMoved && !wasComparing && docWidth > 0f) {
                     val fx = viewport.documentX(event.x, event.y) / docWidth
                     val fy = viewport.documentY(event.x, event.y) / docHeight

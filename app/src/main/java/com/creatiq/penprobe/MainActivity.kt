@@ -704,6 +704,8 @@ class MainActivity : Activity() {
     // ---- Adjustments dock (bottom): choose a tool, tune it above the dock, Apply or Cancel. ----
     internal var adjustDock: View? = null
     internal var adjustControls: View? = null
+    internal var adjustTitle: View? = null
+    internal var adjustActionsView: View? = null
     internal val adjustTiles = ArrayList<AdjustTile>()
     internal var adjustMain: SeekBar? = null
 

@@ -118,8 +118,11 @@ internal fun MainActivity.showAdjustDock() {
     drawing.adjustEnded = {
         adjustControls?.let { editorWorkspace.removeView(it) }
         adjustControls = null
+        adjustTitle?.let { editorWorkspace.removeView(it) }
+        adjustTitle = null
         adjustMain = null
         adjustTiles.forEach { it.isSelected = false; it.invalidate() }
+        adjustDock?.visibility = View.VISIBLE
     }
     drawing.adjustDragged = { fraction ->
         adjustMain?.let { it.progress = (it.progress + fraction * it.max).roundToInt().coerceIn(0, it.max) }
@@ -132,6 +135,8 @@ internal fun MainActivity.closeAdjustDock(apply: Boolean) {
     val finish = {
         adjustControls?.let { editorWorkspace.removeView(it) }
         adjustControls = null
+        adjustTitle?.let { editorWorkspace.removeView(it) }
+        adjustTitle = null
         adjustMain = null
         adjustDock?.let { editorWorkspace.removeView(it) }
         adjustDock = null
@@ -147,6 +152,9 @@ internal fun MainActivity.applyAdjust(then: () -> Unit = {}) {
         if (message.isNotEmpty()) status.text = message
         adjustControls?.let { editorWorkspace.removeView(it) }
         adjustControls = null
+        adjustTitle?.let { editorWorkspace.removeView(it) }
+        adjustTitle = null
+        adjustDock?.visibility = View.VISIBLE
         adjustMain = null
         adjustTiles.forEach { it.isSelected = false; it.invalidate() }
         refreshButtons()
@@ -163,9 +171,12 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
     }
     adjustTiles.forEach { it.isSelected = it.kind == kind; it.invalidate() }
     adjustControls?.let { editorWorkspace.removeView(it) }
+    adjustTitle?.let { editorWorkspace.removeView(it) }
+    // While a tool is open the tile strip steps aside, leaving the canvas as much room as possible.
+    adjustDock?.visibility = View.GONE
     val panel = column().apply {
-        setPadding(dp(14), dp(8), dp(14), dp(8))
-        background = galleryShape(0xf0161a20.toInt(), 22, 0xff2c333d.toInt())
+        setPadding(dp(16), dp(10), dp(16), dp(8))
+        background = galleryShape(0xf0161a20.toInt(), 24, 0xff2c333d.toInt())
         elevation = dp(10).toFloat()
         isClickable = true
     }
@@ -174,24 +185,46 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
     drawing.adjustDraggedFrom = { _, _ -> }
     drawing.adjustDragDoc = { _, _, _, _ -> }
     drawing.adjustTapped = { _, _ -> }
-    fun slider(name: String, min: Int, max: Int, suffix: String, changed: () -> Unit): SeekBar {
-        val title = label("$name · 0$suffix").apply { textSize = 12f }
-        panel.addView(title)
+    /** A slider: name on the left, value on the right; [track] colors the bar by what it does. Double-tap resets. */
+    fun slider(name: String, min: Int, max: Int, suffix: String, track: IntArray? = null, changed: () -> Unit): SeekBar {
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label(name).apply { textSize = 13f; setTextColor(0xffa9b1bc.toInt()) }, LinearLayout.LayoutParams(0, -2, 1f))
+        val valueText = label("0$suffix").apply { textSize = 13f; setTextColor(Color.WHITE) }
+        head.addView(valueText)
+        panel.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        var lastStart = 0L
         val bar = SeekBar(this).apply {
             this.max = max - min
             progress = -min
+            if (track != null) {
+                progressDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, track).apply {
+                    cornerRadius = dp(3).toFloat()
+                    setSize(-1, dp(5))
+                }
+                splitTrack = false
+            }
+            thumb = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+                setStroke(dp(2), 0xff1b2027.toInt())
+                setSize(dp(20), dp(20))
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(b: SeekBar) { adjustMain = b }
+                override fun onStartTrackingTouch(b: SeekBar) {
+                    adjustMain = b
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastStart < 300) b.progress = -min
+                    lastStart = now
+                }
                 override fun onStopTrackingTouch(b: SeekBar) = Unit
                 override fun onProgressChanged(b: SeekBar, value: Int, fromUser: Boolean) {
-                    title.text = "$name · ${value + min}$suffix"
-                    status.text = "${kind.label} · $name ${value + min}$suffix"
+                    valueText.text = "${value + min}$suffix"
                     changed()
                 }
             })
         }
         sliders += bar to min
-        panel.addView(bar, LinearLayout.LayoutParams(-1, dp(36)))
+        panel.addView(bar, LinearLayout.LayoutParams(-1, dp(34)))
         return bar
     }
     when (kind) {
@@ -203,9 +236,10 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
                 drawing.setAdjust(AdjustParams(kind, hue = (hue.progress - 180).toFloat(),
                     saturation = (sat.progress - 100).toFloat(), brightness = (bright.progress - 100).toFloat()))
             }
-            hue = slider("Hue", -180, 180, "°") { update() }
-            sat = slider("Saturation", -100, 100, "%") { update() }
-            bright = slider("Brightness", -100, 100, "%") { update() }
+            hue = slider("Hue", -180, 180, "°", intArrayOf(0xff00ffff.toInt(), 0xff0000ff.toInt(), 0xffff00ff.toInt(),
+                0xffff0000.toInt(), 0xffffff00.toInt(), 0xff00ff00.toInt(), 0xff00ffff.toInt())) { update() }
+            sat = slider("Saturation", -100, 100, "%", intArrayOf(0xff8a8a8a.toInt(), 0xffe0443a.toInt())) { update() }
+            bright = slider("Brightness", -100, 100, "%", intArrayOf(Color.BLACK, Color.WHITE)) { update() }
             adjustMain = hue
         }
         AdjustKind.BLUR -> {
@@ -247,9 +281,9 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
                 }.also { it.alpha = if (i == 1) 1f else .55f }
             }
             panel.addView(tabs)
-            cr = slider("Cyan ↔ Red", -100, 100, "") { update() }
-            mg = slider("Magenta ↔ Green", -100, 100, "") { update() }
-            yb = slider("Yellow ↔ Blue", -100, 100, "") { update() }
+            cr = slider("Cyan ↔ Red", -100, 100, "", intArrayOf(0xff00e5ff.toInt(), 0xff7d7d7d.toInt(), 0xffff3b30.toInt())) { update() }
+            mg = slider("Magenta ↔ Green", -100, 100, "", intArrayOf(0xffff2bd6.toInt(), 0xff7d7d7d.toInt(), 0xff34c759.toInt())) { update() }
+            yb = slider("Yellow ↔ Blue", -100, 100, "", intArrayOf(0xffffd60a.toInt(), 0xff7d7d7d.toInt(), 0xff0a84ff.toInt())) { update() }
             curvesReset = {
                 values.fill(0f)
                 drawing.setAdjust(AdjustParams(kind, balance = values.copyOf()))
@@ -459,6 +493,39 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
             adjustMain = null
         }
     }
+    // Title chip at the top: ‹ goes back to the tools; the name opens Layer / Pencil.
+    val title = column().apply { gravity = Gravity.CENTER_HORIZONTAL; isClickable = false }
+    val chip = row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = galleryShape(0xe6161a20.toInt(), 20, 0xff2c333d.toInt())
+        elevation = dp(8).toFloat()
+        setPadding(dp(4), 0, dp(14), 0)
+    }
+    val options = column().apply {
+        visibility = View.GONE
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = galleryShape(0xf0161a20.toInt(), 18, 0xff2c333d.toInt())
+        elevation = dp(8).toFloat()
+        isClickable = true
+    }
+    val back = galleryButton("‹") {
+        drawing.cancelAdjust()
+        status.text = "Adjustments · choose a tool"
+    }.apply { textSize = 22f; contentDescription = "Back to adjustments" }
+    chip.addView(back, LinearLayout.LayoutParams(dp(40), dp(40)))
+    val name = label("").apply { textSize = 15f; setTextColor(Color.WHITE); setTypeface(typeface, Typeface.BOLD) }
+    chip.addView(name)
+    var pencilOn = kind == AdjustKind.CLONE
+    fun showName() {
+        name.text = kind.label + (if (kind == AdjustKind.LIQUIFY || kind == AdjustKind.CLONE) "" else
+            if (pencilOn) " · Pencil" else "") + if (kind == AdjustKind.LIQUIFY) "" else "  ⌄"
+    }
+    showName()
+    if (kind != AdjustKind.LIQUIFY) chip.setOnClickListener {
+        options.visibility = if (options.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    }
+    title.addView(chip, LinearLayout.LayoutParams(-2, dp(42)))
+    title.addView(options, LinearLayout.LayoutParams(dp(260), -2).apply { topMargin = dp(6) })
     if (kind != AdjustKind.LIQUIFY) {
         // Layer: the whole layer. Pencil: paint where the adjustment applies.
         val modeRow = row()
@@ -472,7 +539,7 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
                 override fun onStartTrackingTouch(b: SeekBar) = Unit
                 override fun onStopTrackingTouch(b: SeekBar) = Unit
                 override fun onProgressChanged(b: SeekBar, value: Int, fromUser: Boolean) {
-                    brushTitle.text = "Pencil size · $value%"
+                    brushTitle.text = (if (kind == AdjustKind.CLONE) "Brush size · " else "Pencil size · ") + "$value%"
                     drawing.setPencilSize(value.toFloat())
                 }
             })
@@ -481,18 +548,21 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
         lateinit var layerButton: Button
         lateinit var pencilButton: Button
         fun pick(pencil: Boolean) {
+            pencilOn = pencil
             drawing.setAdjustPencil(pencil)
             layerButton.alpha = if (pencil) .55f else 1f
             pencilButton.alpha = if (pencil) 1f else .55f
             val shown = if (pencil) View.VISIBLE else View.GONE
             pencilRow.visibility = shown; brushTitle.visibility = shown; brush.visibility = shown
             status.text = if (pencil) "${kind.label} · Pencil: paint where it applies" else "${kind.label} · whole layer"
+            showName()
+            adjustActionsShown(pencil || touchTool(kind))
         }
         layerButton = button(modeRow, "Layer") { pick(false) }
         pencilButton = button(modeRow, "Pencil") { pick(true) }.also { it.alpha = .55f }
         button(pencilRow, "Clear painting") { drawing.clearPencil() }
         if (kind == AdjustKind.CLONE) {
-            // Clone is always painted: no Layer/Pencil choice.
+            // Clone is always painted: no Layer/Pencil choice; its brush size sits in the panel.
             brushTitle.text = "Brush size · 35%"
             pencilRow.visibility = View.VISIBLE; brushTitle.visibility = View.VISIBLE; brush.visibility = View.VISIBLE
             panel.addView(brushTitle, 0)
@@ -508,28 +578,55 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
                 }
             }
         } else {
-            panel.addView(modeRow, 0)
-            panel.addView(brushTitle, 1)
-            panel.addView(brush, 2, LinearLayout.LayoutParams(-1, dp(36)))
-            panel.addView(pencilRow, 3)
+            options.addView(modeRow)
+            options.addView(brushTitle)
+            options.addView(brush, LinearLayout.LayoutParams(-1, dp(36)))
+            options.addView(pencilRow)
         }
     }
-    val buttons = row()
-    button(buttons, "Reset") {
+
+    // Actions: a slim bar. Tools that use the canvas (and Pencil mode) keep it shown; for sliders,
+    // tap the canvas to show or hide it. Tapping the Adjustments button again also applies.
+    val actions = row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = galleryShape(0xf0161a20.toInt(), 22, 0xff2c333d.toInt())
+        elevation = dp(8).toFloat()
+        setPadding(dp(4), 0, dp(4), 0)
+        isClickable = true
+    }
+    fun action(caption: String, color: Int = 0xffededed.toInt(), click: () -> Unit) =
+        galleryButton(caption) { click() }.also {
+            it.textSize = 14f
+            it.setPadding(dp(10), 0, dp(10), 0)
+            it.setTextColor(color)
+            actions.addView(it, LinearLayout.LayoutParams(-2, dp(42)))
+        }
+    action("Reset") {
         sliders.forEach { (bar, min) -> bar.progress = -min }
         curvesReset?.invoke()
     }
-    button(buttons, "Cancel") {
+    var before = false
+    lateinit var compare: Button
+    compare = action("Before") {
+        before = !before
+        drawing.compareAdjust(before)
+        compare.text = if (before) "After" else "Before"
+    }
+    action("Cancel") {
         drawing.cancelAdjust()
-        adjustControls?.let { editorWorkspace.removeView(it) }
-        adjustControls = null
-        adjustMain = null
-        adjustTiles.forEach { it.isSelected = false; it.invalidate() }
         status.text = "${kind.label} cancelled"
     }
-    button(buttons, "Apply") { applyAdjust() }
-    panel.addView(buttons)
-    panel.addView(label(when (kind) {
+    action("Apply", 0xff54c7eb.toInt()) { applyAdjust() }
+    val bottom = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+    bottom.addView(actions, LinearLayout.LayoutParams(-2, dp(44)).apply { bottomMargin = dp(8) })
+    bottom.addView(panel, LinearLayout.LayoutParams(-1, -2))
+    adjustActionsView = actions
+    adjustActionsShown(touchTool(kind) || pencilOn)
+    drawing.adjustTap = {
+        if (!touchTool(kind) && !pencilOn) adjustActionsShown(actions.visibility != View.VISIBLE)
+        options.visibility = View.GONE
+    }
+    status.text = when (kind) {
         AdjustKind.CURVES -> "Touch the curve to add a point · drag a point out to remove it · hold the canvas to compare"
         AdjustKind.MOTION -> "Drag across the canvas: the direction sets the angle, the length the amount · hold to compare"
         AdjustKind.PERSPECTIVE -> "Tap the canvas to place the focal point · slide to change the amount · hold to compare"
@@ -538,16 +635,25 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
         AdjustKind.LIQUIFY -> "Paint on the canvas with the pen or a finger · two fingers move the canvas · Reset undoes the warp"
         AdjustKind.CLONE -> "Tap (or hold) to set the source, then paint elsewhere to copy it · hold again for a new source"
         AdjustKind.FILL -> "Drag on the canvas from where the color starts to where it ends · hold to compare"
-        AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
-        else -> "Slide across the canvas to change the amount · hold to compare"
-    }).apply {
-        textSize = 11f
-        setTextColor(0xff9aa4b2.toInt())
+        else -> "Slide across the canvas to change the amount · tap it for Apply / Cancel · hold to compare"
+    }
+    editorWorkspace.addView(title, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+        topMargin = dp(8)
     })
-    editorWorkspace.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-        leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10) + dp(86) + dp(8)
+    adjustTitle = title
+    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+        leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
     })
-    adjustControls = panel
-    status.text = "${kind.label} · ${drawing.layerState.layer.name}"
+    panel.post { if (panel.childCount == 0) panel.visibility = View.GONE }
+    adjustControls = bottom
 }
+
+/** Tools whose work happens by touching the canvas: their actions stay on screen. */
+internal fun touchTool(kind: AdjustKind) = kind == AdjustKind.LIQUIFY || kind == AdjustKind.CLONE ||
+    kind == AdjustKind.FILL || kind == AdjustKind.MOTION || kind == AdjustKind.PERSPECTIVE || kind == AdjustKind.CHROMATIC
+
+internal fun MainActivity.adjustActionsShown(shown: Boolean) {
+    adjustActionsView?.visibility = if (shown) View.VISIBLE else View.INVISIBLE
+}
+
 
