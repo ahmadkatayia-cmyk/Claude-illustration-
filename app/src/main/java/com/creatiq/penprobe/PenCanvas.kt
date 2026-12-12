@@ -3100,6 +3100,57 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return upper.group?.id == lower.group?.id && (upper.clipped || !lower.clipped)
     }
 
+    /**
+     * Text as a new picture layer: [text] laid out (with Arabic and mixed-direction shaping) at
+     * [sizeFraction] of the canvas height, centred, in [color]. Move or scale it with Transform.
+     */
+    fun addTextLayer(text: String, typeface: android.graphics.Typeface, sizeFraction: Float, color: Int,
+                     align: android.text.Layout.Alignment, done: (String) -> Unit) {
+        if (merging || smudgePending > 0 || adjust != null || docWidth == 0f) return done("Busy, try again in a moment")
+        finishStroke()
+        if (history.state.layers.size >= history.layerLimit) return done("Layer limit reached")
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val rasterW = current?.bitmap?.width ?: 0
+        val rasterH = current?.bitmap?.height ?: 0
+        merging = true
+        mergeExecutor.execute {
+            var raster: Bitmap? = null
+            val image = try {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    val paint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                        this.typeface = typeface
+                        this.color = color
+                        textSize = (h * sizeFraction).coerceAtLeast(4f)
+                    }
+                    val layoutWidth = (w * .9f).toInt().coerceAtLeast(1)
+                    val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, layoutWidth)
+                        .setAlignment(align).setIncludePad(false).build()
+                    val c = Canvas(bitmap)
+                    c.translate((w - layoutWidth) / 2f, ((h - layout.height) / 2f))
+                    layout.draw(c)
+                    val px = IntArray(w * h)
+                    bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                    if (rasterW > 0 && rasterH > 0) raster = runCatching {
+                        Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
+                    }.getOrNull()
+                    LayerImage(fastPng(px, w, h))
+                } finally { bitmap.recycle() }
+            } catch (_: OutOfMemoryError) { null }
+            post {
+                merging = false
+                if (image == null) { raster?.recycle(); return@post done("Not enough memory for the text") }
+                val strokes = emptyList<Stroke>()
+                val ok = historyStep {
+                    history.addPictureLayer(text, image).also { added -> if (added) raster?.let { seedFillRaster(strokes, image, it) } }
+                }
+                raster?.recycle()
+                done(if (ok) "Text added as a new layer · move or scale it with Transform" else "Could not add the text layer")
+            }
+        }
+    }
+
     var merging = false
         private set
     private val mergeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()

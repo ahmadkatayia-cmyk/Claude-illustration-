@@ -1168,6 +1168,7 @@ class MainActivity : Activity() {
         actions += "Brush benchmark (4K)…" to {
             replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
         }
+        actions += "Add text…" to { showTextTool() }
         actions += "Symmetry: ${drawing.symmetry.label}…" to { chooseSymmetry() }
         actions += "QuickShape: " + (if (drawing.quickShape) "On" else "Off") + "…" to { showQuickShapeSettings() }
         actions += "Brush & eraser settings" to { showBrushSettings() }
@@ -1223,6 +1224,98 @@ class MainActivity : Activity() {
                 status.text = if (drawing.quickShape) "QuickShape on · hold ${"%.2f".format(Locale.US, drawing.quickShapeDelayMs / 1000f)} s"
                     else "QuickShape off"
             }.show()
+    }
+
+    private fun showTextTool() {
+        val fonts = listOf(
+            "Sans" to android.graphics.Typeface.SANS_SERIF, "Serif" to android.graphics.Typeface.SERIF,
+            "Mono" to android.graphics.Typeface.MONOSPACE,
+            "Condensed" to android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL),
+            "Light" to android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL),
+            "Black" to android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL),
+            "Casual" to android.graphics.Typeface.create("casual", android.graphics.Typeface.NORMAL),
+            "Cursive" to android.graphics.Typeface.create("cursive", android.graphics.Typeface.NORMAL),
+            "Small caps" to android.graphics.Typeface.create("sans-serif-smallcaps", android.graphics.Typeface.NORMAL))
+        var font = 0
+        var bold = false
+        var italic = false
+        var align = 1
+        val section = column().apply { setPadding(dp(18), dp(6), dp(18), dp(4)) }
+        val input = EditText(this).apply {
+            hint = "Your text"
+            setText("")
+            minLines = 2
+            textSize = 24f
+            setTextColor(activeInk.argb or 0xff000000.toInt())
+            setBackgroundColor(0xff2a2f36.toInt())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        fun style() {
+            val s = (if (bold) android.graphics.Typeface.BOLD else 0) or (if (italic) android.graphics.Typeface.ITALIC else 0)
+            input.typeface = android.graphics.Typeface.create(fonts[font].second, s)
+            input.gravity = when (align) { 0 -> Gravity.START; 2 -> Gravity.END; else -> Gravity.CENTER_HORIZONTAL } or Gravity.TOP
+        }
+        section.addView(input)
+        val fontRow = row()
+        val fontButtons = ArrayList<Button>()
+        for ((i, f) in fonts.withIndex()) fontButtons += button(fontRow, f.first) {
+            font = i
+            fontButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
+            style()
+        }.also { it.typeface = f.second; it.isAllCaps = false; it.alpha = if (i == 0) 1f else .55f }
+        section.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fontRow) })
+        val styleRow = row()
+        lateinit var boldButton: Button
+        lateinit var italicButton: Button
+        boldButton = button(styleRow, "Bold") { bold = !bold; boldButton.alpha = if (bold) 1f else .55f; style() }.also { it.alpha = .55f }
+        italicButton = button(styleRow, "Italic") { italic = !italic; italicButton.alpha = if (italic) 1f else .55f; style() }.also { it.alpha = .55f }
+        val alignButtons = ArrayList<Button>()
+        for ((i, name) in listOf("Left", "Center", "Right").withIndex()) alignButtons += button(styleRow, name) {
+            align = i
+            alignButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
+            style()
+        }.also { it.alpha = if (i == 1) 1f else .55f }
+        section.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(styleRow) })
+        val sizeText = label("")
+        section.addView(sizeText)
+        val size = SeekBar(this).apply {
+            max = 290
+            progress = 50
+            contentDescription = "Text size"
+        }
+        fun showSize() { sizeText.text = String.format(Locale.US, "Size · %.1f%% of the canvas height", (10 + size.progress) / 10f) }
+        size.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) = showSize()
+            override fun onStartTrackingTouch(b: SeekBar?) = Unit
+            override fun onStopTrackingTouch(b: SeekBar?) = Unit
+        })
+        showSize()
+        section.addView(size)
+        section.addView(label("Uses the brush color. The text becomes a new layer; move or scale it with Transform.").apply {
+            textSize = 11f
+            setTextColor(0xff8c96a3.toInt())
+        })
+        style()
+        val dialog = AlertDialog.Builder(this).setTitle("Add text").setView(ScrollView(this).apply { addView(section) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Add", null).create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val text = input.text.toString().trimEnd()
+            if (text.isBlank()) { input.error = "Type some text"; return@setOnClickListener }
+            val s = (if (bold) android.graphics.Typeface.BOLD else 0) or (if (italic) android.graphics.Typeface.ITALIC else 0)
+            val alignment = when (align) {
+                0 -> android.text.Layout.Alignment.ALIGN_NORMAL
+                2 -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+                else -> android.text.Layout.Alignment.ALIGN_CENTER
+            }
+            dialog.dismiss()
+            status.text = "Adding text…"
+            drawing.addTextLayer(text, android.graphics.Typeface.create(fonts[font].second, s), (10 + size.progress) / 1000f,
+                activeInk.argb or 0xff000000.toInt(), alignment) { message ->
+                status.text = message
+                refreshButtons()
+            }
+        }
     }
 
     private fun chooseSymmetry() {

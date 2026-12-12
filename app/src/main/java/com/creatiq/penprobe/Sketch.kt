@@ -250,6 +250,16 @@ internal class LayerHistory {
         return insertAbove(SketchLayer(name = "Layer $unused"))
     }
 
+    /** A new picture layer above the active one (text, imports), named from [wanted] and kept unique. */
+    fun addPictureLayer(wanted: String, image: LayerImage): Boolean {
+        if (state.layers.size >= layerLimit) return false
+        if (state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } + image.png.size > MAX_IMAGE_BYTES) return false
+        val stem = wanted.replace('\n', ' ').trim().ifEmpty { "Text" }.take(MAX_LAYER_NAME - 3).trim()
+        val name = (sequenceOf(stem) + (2..MAX_LAYERS).asSequence().map { "$stem $it" })
+            .first { validLayerName(it) && nameAvailable(it) }
+        return insertAbove(SketchLayer(name = name, image = image))
+    }
+
     fun canRename(name: String): Boolean = validLayerName(name) && nameAvailable(name, state.active)
 
     fun renameLayer(name: String): Boolean =
