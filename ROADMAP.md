@@ -93,4 +93,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Add text: nine system fonts, bold/italic, alignment, size; Arabic shaping; becomes a picture layer (0.65).
 - Later: Edit Shape nodes for QuickShape; editable (re-openable) text.
 - Phase 1 code split (0.65.1): MainActivity 4498 → 1019 lines; 76 functions moved unchanged into EditorTools, AdjustDock, Benchmarks, BrushPanels, LayerPanel, Export, Gallery and Saving (extension functions; a line-by-line comparison shows no code changed).
+- Phase 2 tiled undo (0.66): pictures made by fills, filters, smudge, merges and text are 256-px PNG tiles with pixel hashes; unchanged tiles are shared with the previous picture, so undo keeps only changed tiles and saves compress only those. PNG encoding is now actually parallel (it ran on one thread).
 
