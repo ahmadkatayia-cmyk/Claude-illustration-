@@ -92,4 +92,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Gradient Fill in the adjustments dock: linear/radial, over / on paint / behind, works on empty layers (0.64).
 - Add text: nine system fonts, bold/italic, alignment, size; Arabic shaping; becomes a picture layer (0.65).
 - Later: Edit Shape nodes for QuickShape; editable (re-openable) text.
+- Phase 1 code split (0.65.1): MainActivity 4498 → 1019 lines; 76 functions moved unchanged into EditorTools, AdjustDock, Benchmarks, BrushPanels, LayerPanel, Export, Gallery and Saving (extension functions; a line-by-line comparison shows no code changed).
 
