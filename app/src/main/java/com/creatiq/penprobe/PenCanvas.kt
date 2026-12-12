@@ -2225,6 +2225,43 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 docWidth.toInt(), docHeight.toInt())
     }
 
+    /**
+     * Where the active layer's pixels are not transparent, in document units (padded by one screen
+     * pixel), read from its live buffer. Null if the buffer is unavailable or empty.
+     */
+    private fun visibleInkBounds(): RectF? {
+        settleActivePixels()
+        val bitmap = current?.bitmap ?: return null
+        if (bitmap.config == Bitmap.Config.HARDWARE) return null
+        val bw = bitmap.width
+        val bh = bitmap.height
+        val px = try { IntArray(bw * bh) } catch (_: OutOfMemoryError) { return null }
+        bitmap.getPixels(px, 0, bw, 0, 0, bw, bh)
+        var top = -1
+        var bottom = -1
+        var left = bw
+        var right = -1
+        for (y in 0 until bh) {
+            val row = y * bw
+            var first = -1
+            for (x in 0 until bw) if (px[row + x] ushr 24 != 0) { first = x; break }
+            if (first < 0) continue
+            if (top < 0) top = y
+            bottom = y
+            if (first < left) left = first
+            var last = bw - 1
+            while (last > right && px[row + last] ushr 24 == 0) last--
+            if (last > right) right = last
+        }
+        if (top < 0 || right < left) return null
+        val k = workScale
+        val pad = 1f / k + 1f
+        return RectF(((left - workBounds.left) / k - pad).coerceAtLeast(0f),
+            ((top - workBounds.top) / k - pad).coerceAtLeast(0f),
+            ((right + 1 - workBounds.left) / k + pad).coerceAtMost(docWidth),
+            ((bottom + 1 - workBounds.top) / k + pad).coerceAtMost(docHeight))
+    }
+
     /** Transform with nothing selected: select what the active layer holds. */
     fun selectLayerContent(): Boolean {
         val layer = history.state.layer
@@ -2251,6 +2288,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             include(bounds.left, bounds.top, bounds.right, bounds.bottom)
         }
         if (l >= r || t >= b) return false
+        // Tighten to the pixels actually painted: tile and brush-reach bounds can be loose.
+        visibleInkBounds()?.let { tight ->
+            l = maxOf(l, tight.left); t = maxOf(t, tight.top); r = minOf(r, tight.right); b = minOf(b, tight.bottom)
+            if (l >= r || t >= b) { l = tight.left; t = tight.top; r = tight.right; b = tight.bottom }
+        }
         val box = SelectionMove.between(floor(l).toInt().coerceIn(0, w - 1), floor(t).toInt().coerceIn(0, h - 1),
             ceil(r).toInt().coerceIn(1, w), ceil(b).toInt().coerceIn(1, h)) ?: return false
         if (!startSelection(SelectionShape.RECTANGLE)) return false
