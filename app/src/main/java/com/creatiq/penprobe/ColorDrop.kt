@@ -190,8 +190,9 @@ internal fun fastPng(px: IntArray, w: Int, h: Int): ByteArray {
     val parts = arrayOfNulls<ByteArray>(slices)
     val sums = LongArray(slices)
     val lengths = LongArray(slices)
-    parallelRows(slices) { s0, s1 ->
-        for (s in s0 until s1) {
+    // One slice per task (parallelRows would run so few rows inline, on one thread).
+    parallelTasks(slices) { s ->
+        run {
             val y0 = h * s / slices
             val y1 = h * (s + 1) / slices
             val bytes = java.io.ByteArrayOutputStream((y1 - y0) * w / 2 + 64)
@@ -230,6 +231,46 @@ internal fun fastPng(px: IntArray, w: Int, h: Int): ByteArray {
     idat.write((adler ushr 24).toInt() and 255); idat.write((adler ushr 16).toInt() and 255)
     idat.write((adler ushr 8).toInt() and 255); idat.write(adler.toInt() and 255)
     chunk("IDAT", idat.toByteArray())
+    chunk("IEND", ByteArray(0))
+    return out.toByteArray()
+}
+
+/** One PNG of the [w] × [h] region at ([x0], [y0]) of an image [stride] pixels wide, on this thread. */
+internal fun pngRegion(px: IntArray, stride: Int, x0: Int, y0: Int, w: Int, h: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream(w * h / 4 + 128)
+    val data = java.io.DataOutputStream(out)
+    fun chunk(type: String, body: ByteArray) {
+        data.writeInt(body.size)
+        val crc = java.util.zip.CRC32()
+        val t = type.toByteArray(Charsets.US_ASCII)
+        data.write(t); data.write(body)
+        crc.update(t); crc.update(body)
+        data.writeInt(crc.value.toInt())
+    }
+    data.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
+    chunk("IHDR", java.nio.ByteBuffer.allocate(13).putInt(w).putInt(h).put(8).put(6).put(0).put(0).put(0).array())
+    val bytes = java.io.ByteArrayOutputStream(w * h / 4 + 64)
+    val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+    java.util.zip.DeflaterOutputStream(bytes, deflater, 1 shl 15).use { z ->
+        val line = ByteArray(1 + w * 4)
+        for (y in y0 until y0 + h) {
+            line[0] = 0
+            var o = 1
+            val row = y * stride + x0
+            for (x in 0 until w) {
+                val c = px[row + x]
+                if (c ushr 24 == 0) { line[o] = 0; line[o + 1] = 0; line[o + 2] = 0; line[o + 3] = 0 }
+                else {
+                    line[o] = (c shr 16).toByte(); line[o + 1] = (c shr 8).toByte()
+                    line[o + 2] = c.toByte(); line[o + 3] = (c ushr 24).toByte()
+                }
+                o += 4
+            }
+            z.write(line)
+        }
+    }
+    deflater.end()
+    chunk("IDAT", bytes.toByteArray())
     chunk("IEND", ByteArray(0))
     return out.toByteArray()
 }

@@ -25,8 +25,7 @@ private fun drawMergeLayer(layer: SketchLayer, w: Int, h: Int): Bitmap {
     try {
         val c = Canvas(target)
         layer.image?.let { image ->
-            val photo = BitmapFactory.decodeByteArray(image.png, 0, image.png.size,
-                BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
+            val photo = image.decode(1)
             if (photo != null) {
                 c.drawBitmap(photo, null, RectF(0f, 0f, image.width.toFloat(), image.height.toFloat()),
                     Paint(Paint.FILTER_BITMAP_FLAG))

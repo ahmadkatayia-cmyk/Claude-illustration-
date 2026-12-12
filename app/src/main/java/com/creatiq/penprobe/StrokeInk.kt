@@ -140,11 +140,7 @@ internal class StrokeInk {
         while (sample * 2 * scale <= 1f && sample < 64) sample *= 2
         val cached = photoBitmap.get()
         val bitmap = if (cached != null && photoKey.get() === image && photoSample == sample) cached else {
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val decoded = BitmapFactory.decodeByteArray(image.png, 0, image.png.size, options) ?: return
+            val decoded = image.decode(sample) ?: return
             photoKey = java.lang.ref.WeakReference(image)
             photoBitmap = java.lang.ref.WeakReference(decoded)
             photoSample = sample

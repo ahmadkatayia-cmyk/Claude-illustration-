@@ -121,12 +121,6 @@ internal data class LayerGroup(val id: Int, val name: String, val visible: Boole
 internal fun SketchLayer.hasPixels() = image != null || strokes.isNotEmpty()
 internal const val MAX_IMAGE_BYTES = 192 * 1024 * 1024
 internal const val MAX_IMAGE_PIXELS = 12_000_000L
-internal class LayerImage(val png: ByteArray) {
-    val width get() = java.nio.ByteBuffer.wrap(png, 16, 8).int
-    val height get() = java.nio.ByteBuffer.wrap(png, 20, 4).int
-    override fun equals(other: Any?) = this === other || (other is LayerImage && png.contentEquals(other.png))
-    override fun hashCode() = png.contentHashCode()
-}
 internal data class Sketch(
     val width: Float,
     val height: Float,
@@ -164,16 +158,16 @@ internal class LayerHistory {
     /** Undo memory: picture-layer PNGs kept only by undo/redo steps (shared ones counted once). */
     fun memorySummary(): String {
         val mb = 1024.0 * 1024.0
-        val current = java.util.IdentityHashMap<LayerImage, Unit>()
-        state.layers.forEach { l -> l.image?.let { current[it] = Unit } }
-        val extra = java.util.IdentityHashMap<LayerImage, Unit>()
-        for (s in before.asSequence() + after.asSequence())
-            s.layers.forEach { l -> l.image?.let { if (it !in current) extra[it] = Unit } }
-        val currentBytes = current.keys.sumOf { it.png.size.toLong() }
-        val extraBytes = extra.keys.sumOf { it.png.size.toLong() }
+        val current = state.layers.mapNotNull { it.image }
+        val currentTiles = pictureTiles(current)
+        val history = (before.asSequence() + after.asSequence()).flatMap { it.layers.asSequence() }
+            .mapNotNull { it.image }.toList()
+        val extraBytes = pictureBytes(history, exclude = currentTiles)
+        val currentBytes = pictureBytes(current)
+        val tiled = current.count { it.tiled }
         return String.format(java.util.Locale.US,
-            "Undo history: %d undo + %d redo steps · pictures only in history: %d, %.1f of %.0f MB · pictures in the drawing: %d, %.1f MB",
-            before.size, after.size, extra.size, extraBytes / mb, pictureBudget / mb, current.size, currentBytes / mb)
+            "Undo history: %d undo + %d redo steps · pictures only in history: %.1f of %.0f MB · pictures in the drawing: %d (%d tiled), %.1f MB",
+            before.size, after.size, extraBytes / mb, pictureBudget / mb, current.size, tiled, currentBytes / mb)
     }
     val canRedo get() = after.isNotEmpty()
 
@@ -192,17 +186,10 @@ internal class LayerHistory {
     /** Most memory the undo steps may keep in pictures the drawing no longer shows. */
     var pictureBudget: Long = (Runtime.getRuntime().maxMemory() / 4).coerceIn(48L shl 20, 256L shl 20)
 
-    private fun historyOnlyPictureBytes(): Long {
-        val current = java.util.IdentityHashMap<LayerImage, Unit>()
-        state.layers.forEach { l -> l.image?.let { current[it] = Unit } }
-        val seen = java.util.IdentityHashMap<LayerImage, Unit>()
-        var bytes = 0L
-        for (s in before) for (l in s.layers) {
-            val image = l.image ?: continue
-            if (image !in current && seen.put(image, Unit) == null) bytes += image.png.size
-        }
-        return bytes
-    }
+    /** Bytes of picture tiles that only undo steps hold (tiles shared with the drawing cost nothing extra). */
+    private fun historyOnlyPictureBytes(): Long =
+        pictureBytes(before.flatMap { s -> s.layers.mapNotNull { it.image } },
+            exclude = pictureTiles(state.layers.mapNotNull { it.image }))
 
     private fun edit(index: Int = state.active, change: (SketchLayer) -> SketchLayer): Boolean {
         if (index !in state.layers.indices) return false
@@ -253,7 +240,7 @@ internal class LayerHistory {
     /** A new picture layer above the active one (text, imports), named from [wanted] and kept unique. */
     fun addPictureLayer(wanted: String, image: LayerImage): Boolean {
         if (state.layers.size >= layerLimit) return false
-        if (state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } + image.png.size > MAX_IMAGE_BYTES) return false
+        if (state.layers.sumOf { it.image?.bytes ?: 0L } + image.bytes > MAX_IMAGE_BYTES) return false
         val stem = wanted.replace('\n', ' ').trim().ifEmpty { "Text" }.take(MAX_LAYER_NAME - 3).trim()
         val name = (sequenceOf(stem) + (2..MAX_LAYERS).asSequence().map { "$stem $it" })
             .first { validLayerName(it) && nameAvailable(it) }
@@ -268,7 +255,7 @@ internal class LayerHistory {
     private fun insertCopy(source: SketchLayer, selection: SelectionMove? = null, sourceIndex: Int = state.active): Boolean {
         if (state.layers.size >= layerLimit) return false
         val sourceImage = source.image
-        if (sourceImage != null && state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } + sourceImage.png.size > MAX_IMAGE_BYTES) return false
+        if (sourceImage != null && state.layers.sumOf { it.image?.bytes ?: 0L } + sourceImage.bytes > MAX_IMAGE_BYTES) return false
         val extra = if (selection == null) 0 else 1
         if (state.strokes + source.strokes.size + (source.mask?.size ?: 0) + extra > MAX_ACTIONS ||
             state.points + source.strokes.sumOf { it.points.size } + (source.mask?.sumOf { it.points.size } ?: 0) > MAX_POINTS ||
@@ -410,8 +397,8 @@ internal class LayerHistory {
         val set = indices.filter { it in state.layers.indices }.toSet()
         if (set.size < 2) return false
         val bottom = set.min()
-        val kept = state.layers.filterIndexed { i, _ -> i !in set }.sumOf { it.image?.png?.size?.toLong() ?: 0L }
-        if (kept + (result.image?.png?.size ?: 0) > MAX_IMAGE_BYTES) return false
+        val kept = state.layers.filterIndexed { i, _ -> i !in set }.sumOf { it.image?.bytes ?: 0L }
+        if (kept + (result.image?.bytes ?: 0L) > MAX_IMAGE_BYTES) return false
         val next = ArrayList<SketchLayer>(state.layers.size - set.size + 1)
         var active = 0
         for ((i, layer) in state.layers.withIndex()) {
@@ -621,9 +608,12 @@ internal object SketchCodec {
     /** Strokes may carry a Brush Studio brush definition. */
     private const val CUSTOM_BRUSHES = 0x4352514E
 
+    /** Pictures may be stored as tiles (each a PNG, with a pixel hash). */
+    private const val TILED_IMAGES = 0x4352514F
+
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..CUSTOM_BRUSHES)
+        require(signature == LEGACY || signature in LAYERED..TILED_IMAGES)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -646,13 +636,14 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasCustom = sketch.layers.any { l -> l.strokes.any { it.recipe.custom != null } || l.mask?.any { it.recipe.custom != null } == true }
+        val hasTiled = sketch.layers.any { it.image?.tiled == true }
+        val hasCustom = hasTiled || sketch.layers.any { l -> l.strokes.any { it.recipe.custom != null } || l.mask?.any { it.recipe.custom != null } == true }
         val hasGroupStyle = hasCustom || sketch.layers.any { it.group?.isolated == true }
         val hasGroups = hasGroupStyle || sketch.layers.any { it.group != null }
         val hasReference = hasGroups || sketch.layers.any { it.reference }
         val hasBlend = hasReference || sketch.layers.any { it.blend != LayerBlend.NORMAL }
         val hasPhoto = hasBlend || sketch.layers.any { it.image != null }
-        require(sketch.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L } <= MAX_IMAGE_BYTES)
+        require(sketch.layers.sumOf { it.image?.bytes ?: 0L } <= MAX_IMAGE_BYTES)
         val hasLock = hasPhoto || hasCopy || hasCompound || sketch.layers.any { it.alphaLock || it.strokes.any(Stroke::alphaLocked) }
         val hasMask = hasLock || sketch.layers.any { it.mask != null }
         val hasClip = hasMask || sketch.layers.any { it.clipped }
@@ -663,6 +654,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasTiled -> TILED_IMAGES
             hasCustom -> CUSTOM_BRUSHES
             hasGroupStyle -> GROUP_STYLE
             hasGroups -> LAYER_GROUPS
@@ -768,11 +760,27 @@ internal object SketchCodec {
                 }
             }
             if (hasPhoto) {
-                val png = layer.image?.png
-                out.writeInt(png?.size ?: 0)
-                if (png != null) {
-                    validateImage(png, sketch.width, sketch.height)
-                    out.write(png)
+                val image = layer.image
+                if (hasTiled) out.writeByte(when { image == null -> 0; image.tiled -> 2; else -> 1 })
+                if (image != null && image.tiled) {
+                    require(image.width.toFloat() == sketch.width && image.height.toFloat() == sketch.height)
+                    out.writeShort(image.tileSize)
+                    for ((t, tile) in image.tiles.withIndex()) {
+                        out.writeInt(tile?.size ?: 0)
+                        if (tile != null) {
+                            out.write(tile)
+                            out.writeLong(image.hashes!![t])
+                        }
+                    }
+                } else if (hasTiled && image == null) {
+                    // nothing more
+                } else {
+                    val png = image?.tiles?.get(0)
+                    out.writeInt(png?.size ?: 0)
+                    if (png != null) {
+                        validateImage(png, sketch.width, sketch.height)
+                        out.write(png)
+                    }
                 }
             }
             writeStrokes(layer.strokes)
@@ -786,7 +794,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -798,7 +806,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasCustom = signature == CUSTOM_BRUSHES
+        val hasTiled = signature == TILED_IMAGES
+        val hasCustom = signature == CUSTOM_BRUSHES || hasTiled
         val hasGroupStyle = signature == GROUP_STYLE || hasCustom
         val hasGroups = signature == LAYER_GROUPS || hasGroupStyle
         val hasReference = signature == REFERENCE_LAYER || hasGroups
@@ -820,7 +829,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -935,7 +944,31 @@ internal object SketchCodec {
                 } else null
                 val color = if (signature == LAYERED) input.readInt() else DEFAULT_INK
                 require(color ushr 24 == 255)
-                val image = if (hasPhotoLayers) {
+                val imageKind = if (hasTiled) input.readUnsignedByte().also { require(it <= 2) } else -1
+                val image = if (imageKind == 0) null else if (imageKind == 2) {
+                    val tileSize = input.readUnsignedShort()
+                    require(tileSize in 64..1024)
+                    val w = width.toInt(); val h = height.toInt()
+                    require(w.toFloat() == width && h.toFloat() == height)
+                    val columns = (w + tileSize - 1) / tileSize
+                    val rows = (h + tileSize - 1) / tileSize
+                    val tiles = arrayOfNulls<ByteArray>(columns * rows)
+                    val hashes = LongArray(tiles.size)
+                    for (t in tiles.indices) {
+                        val size = input.readInt()
+                        require(size == 0 || size in 33..remainingImageBytes)
+                        if (size == 0) continue
+                        remainingImageBytes -= size
+                        val png = ByteArray(size)
+                        input.readFully(png)
+                        val tw = minOf(tileSize, w - (t % columns) * tileSize)
+                        val th = minOf(tileSize, h - (t / columns) * tileSize)
+                        validateImage(png, tw.toFloat(), th.toFloat())
+                        tiles[t] = png
+                        hashes[t] = input.readLong().also { require(it != 0L) }
+                    }
+                    LayerImage.fromTiles(w, h, tileSize, tiles, hashes)
+                } else if (hasPhotoLayers) {
                     val size = input.readInt()
                     require(size == 0 || size in 33..remainingImageBytes)
                     remainingImageBytes -= size

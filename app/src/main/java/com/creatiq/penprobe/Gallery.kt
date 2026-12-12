@@ -498,8 +498,7 @@ internal fun MainActivity.importProject(uri: Uri) {
             runCatching {
                 DataInputStream(BufferedInputStream(raw)).use(SketchCodec::read).also { sketch ->
                     for (layer in sketch.layers) layer.image?.let { image ->
-                        val options = BitmapFactory.Options().apply { inSampleSize = 8 }
-                        val checkPhoto = requireNotNull(BitmapFactory.decodeByteArray(image.png, 0, image.png.size, options))
+                        val checkPhoto = requireNotNull(image.decode(8))
                         checkPhoto.recycle()
                     }
                 }

@@ -7,14 +7,35 @@ import kotlin.math.sqrt
 
 /** Worker threads for pixel work: every core but one, so the UI stays smooth. */
 private val pixelPool: java.util.concurrent.ExecutorService by lazy {
-    java.util.concurrent.Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 7))
+    java.util.concurrent.Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 7)) { r ->
+        Thread({ onPixelThread.set(true); r.run() }, "pixels")
+    }
 }
 private val pixelThreads get() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 7)
+/** Work started from a pixel thread runs inline: waiting on the same pool from inside it could deadlock. */
+private val onPixelThread = ThreadLocal<Boolean>()
+
+/** Run [body] for each of 0 until [count] on the pixel threads (tasks are handed out as threads free up). */
+internal fun parallelTasks(count: Int, body: (Int) -> Unit) {
+    val threads = minOf(pixelThreads, count)
+    if (threads <= 1 || onPixelThread.get() == true) { for (i in 0 until count) body(i); return }
+    val next = java.util.concurrent.atomic.AtomicInteger()
+    val futures = (0 until threads).map {
+        pixelPool.submit {
+            while (true) {
+                val i = next.getAndIncrement()
+                if (i >= count) break
+                body(i)
+            }
+        }
+    }
+    futures.forEach { it.get() }
+}
 
 /** Run [body] over 0 until [count] in slices on the pixel threads; each slice must touch only its own rows. */
 internal fun parallelRows(count: Int, body: (from: Int, to: Int) -> Unit) {
     val threads = pixelThreads
-    if (threads == 1 || count < 64) { body(0, count); return }
+    if (threads == 1 || count < 64 || onPixelThread.get() == true) { body(0, count); return }
     val slices = threads * 2
     val futures = (0 until slices).map { k ->
         val from = count * k / slices

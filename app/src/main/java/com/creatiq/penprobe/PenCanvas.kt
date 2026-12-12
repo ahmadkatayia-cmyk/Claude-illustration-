@@ -612,7 +612,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun scheduleBake() {
         if (bakeCancel != null || bakeBlocked || bakingPaused || docWidth == 0f) return
         val state = history.state
-        val imageBytes = state.layers.sumOf { it.image?.png?.size?.toLong() ?: 0L }
+        val imageBytes = state.layers.sumOf { it.image?.bytes ?: 0L }
         val index = bakeCandidate(state, docWidth, docHeight, imageBytes) ?: return
         val source = state.layers[index]
         val w = docWidth.toInt()
@@ -638,8 +638,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val index = state.layers.indexOfFirst { startsWithBaked(it, source) }
         if (index < 0) { scheduleBake(); return }
         val old = state.layers[index]
-        val others = state.layers.sumOf { if (it === old) 0L else it.image?.png?.size?.toLong() ?: 0L }
-        if (others + image.png.size > MAX_IMAGE_BYTES) { bakeBlocked = true; return }
+        val others = state.layers.sumOf { if (it === old) 0L else it.image?.bytes ?: 0L }
+        if (others + image.bytes > MAX_IMAGE_BYTES) { bakeBlocked = true; return }
         val baked = old.copy(image = image, strokes = old.strokes.subList(source.strokes.size, old.strokes.size).toList())
         history.replaceEquivalent(index, baked)
         if (index == state.active && currentStrokes === old.strokes && currentImage === old.image) {
@@ -1059,7 +1059,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val image = try {
                 applyColorDrop(pixels, cost, session.w, session.h, dropLevel(percent), session.color, session.alphaLock)
                 val pngStart = SystemClock.uptimeMillis()
-                val png = fastPng(pixels, session.w, session.h)
+                val tiled = LayerImage.fromPixels(pixels, session.w, session.h, session.source.image)
                 pngMs = SystemClock.uptimeMillis() - pngStart
                 // The layer raster at display size, so the canvas does not decode the new PNG again.
                 if (session.rasterW > 0) raster = try {
@@ -1067,7 +1067,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     if (full.width == session.rasterW && full.height == session.rasterH) full
                     else Bitmap.createScaledBitmap(full, session.rasterW, session.rasterH, true).also { full.recycle() }
                 } catch (_: OutOfMemoryError) { null }
-                LayerImage(png)
+                tiled
             } catch (_: OutOfMemoryError) { null }
             val applyMs = SystemClock.uptimeMillis() - started
             post {
@@ -3135,7 +3135,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     if (rasterW > 0 && rasterH > 0) raster = runCatching {
                         Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
                     }.getOrNull()
-                    LayerImage(fastPng(px, w, h))
+                    LayerImage.fromPixels(px, w, h)
                 } finally { bitmap.recycle() }
             } catch (_: OutOfMemoryError) { null }
             post {
@@ -3218,7 +3218,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     val t0 = SystemClock.uptimeMillis()
                     val px = IntArray(w * h)
                     bitmap.getPixels(px, 0, w, 0, 0, w, h)
-                    val png = fastPng(px, w, h)
+                    val tiled = LayerImage.fromPixels(px, w, h)
                     val pngMs = SystemClock.uptimeMillis() - t0
                     // The screen raster comes from these pixels, so the new layer shows without decoding.
                     rasterStart = SystemClock.uptimeMillis()
@@ -3227,7 +3227,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         else Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
                     }.getOrNull()
                     timing = "layers ${merged.drawMs} (waiting ${merged.waitMs}) · png $pngMs · ${merged.workers} at once"
-                    LayerImage(png)
+                    tiled
                 } finally { bitmap.recycle() }
             } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
             if (rasterStart > 0) timing += " · screen ${SystemClock.uptimeMillis() - rasterStart}"
@@ -3396,7 +3396,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 smudgeDoc = px
                 replaySmudge(px, w, h, radius, dabs, alphaLock)
                 // Strokes made in quick succession are saved together: only the last one writes the file.
-                if (smudgeQueued.get() > 1) null else LayerImage(fastPng(px, w, h))
+                if (smudgeQueued.get() > 1) null else LayerImage.fromPixels(px, w, h, source.image)
             } catch (_: OutOfMemoryError) { null }
             val skipped = smudgeQueued.decrementAndGet() > 0
             val ms = SystemClock.uptimeMillis() - started
@@ -4088,7 +4088,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     else Bitmap.createScaledBitmap(result, rasterW, rasterH, true).also { result.recycle() }
                 val pngStart = SystemClock.uptimeMillis()
                 resultPixels = px
-                LayerImage(fastPng(px, w, h)).also { pngMs = SystemClock.uptimeMillis() - pngStart }
+                LayerImage.fromPixels(px, w, h, a.source.image).also { pngMs = SystemClock.uptimeMillis() - pngStart }
             } catch (_: OutOfMemoryError) { null }
             val ms = SystemClock.uptimeMillis() - started
             val cores = Runtime.getRuntime().availableProcessors()
