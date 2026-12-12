@@ -104,3 +104,6 @@ internal class Stabilizer {
 
 /** Touch and hold this long without moving to pick a color. */
 internal const val HOLD_TO_PICK_MS = 380L
+
+/** Touch-and-hold before the eyedropper opens while drawing (longer, so slow small strokes don't pick). */
+internal const val EYEDROPPER_HOLD_MS = 650L

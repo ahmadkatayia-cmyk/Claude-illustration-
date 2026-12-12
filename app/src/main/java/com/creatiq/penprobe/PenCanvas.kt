@@ -1217,11 +1217,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringOval = RectF()
 
+    private var holdLastX = 0f
+    private var holdLastY = 0f
+    private var holdTravel = 0f
+
     private fun scheduleHold(x: Float, y: Float) {
         holdX = x
         holdY = y
+        holdLastX = x
+        holdLastY = y
+        holdTravel = 0f
         removeCallbacks(holdToPick)
-        postDelayed(holdToPick, HOLD_TO_PICK_MS)
+        postDelayed(holdToPick, EYEDROPPER_HOLD_MS)
     }
 
     private fun cancelHold() = removeCallbacks(holdToPick)
@@ -4404,6 +4411,15 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 for (p in 0 until event.pointerCount) {
                     if (hypot(event.getX(p) - holdX, event.getY(p) - holdY) > slop) { cancelHold(); break }
                 }
+                // Drawing small back-and-forth strokes stays near the start but travels: that is drawing, not a hold.
+                for (j in 0..event.historySize) {
+                    val x = if (j < event.historySize) event.getHistoricalX(0, j) else event.getX(0)
+                    val y = if (j < event.historySize) event.getHistoricalY(0, j) else event.getY(0)
+                    holdTravel += hypot(x - holdLastX, y - holdLastY)
+                    holdLastX = x
+                    holdLastY = y
+                }
+                if (holdTravel > 4f * density) cancelHold()
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelHold()
         }
