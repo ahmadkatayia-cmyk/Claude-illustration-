@@ -3413,7 +3413,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         finishStroke()
         val state = history.state
         if (!state.layer.shown) return "Show this layer to adjust it"
-        if (!state.layer.hasPixels()) return "This layer is empty"
+        if (!state.layer.hasPixels() && kind != AdjustKind.FILL) return "This layer is empty"
         settleActivePixels()
         val base = current?.bitmap ?: return "The canvas is not ready"
         adjust = AdjustSession(kind, state.active, state.layer, base)
