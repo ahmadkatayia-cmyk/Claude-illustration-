@@ -86,3 +86,10 @@ bottleneck, so a GPU brush engine is not needed for speed; revisit only for new 
 
 Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, fills): 38 undo + 34 redo steps kept 38 pictures only for undo, 69.8 MB; Java heap 121 of 512 MB; layer rasters 347 of 468 MB (that is the 355 MiB "Render buffers"). Dense 4K pictures over 72 steps could reach the heap limit, so undo now keeps at most a quarter of the heap (128 MB here) in such pictures and drops the oldest steps beyond it. Tile-based undo stays in Phase 2.
 
+### Tools added after the phases (0.62–0.65)
+
+- Autosave every 15 s after a change, in the background; crash report and Android exit reasons in Diagnostics (0.63).
+- Gradient Fill in the adjustments dock: linear/radial, over / on paint / behind, works on empty layers (0.64).
+- Add text: nine system fonts, bold/italic, alignment, size; Arabic shaping; becomes a picture layer (0.65).
+- Later: Edit Shape nodes for QuickShape; editable (re-openable) text.
+
