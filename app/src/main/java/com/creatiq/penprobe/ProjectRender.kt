@@ -81,7 +81,7 @@ import kotlin.math.sqrt
 /** PNG/thumbnail replay uses the same stack rules as the editor.
  *  Strips suffice unless an operation has to read pixels from another row. */
 internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, profile: PngRenderProfile?,
-                                  background: Int = Color.WHITE) {
+                                  background: Int = Color.WHITE, rowOffset: Int = 0) {
     val out = Canvas(bitmap)
     if (background != Color.TRANSPARENT) out.drawColor(background)
     val ink = StrokeInk()
@@ -104,8 +104,9 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
         surface.eraseColor(Color.TRANSPARENT)
         val c = Canvas(surface)
         c.clipRect(0, 0, w, count)
-        drawVectorLayer(c, layer, ink, scale, 0f, -offset.toFloat(), surface, profile = profile)
-        if (!layer.mask.isNullOrEmpty()) applySavedMask(c, layer, ink, scale, offset, coveragePaint, profile)
+        // [bitmap] may be a band of the picture starting [rowOffset] rows down.
+        drawVectorLayer(c, layer, ink, scale, 0f, -(offset + rowOffset).toFloat(), surface, profile = profile)
+        if (!layer.mask.isNullOrEmpty()) applySavedMask(c, layer, ink, scale, offset + rowOffset, coveragePaint, profile)
     }
 
     // A folder with its own opacity or blend mode is merged in its own layer, then applied.
@@ -200,6 +201,37 @@ internal fun renderClippedProject(sketch: Sketch, bitmap: Bitmap, scale: Float, 
     }
 }
 
+/**
+ * The whole picture in horizontal bands drawn at the same time on the pixel threads (each band
+ * its own strips), when no stroke needs rows outside its band. Bands start on 256-row lines, so a
+ * tiled picture's tiles are each decoded once. Returns false when it can't (the caller draws
+ * the usual way).
+ */
+internal fun renderProjectInBands(sketch: Sketch, bitmap: Bitmap, scale: Float): Boolean {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (h < 512 || sketch.layers.any { l -> l.strokes.any(Stroke::readsOtherRows) }) return false
+    val workers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 7)
+    if (workers < 2) return false
+    val bandRows = (((h + workers - 1) / workers + 255) / 256 * 256).coerceAtLeast(256)
+    val bands = (h + bandRows - 1) / bandRows
+    val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+    parallelTasks(bands) { b ->
+        val y0 = b * bandRows
+        val rows = minOf(bandRows, h - y0)
+        if (rows <= 0 || failure.get() != null) return@parallelTasks
+        try {
+            val band = Bitmap.createBitmap(w, rows, Bitmap.Config.ARGB_8888)
+            try {
+                renderClippedProject(sketch, band, scale, null, Color.WHITE, rowOffset = y0)
+                Canvas(bitmap).drawBitmap(band, 0f, y0.toFloat(), null)
+            } finally { band.recycle() }
+        } catch (t: Throwable) { failure.compareAndSet(null, t) }
+    }
+    failure.get()?.let { throw it }
+    return true
+}
+
 internal fun renderFlattened(sketch: Sketch, bitmap: Bitmap, scale: Float, maxStripRows: Int = 256,
                             profile: PngRenderProfile? = null) {
     if (sketch.layers.any { it.clipped || it.blend != LayerBlend.NORMAL || it.group?.isolated == true }) {
@@ -271,7 +303,7 @@ internal fun writePng(sketch: Sketch, out: OutputStream, onEncoding: () -> Unit)
     val start = SystemClock.elapsedRealtimeNanos()
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     try {
-        renderFlattened(sketch, bitmap, 1f, profile = profile)
+        if (!renderProjectInBands(sketch, bitmap, 1f)) renderFlattened(sketch, bitmap, 1f, profile = profile)
         val renderNs = SystemClock.elapsedRealtimeNanos() - start
         onEncoding()
         val encodedStart = SystemClock.elapsedRealtimeNanos()
