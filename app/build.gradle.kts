@@ -10,8 +10,18 @@ android {
         applicationId = "com.creatiq.gallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 134
-        versionName = "0.69.2"
+        versionCode = 135
+        versionName = "0.69.3"
+    }
+    // Test builds from GitHub are all signed with this one key, so a new build installs over the
+    // previous one (keeping projects). It is only for test builds: never use it for Google Play.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("creatiq-test.keystore")
+            storePassword = "creatiq-test"
+            keyAlias = "creatiq-test"
+            keyPassword = "creatiq-test"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
