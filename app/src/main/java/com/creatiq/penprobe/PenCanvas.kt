@@ -472,8 +472,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     var onQuickShape: ((String) -> Unit)? = null
     private var strokeMirrors: List<(Dot) -> Dot> = emptyList()
     private var shapeLocked = false
-    private var holdX = 0f
-    private var holdY = 0f
+    private var shapeHoldX = 0f
+    private var shapeHoldY = 0f
     private val quickShapeHold = Runnable { snapQuickShape() }
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -4145,8 +4145,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         pending = ArrayList()
         strokeMirrors = if (strokeIsMask) emptyList() else symmetry.mirrors(docWidth, docHeight)
         shapeLocked = false
-        holdX = x
-        holdY = y
+        shapeHoldX = x
+        shapeHoldY = y
         removeCallbacks(quickShapeHold)
         if (quickShape && !strokeIsMask) postDelayed(quickShapeHold, QUICK_SHAPE_HOLD_MS)
         stabilizer.reset(x, y, event.eventTime)
@@ -4430,9 +4430,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         addPoint(stabilizer.x, stabilizer.y, event.getHistoricalPressure(i, j))
                         predictor.add(stabilizer.x, stabilizer.y, event.getHistoricalEventTime(j))
                     }
-                    if (quickShape && !shapeLocked && hypot(event.getX(i) - holdX, event.getY(i) - holdY) > 4f * density) {
-                        holdX = event.getX(i)
-                        holdY = event.getY(i)
+                    if (quickShape && !shapeLocked && hypot(event.getX(i) - shapeHoldX, event.getY(i) - shapeHoldY) > 4f * density) {
+                        shapeHoldX = event.getX(i)
+                        shapeHoldY = event.getY(i)
                         removeCallbacks(quickShapeHold)
                         postDelayed(quickShapeHold, QUICK_SHAPE_HOLD_MS)
                     }
