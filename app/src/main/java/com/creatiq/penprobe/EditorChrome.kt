@@ -27,10 +27,10 @@ internal enum class EditorTool(val label: String, val asset: Rect?) {
     TRANSFORM("Transform", Rect(803, 115, 1000, 306)),
     SELECTION("Selection", Rect(1050, 116, 1240, 310)),
     SIZE_OPACITY("Show or hide size and opacity", Rect(57, 442, 253, 653)),
-    SMUDGE("Smudge", Rect(298, 433, 527, 659)),
-    BRUSH("Brush", Rect(550, 429, 758, 656)),
-    ERASER("Eraser", Rect(803, 451, 1026, 660)),
-    LAYERS("Layers", Rect(1050, 445, 1240, 618)),
+    SMUDGE("Smudge", Rect(27, 875, 218, 1090)),
+    BRUSH("Brush", Rect(302, 859, 472, 1089)),
+    ERASER("Eraser", Rect(546, 897, 741, 1075)),
+    LAYERS("Layers", Rect(804, 889, 988, 1081)),
     COLOR("Color", null)
 }
 
@@ -47,7 +47,7 @@ internal class EditorStrip(context: Context, onTool: (EditorTool) -> Unit) : Hor
         val source = resources.getIdentifier("creatiq_editor_icons", "raw", context.packageName)
         val sheet = BitmapFactory.decodeResource(resources, source, BitmapFactory.Options().apply {
             inScaled = false
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         })
         val row = LinearLayout(context).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
