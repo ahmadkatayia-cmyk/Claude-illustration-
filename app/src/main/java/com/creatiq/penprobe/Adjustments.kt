@@ -30,6 +30,7 @@ internal enum class AdjustKind(val label: String) {
     BALANCE("Balance"),
     CURVES("Curves"),
     GRADIENT("Gradient"),
+    FILL("Gradient Fill"),
     BLUR("Blur"),
     MOTION("Motion"),
     PERSPECTIVE("Perspective"),
@@ -66,7 +67,9 @@ internal data class AdjustParams(
     /** Liquify: the warp painted so far. */
     val liquify: LiquifyField? = null,
     /** Clone: where painted pixels are copied from, relative to where they land (document pixels). */
-    val cloneDx: Float = 0f, val cloneDy: Float = 0f
+    val cloneDx: Float = 0f, val cloneDy: Float = 0f,
+    /** Gradient Fill: start and end as fractions of the canvas (x0, y0, x1, y1), and its two colors. */
+    val fill: FloatArray? = null, val colorA: Int = 0, val colorB: Int = 0
 )
 
 /**

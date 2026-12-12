@@ -34,6 +34,8 @@ import android.graphics.PointF
 import android.graphics.Path
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Shader
+import android.graphics.LinearGradient
+import android.graphics.RadialGradient
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
@@ -3396,6 +3398,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     var adjustDragged: (Float) -> Unit = {}
     /** The whole drag so far in view pixels (for Motion Blur's direction and length). */
     var adjustDraggedFrom: (Float, Float) -> Unit = { _, _ -> }
+    /** A drag on the canvas, from where it started to where the finger is, as fractions of the canvas. */
+    var adjustDragDoc: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> }
     /** A tap on the canvas while adjusting, as fractions of the canvas (for Perspective Blur's focal point). */
     var adjustTapped: (Float, Float) -> Unit = { _, _ -> }
 
@@ -3467,6 +3471,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         AdjustKind.NOISE, AdjustKind.BLOOM, AdjustKind.GLITCH, AdjustKind.HALFTONE, AdjustKind.CHROMATIC -> p.amount <= 0f
         AdjustKind.LIQUIFY -> p.liquify?.touched != true
         AdjustKind.CLONE -> false
+        AdjustKind.FILL -> p.fill == null || p.amount <= 0f
     }
 
     private val longestSide get() = maxOf(docWidth, docHeight)
@@ -3577,6 +3582,28 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         AdjustKind.CHROMATIC -> pixelOp(source, 1, keepAlpha) { px, w, h ->
             chromatic(px, w, h, p.mode, longestSide * .025f * (p.amount / 100f) * scale, p.angle, p.centerX * w, p.centerY * h); true
+        }
+        AdjustKind.FILL -> p.fill?.let { f ->
+            val w = source.width
+            val h = source.height
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { out ->
+                val c = Canvas(out)
+                // p1: 0 over the artwork, 1 only on painted pixels, 2 behind it. Alpha lock keeps to painted pixels.
+                val place = if (keepAlpha) 1 else p.p1.roundToInt()
+                if (place != 2) c.drawBitmap(source, 0f, 0f, null)
+                val x0 = f[0] * w; val y0 = f[1] * h; val x1 = f[2] * w; val y1 = f[3] * h
+                val shader = if (p.mode == 1) RadialGradient(x0, y0, maxOf(1f, hypot(x1 - x0, y1 - y0)),
+                        p.colorA, p.colorB, Shader.TileMode.CLAMP)
+                    else LinearGradient(x0, y0, x1, y1, p.colorA, p.colorB, Shader.TileMode.CLAMP)
+                val paint = Paint().apply {
+                    this.shader = shader
+                    isDither = true
+                    alpha = (p.amount * 2.55f).roundToInt().coerceIn(0, 255)
+                    if (place == 1) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                }
+                c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+                if (place == 2) c.drawBitmap(source, 0f, 0f, null)
+            }
         }
         AdjustKind.CLONE -> Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
             // What lands at a point is what is at the source offset from it.
@@ -3973,6 +4000,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             AdjustKind.CHROMATIC -> "Chromatic Aberration ${params.amount.roundToInt()}%"
             AdjustKind.LIQUIFY -> "Liquify"
             AdjustKind.CLONE -> "Clone"
+            AdjustKind.FILL -> "Gradient Fill"
         } + if (a.pencil && a.kind != AdjustKind.CLONE) " (Pencil)" else ""
         // The full-size pixels left by the last adjustment or fill on this layer, if still current.
         val cached = fillPixels?.takeIf { it.strokes === a.source.strokes && it.image === a.source.image && it.pixels.size == w * h }
@@ -4080,6 +4108,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 if (adjustMoved) {
                     adjustDragged((event.x - adjustLastX) / width.coerceAtLeast(1))
                     adjustDraggedFrom(event.x - adjustDownX, event.y - adjustDownY)
+                    if (docWidth > 0f) adjustDragDoc(viewport.documentX(adjustDownX, adjustDownY) / docWidth,
+                        viewport.documentY(adjustDownX, adjustDownY) / docHeight,
+                        viewport.documentX(event.x, event.y) / docWidth, viewport.documentY(event.x, event.y) / docHeight)
                     adjustLastX = event.x
                 }
             }
@@ -4105,6 +4136,19 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     /** Perspective Blur's focal point, drawn as a ring on the canvas. */
     private fun drawAdjustFocus(canvas: Canvas) {
         val a = adjust ?: return
+        if (a.kind == AdjustKind.FILL) {
+            val f = a.params.fill ?: return
+            if (a.comparing) return
+            val x0 = f[0] * docWidth; val y0 = f[1] * docHeight; val x1 = f[2] * docWidth; val y1 = f[3] * docHeight
+            for ((width, color) in listOf(3f to 0xcc000000.toInt(), 1.5f to 0xffffffff.toInt())) {
+                adjustFocusPaint.strokeWidth = width * density / scale
+                adjustFocusPaint.color = color
+                canvas.drawLine(x0, y0, x1, y1, adjustFocusPaint)
+                canvas.drawCircle(x0, y0, 9f * density / scale, adjustFocusPaint)
+                canvas.drawCircle(x1, y1, 6f * density / scale, adjustFocusPaint)
+            }
+            return
+        }
         val focal = a.kind == AdjustKind.PERSPECTIVE || (a.kind == AdjustKind.CHROMATIC && a.params.mode == 0)
         if (!focal || a.comparing) return
         val x = a.params.centerX * docWidth

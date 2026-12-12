@@ -92,6 +92,20 @@ internal class AdjustTile(context: android.content.Context, val kind: AdjustKind
                 }
                 paint.alpha = 255
             }
+            AdjustKind.FILL -> {
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.shader = android.graphics.LinearGradient(cx - s, cy + s * .8f, cx + s, cy - s * .8f,
+                    if (isSelected) 0xff8cc4ff.toInt() else 0xfff4f6f8.toInt(), 0x00f4f6f8, android.graphics.Shader.TileMode.CLAMP)
+                box.set(cx - s, cy - s * .8f, cx + s, cy + s * .8f)
+                canvas.drawRoundRect(box, 4 * d, 4 * d, paint)
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = 1.6f * d
+                canvas.drawLine(cx - s * .6f, cy + s * .45f, cx + s * .6f, cy - s * .45f, paint)
+                paint.style = android.graphics.Paint.Style.FILL
+                canvas.drawCircle(cx - s * .6f, cy + s * .45f, 2.6f * d, paint)
+                canvas.drawCircle(cx + s * .6f, cy - s * .45f, 2f * d, paint)
+            }
             AdjustKind.GRADIENT -> {
                 paint.style = android.graphics.Paint.Style.FILL
                 paint.shader = android.graphics.LinearGradient(cx - s, cy, cx + s, cy,

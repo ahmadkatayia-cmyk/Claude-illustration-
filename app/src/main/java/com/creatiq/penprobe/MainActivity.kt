@@ -768,6 +768,7 @@ class MainActivity : Activity() {
         val sliders = ArrayList<Pair<SeekBar, Int>>()
         var curvesReset: (() -> Unit)? = null
         drawing.adjustDraggedFrom = { _, _ -> }
+        drawing.adjustDragDoc = { _, _, _, _ -> }
         drawing.adjustTapped = { _, _ -> }
         fun slider(name: String, min: Int, max: Int, suffix: String, changed: () -> Unit): SeekBar {
             val title = label("$name · 0$suffix").apply { textSize = 12f }
@@ -970,6 +971,44 @@ class MainActivity : Activity() {
                 adjustMain = amount
             }
             AdjustKind.CLONE -> { adjustMain = null; curvesReset = { drawing.clearPencil() } }
+            AdjustKind.FILL -> {
+                var type = 0
+                var place = 0
+                var toTransparent = true
+                var swapped = false
+                var from = floatArrayOf(.5f, .2f, .5f, .8f)
+                lateinit var amount: SeekBar
+                val update = {
+                    val a = activeInk.argb
+                    val b = if (toTransparent) a and 0x00ffffff else previousInk.argb
+                    drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), mode = type, p1 = place.toFloat(),
+                        fill = from.copyOf(), colorA = if (swapped) b else a, colorB = if (swapped) a else b))
+                }
+                fun tabs(names: List<String>, pick: (Int) -> Unit) {
+                    val strip = row()
+                    val buttons = ArrayList<Button>()
+                    for ((i, name) in names.withIndex()) {
+                        buttons += button(strip, name) {
+                            pick(i)
+                            buttons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
+                            update()
+                        }.also { it.alpha = if (i == 0) 1f else .55f }
+                    }
+                    panel.addView(strip)
+                }
+                tabs(listOf("Linear", "Radial")) { type = it }
+                tabs(listOf("Over", "On paint", "Behind")) { place = it }
+                tabs(listOf("Color → clear", "Color → previous")) { toTransparent = it == 0 }
+                val swapRow = row()
+                button(swapRow, "Swap ends") { swapped = !swapped; update() }
+                panel.addView(swapRow)
+                amount = slider("Opacity", 0, 100, "%") { update() }
+                amount.progress = 100
+                drawing.adjustDragDoc = { x0, y0, x1, y1 -> from = floatArrayOf(x0, y0, x1, y1); update() }
+                curvesReset = { from = floatArrayOf(.5f, .2f, .5f, .8f); swapped = false; update() }
+                update()
+                adjustMain = null
+            }
             AdjustKind.LIQUIFY -> {
                 var mode = LiquifyMode.PUSH
                 lateinit var size: SeekBar
@@ -1094,6 +1133,7 @@ class MainActivity : Activity() {
             AdjustKind.CHROMATIC -> "Perspective: tap the canvas to place the focal point · slide to change the amount · hold to compare"
             AdjustKind.LIQUIFY -> "Paint on the canvas with the pen or a finger · two fingers move the canvas · Reset undoes the warp"
             AdjustKind.CLONE -> "Tap (or hold) to set the source, then paint elsewhere to copy it · hold again for a new source"
+            AdjustKind.FILL -> "Drag on the canvas from where the color starts to where it ends · hold to compare"
             AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
             else -> "Slide across the canvas to change the amount · hold to compare"
         }).apply {
