@@ -11,12 +11,54 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 internal enum class ShapeKind(val label: String) {
-    LINE("Line"), CIRCLE("Circle"), ELLIPSE("Ellipse"), POLYGON("Polygon"), POLYLINE("Polyline")
+    LINE("Line"), CIRCLE("Circle"), ELLIPSE("Ellipse"), POLYGON("Polygon"), POLYLINE("Polyline"), ARC("Arc")
 }
 
 /** A clean shape for a hand-drawn stroke: [xy] holds its points as x0, y0, x1, y1… */
 internal class FittedShape(val kind: ShapeKind, val xy: FloatArray) {
     val size get() = xy.size / 2
+    val closed get() = kind == ShapeKind.CIRCLE || kind == ShapeKind.ELLIPSE || kind == ShapeKind.POLYGON
+    /** The point the shape scales and turns around: its centre, or the start of an open shape. */
+    fun pivot(): Pair<Float, Float> {
+        if (!closed) return xy[0] to xy[1]
+        val count = size - 1 // the last point repeats the first
+        var x = 0f; var y = 0f
+        for (k in 0 until count) { x += xy[2 * k]; y += xy[2 * k + 1] }
+        return x / count to y / count
+    }
+    /** A label for the shape, naming triangles and quadrilaterals. */
+    val label get() = when {
+        kind == ShapeKind.POLYGON && size - 1 == 3 -> "Triangle"
+        kind == ShapeKind.POLYGON && size - 1 == 4 -> "Quadrilateral"
+        else -> kind.label
+    }
+}
+
+/** The perfect version (circle, square, equilateral triangle, regular polygon), or null when there is none. */
+internal fun perfectShape(shape: FittedShape): FittedShape? {
+    if (!shape.closed || shape.kind == ShapeKind.CIRCLE) return null
+    val (cx, cy) = shape.pivot()
+    val count = shape.size - 1
+    var r = 0f
+    for (k in 0 until count) r += hypot(shape.xy[2 * k] - cx, shape.xy[2 * k + 1] - cy)
+    r /= count
+    val start = atan2(shape.xy[1] - cy, shape.xy[0] - cx).toDouble()
+    // Keep the way round the shape was drawn.
+    var area = 0f
+    for (k in 0 until count) {
+        val n = (k + 1) % count
+        area += shape.xy[2 * k] * shape.xy[2 * n + 1] - shape.xy[2 * n] * shape.xy[2 * k + 1]
+    }
+    val direction = if (area >= 0f) 1.0 else -1.0
+    val corners = if (shape.kind == ShapeKind.POLYGON) count else 0
+    val steps = if (corners > 0) corners else (2 * PI * r / 6.0).toInt().coerceIn(32, 400)
+    val xy = FloatArray((steps + 1) * 2)
+    for (k in 0..steps) {
+        val t = start + direction * 2.0 * PI * k / steps
+        xy[2 * k] = (cx + r * cos(t)).toFloat()
+        xy[2 * k + 1] = (cy + r * sin(t)).toFloat()
+    }
+    return FittedShape(if (corners > 0) ShapeKind.POLYGON else ShapeKind.CIRCLE, xy)
 }
 
 /**
@@ -80,10 +122,59 @@ internal fun fitQuickShape(xs: FloatArray, ys: FloatArray): FittedShape? {
             else -> null
         }
     }
-    val polyline = simplify(rx, ry, m, .05f * diag, closed = false)?.takeIf { it.size / 2 in 3..5 } ?: return null
+    val polyline = simplify(rx, ry, m, .05f * diag, closed = false)?.takeIf { it.size / 2 in 3..5 }
     // Only real corners: a smooth curve is not a polyline.
-    return if (pathError(rx, ry, polyline, closed = false) / diag < .02f && sharpCorners(polyline))
-        FittedShape(ShapeKind.POLYLINE, polyline) else null
+    if (polyline != null && pathError(rx, ry, polyline, closed = false) / diag < .02f && sharpCorners(polyline))
+        return FittedShape(ShapeKind.POLYLINE, polyline)
+    return fitArc(rx, ry, m, diag)
+}
+
+/** A circular arc through the samples (least-squares circle), from the first sample to the last. */
+private fun fitArc(rx: FloatArray, ry: FloatArray, m: Int, diag: Float): FittedShape? {
+    // x² + y² + Dx + Ey + F = 0, solved on coordinates relative to the mean for stability.
+    var mx = 0.0; var my = 0.0
+    for (k in 0 until m) { mx += rx[k]; my += ry[k] }
+    mx /= m; my /= m
+    var suu = 0.0; var svv = 0.0; var suv = 0.0; var suuu = 0.0; var svvv = 0.0; var suvv = 0.0; var svuu = 0.0
+    for (k in 0 until m) {
+        val u = rx[k] - mx; val v = ry[k] - my
+        suu += u * u; svv += v * v; suv += u * v
+        suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u
+    }
+    val det = suu * svv - suv * suv
+    if (abs(det) < 1e-9) return null
+    val bu = .5 * (suuu + suvv)
+    val bv = .5 * (svvv + svuu)
+    val uc = (bu * svv - bv * suv) / det
+    val vc = (bv * suu - bu * suv) / det
+    val cx = uc + mx
+    val cy = vc + my
+    val r = sqrt(uc * uc + vc * vc + (suu + svv) / m)
+    if (!r.isFinite() || r > 4.0 * diag || r < 3.0) return null
+    var error = 0.0
+    for (k in 0 until m) error += abs(hypot(rx[k] - cx, ry[k] - cy) - r)
+    if (error / m / diag > .025) return null
+    // Unwrap the angle along the stroke to get its direction and span.
+    var previous = atan2(ry[0] - cy, rx[0] - cx)
+    val start = previous
+    var total = 0.0
+    for (k in 1 until m) {
+        val a = atan2(ry[k] - cy, rx[k] - cx)
+        var d = a - previous
+        while (d > PI) d -= 2 * PI
+        while (d < -PI) d += 2 * PI
+        total += d
+        previous = a
+    }
+    if (abs(total) < PI / 9 || abs(total) > 1.85 * PI) return null
+    val steps = (abs(total) * r / 6.0).toInt().coerceIn(12, 300)
+    val xy = FloatArray((steps + 1) * 2)
+    for (k in 0..steps) {
+        val t = start + total * k / steps
+        xy[2 * k] = (cx + r * cos(t)).toFloat()
+        xy[2 * k + 1] = (cy + r * sin(t)).toFloat()
+    }
+    return FittedShape(ShapeKind.ARC, xy)
 }
 
 /** Every bend turns by at least 40°. */

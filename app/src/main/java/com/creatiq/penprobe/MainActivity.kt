@@ -217,7 +217,10 @@ class MainActivity : Activity() {
         opacityToolbar = row().apply { visibility = View.GONE }
         drawing = PenCanvas(this) { _, _ -> }
         drawing.quickShape = preferences.getBoolean("quickShape", true)
-        drawing.onQuickShape = { shape -> status.text = "QuickShape: $shape · lift the pen to keep it" }
+        drawing.quickShapeDelayMs = preferences.getInt("quickShapeDelay", 650).coerceIn(300, 1500).toLong()
+        drawing.onQuickShape = { shape ->
+            status.text = "QuickShape: $shape · drag to resize and turn · another finger: perfect shape, 15° steps"
+        }
         drawing.setBrushSettings(toolSettings)
         drawing.streamline = preferences.getInt("streamline", 0).coerceIn(0, 100)
         drawing.pressureCurve = PressureCurve.decode(preferences.getString("pressureCurve", null))
@@ -1116,11 +1119,7 @@ class MainActivity : Activity() {
             replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
         }
         actions += "Symmetry: ${drawing.symmetry.label}…" to { chooseSymmetry() }
-        actions += "QuickShape: " + (if (drawing.quickShape) "On → turn off" else "Off → turn on") to {
-            drawing.quickShape = !drawing.quickShape
-            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit().putBoolean("quickShape", drawing.quickShape).apply()
-            status.text = if (drawing.quickShape) "QuickShape on · hold the pen still at the end of a stroke" else "QuickShape off"
-        }
+        actions += "QuickShape: " + (if (drawing.quickShape) "On" else "Off") + "…" to { showQuickShapeSettings() }
         actions += "Brush & eraser settings" to { showBrushSettings() }
         if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) {
             actions += "Clear active layer…" to {
@@ -1133,6 +1132,47 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Actions").setItems(actions.map { it.first }.toTypedArray()) { _, index ->
             actions[index].second()
         }.setNegativeButton("Close", null).show()
+    }
+
+    private fun showQuickShapeSettings() {
+        val section = column().apply { setPadding(dp(20), dp(8), dp(20), dp(4)) }
+        val toggle = android.widget.Switch(this).apply {
+            text = "Hold at the end of a stroke to snap a shape"
+            isChecked = drawing.quickShape
+        }
+        section.addView(toggle)
+        val delayText = label("")
+        section.addView(delayText.apply { setPadding(0, dp(14), 0, 0) })
+        fun showDelay(ms: Int) { delayText.text = String.format(Locale.US, "Hold time · %.2f s", ms / 1000f) }
+        val delay = SeekBar(this).apply {
+            max = (1500 - 300) / 50
+            progress = ((drawing.quickShapeDelayMs - 300) / 50).toInt()
+            contentDescription = "Hold time"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, value: Int, fromUser: Boolean) = showDelay(300 + value * 50)
+                override fun onStartTrackingTouch(b: SeekBar?) = Unit
+                override fun onStopTrackingTouch(b: SeekBar?) = Unit
+            })
+        }
+        showDelay(drawing.quickShapeDelayMs.toInt())
+        section.addView(delay)
+        section.addView(label("While still holding: drag to resize and turn the shape. Put another finger down for a " +
+            "perfect circle, square or equal triangle, and 15° steps.").apply {
+            textSize = 12f
+            setTextColor(0xff8c96a3.toInt())
+            setPadding(0, dp(10), 0, 0)
+        })
+        AlertDialog.Builder(this).setTitle("QuickShape").setView(section)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Done") { _, _ ->
+                drawing.quickShape = toggle.isChecked
+                drawing.quickShapeDelayMs = 300L + delay.progress * 50L
+                getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+                    .putBoolean("quickShape", drawing.quickShape)
+                    .putInt("quickShapeDelay", drawing.quickShapeDelayMs.toInt()).apply()
+                status.text = if (drawing.quickShape) "QuickShape on · hold ${"%.2f".format(Locale.US, drawing.quickShapeDelayMs / 1000f)} s"
+                    else "QuickShape off"
+            }.show()
     }
 
     private fun chooseSymmetry() {

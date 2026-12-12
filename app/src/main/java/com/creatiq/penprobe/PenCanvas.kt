@@ -280,7 +280,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         private set
     private var strokeIsMask = false
     private var strokeAlphaLocked = false
-    private val hasStrokeOverlay get() = !strokeIsMask && !strokeErase && (strokeAlpha < 255 || strokeAlphaLocked)
+    private val hasStrokeOverlay get() = !strokeIsMask && !strokeErase && (strokeAlpha < 255 || strokeAlphaLocked || shapeOverlay)
     private val lockedLivePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
     private val maskBrush = StrokeInk()
     private val maskApplyPaint = maskCoveragePaint()
@@ -472,6 +472,22 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     var onQuickShape: ((String) -> Unit)? = null
     private var strokeMirrors: List<(Dot) -> Dot> = emptyList()
     private var shapeLocked = false
+    /** How long the pen rests before QuickShape snaps. */
+    var quickShapeDelayMs = 650L
+    /** After a snap the shape is drawn on the overlay, so dragging it never touches the layer. */
+    private var shapeOverlay = false
+    private var shapeBase: FittedShape? = null
+    private var shapePerfect: FittedShape? = null
+    private var shapePivotX = 0f
+    private var shapePivotY = 0f
+    private var shapeGrabX = 0f
+    private var shapeGrabY = 0f
+    private var shapeScale = 1f
+    private var shapeTurn = 0f
+    private var shapeRadius = 1f
+    private var shapeForce = 1f
+    /** A finger held down beside the pen: perfect shape and 15° steps. */
+    private var perfectFinger = -1
     private var shapeHoldX = 0f
     private var shapeHoldY = 0f
     private val quickShapeHold = Runnable { snapQuickShape() }
@@ -2856,7 +2872,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             else repairMiddle(history.state.layer, pendingBounds(uncommitted))
         }
         removeCallbacks(quickShapeHold)
-        shapeLocked = false
+        resetShape()
         postInvalidateOnAnimation()
     }
 
@@ -4133,6 +4149,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         strokeTip = if (strokeErase || strokeIsMask) BrushTip.CLASSIC else selectedTip
         strokeRecipe = if (strokeErase || strokeIsMask) BrushRecipe.BASE else selectedRecipe
         strokeColor = shade?.coverageColor ?: brushSettings.colorFor(color, strokeErase)
+        resetShape()
         if (hasStrokeOverlay) {
             val buffer = current
             if (buffer == null) {
@@ -4148,7 +4165,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         shapeHoldX = x
         shapeHoldY = y
         removeCallbacks(quickShapeHold)
-        if (quickShape && !strokeIsMask) postDelayed(quickShapeHold, QUICK_SHAPE_HOLD_MS)
+        if (quickShape && !strokeIsMask) postDelayed(quickShapeHold, quickShapeDelayMs)
         stabilizer.reset(x, y, event.eventTime)
         fingerStartPending = isFinger(event, index)
         if (fingerStartPending) {
@@ -4184,7 +4201,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun finishStroke() {
         removeCallbacks(quickShapeHold)
+        try { finishStrokeInner() } finally { resetShape() }
+    }
+
+    private fun resetShape() {
         shapeLocked = false
+        shapeOverlay = false
+        shapeBase = null
+        shapePerfect = null
+        perfectFinger = -1
+    }
+
+    private fun finishStrokeInner() {
         if (pending != null && stylus) penLatency.strokeDone()
         predictor.reset()
         // Only a real stroke writes to the live pixels; begin() has already settled any read-back then.
@@ -4397,6 +4425,20 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
             return true
         }
+        // While a QuickShape is held, another finger asks for its perfect form.
+        if (shapeLocked && pending != null) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN && perfectFinger == -1 &&
+                event.getPointerId(index) != active && isFinger(event, index)) {
+                perfectFinger = event.getPointerId(index)
+                renderShape()
+                return true
+            }
+            if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(index) == perfectFinger) {
+                perfectFinger = -1
+                renderShape()
+                return true
+            }
+        }
         // Finger/palm contacts do not interrupt an active S Pen stroke.
         if (action == MotionEvent.ACTION_POINTER_DOWN && !stylus &&
             isFinger(event, index) && resetPair(event)) {
@@ -4424,6 +4466,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         if (moved) flushFingerStart()
                     }
                     if (fingerStartPending) return true
+                    if (shapeLocked) {
+                        dragShape(event.getX(i), event.getY(i))
+                        return true
+                    }
                     for (j in 0 until event.historySize) {
                         stabilizer.follow(event.getHistoricalX(i, j), event.getHistoricalY(i, j),
                             event.getHistoricalEventTime(j), streamline)
@@ -4434,7 +4480,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         shapeHoldX = event.getX(i)
                         shapeHoldY = event.getY(i)
                         removeCallbacks(quickShapeHold)
-                        postDelayed(quickShapeHold, QUICK_SHAPE_HOLD_MS)
+                        postDelayed(quickShapeHold, quickShapeDelayMs)
                     }
                     if (active != -1) {
                         stabilizer.follow(event.getX(i), event.getY(i), event.eventTime, streamline)
@@ -4535,28 +4581,92 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val xs = FloatArray(stroke.size) { stroke[it].x }
         val ys = FloatArray(stroke.size) { stroke[it].y }
         val shape = fitQuickShape(xs, ys) ?: return
-        val radius = stroke.map { it.radius }.sorted()[stroke.size / 2]
-        val force = stroke.map { it.force }.sorted()[stroke.size / 2]
-        val dots = ArrayList<Dot>(shape.size)
-        for (k in 0 until shape.size) {
-            val d = Dot(shape.xy[2 * k].coerceIn(0f, docWidth), shape.xy[2 * k + 1].coerceIn(0f, docHeight), radius, force)
-            if (dots.lastOrNull() != d) dots += d
-        }
-        if (dots.size < 2 || dots.size > strokeBudget) return
-        // Take the hand-drawn stroke off the live pixels, then draw the shape.
+        if (shape.size > strokeBudget) return
+        // Take the hand-drawn stroke off the live pixels; from here the shape lives on the overlay.
         if (hasStrokeOverlay) liveStroke?.bitmap?.eraseColor(Color.TRANSPARENT)
-        else repairMiddle(history.state.layer, pendingBounds(stroke))
+        else {
+            repairMiddle(history.state.layer, pendingBounds(stroke))
+            if (!strokeErase) {
+                val buffer = current ?: return
+                val live = liveStroke ?: Buffer(buffer.bitmap.width, buffer.bitmap.height).also { liveStroke = it }
+                live.bitmap.eraseColor(Color.TRANSPARENT)
+                shapeOverlay = true
+            }
+        }
+        shapeRadius = stroke.map { it.radius }.sorted()[stroke.size / 2]
+        shapeForce = stroke.map { it.force }.sorted()[stroke.size / 2]
+        shapeBase = shape
+        shapePerfect = perfectShape(shape)
+        val (px, py) = shape.pivot()
+        shapePivotX = px
+        shapePivotY = py
+        // The pen is where the stroke ended; dragging it from there scales and turns the shape.
+        shapeGrabX = stroke.last().x
+        shapeGrabY = stroke.last().y
+        shapeScale = 1f
+        shapeTurn = 0f
+        shapeLocked = true
+        predictor.reset()
+        renderShape()
+        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        onQuickShape?.invoke(shape.label)
+    }
+
+    /** The pen moved while holding a snapped shape: scale and turn it around its pivot. */
+    private fun dragShape(screenX: Float, screenY: Float) {
+        if (shapeBase == null) return
+        val x = viewport.documentX(screenX, screenY)
+        val y = viewport.documentY(screenX, screenY)
+        val gx = shapeGrabX - shapePivotX
+        val gy = shapeGrabY - shapePivotY
+        val grab = hypot(gx, gy)
+        if (grab < 1f) return
+        val vx = x - shapePivotX
+        val vy = y - shapePivotY
+        shapeScale = (hypot(vx, vy) / grab).coerceIn(.05f, 20f)
+        shapeTurn = kotlin.math.atan2(vy, vx) - kotlin.math.atan2(gy, gx)
+        renderShape()
+    }
+
+    /** Draw the snapped shape as it stands (scale, turn, perfect form) and make it the pending stroke. */
+    private fun renderShape() {
+        val base0 = shapeBase ?: return
+        val stroke = pending ?: return
+        val perfect = perfectFinger != -1
+        val base = if (perfect) shapePerfect ?: base0 else base0
+        val step = (Math.PI / 12).toFloat()
+        val turn = if (perfect && base.kind != ShapeKind.LINE) kotlin.math.round(shapeTurn / step) * step else shapeTurn
+        val c = kotlin.math.cos(turn)
+        val sn = kotlin.math.sin(turn)
+        val xy = FloatArray(base.xy.size)
+        for (k in 0 until base.size) {
+            val dx = (base.xy[2 * k] - shapePivotX) * shapeScale
+            val dy = (base.xy[2 * k + 1] - shapePivotY) * shapeScale
+            xy[2 * k] = shapePivotX + dx * c - dy * sn
+            xy[2 * k + 1] = shapePivotY + dx * sn + dy * c
+        }
+        if (perfect && base.kind == ShapeKind.LINE) {
+            // A line held with a second finger keeps to 15° directions.
+            val dx = xy[2] - xy[0]
+            val dy = xy[3] - xy[1]
+            val angle = kotlin.math.round(kotlin.math.atan2(dy, dx) / step) * step
+            val length = hypot(dx, dy)
+            xy[2] = xy[0] + length * kotlin.math.cos(angle)
+            xy[3] = xy[1] + length * kotlin.math.sin(angle)
+        }
+        // Clear what the shape drew last time.
+        if (shapeOverlay || hasStrokeOverlay) liveStroke?.bitmap?.eraseColor(Color.TRANSPARENT)
+        else if (stroke.isNotEmpty()) repairMiddle(history.state.layer, pendingBounds(stroke))
         stroke.clear()
         var previous: Dot? = null
-        for (d in dots) {
+        for (k in 0 until base.size) {
+            val d = Dot(xy[2 * k].coerceIn(-docWidth, 2 * docWidth), xy[2 * k + 1].coerceIn(-docHeight, 2 * docHeight),
+                shapeRadius, shapeForce)
+            if (d == previous) continue
             stroke.add(d)
             paintPiece(previous, d)
             previous = d
         }
-        shapeLocked = true
-        predictor.reset()
-        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-        onQuickShape?.invoke(shape.kind.label)
         postInvalidateOnAnimation()
     }
 

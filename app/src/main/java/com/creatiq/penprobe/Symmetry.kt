@@ -4,7 +4,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal const val RADIAL_SEGMENTS = 8
-internal const val QUICK_SHAPE_HOLD_MS = 450L
 
 /** Drawing guides that repeat each stroke around the canvas centre. */
 internal enum class Symmetry(val label: String) {
