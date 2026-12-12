@@ -2380,8 +2380,9 @@ class MainActivity : Activity() {
             "Pen prediction: " + if (drawing.penPrediction) "On → turn off" else "Off → turn on", "Last crash report")
         AlertDialog.Builder(this).setTitle("Diagnostics").setItems(labels) { _, picked ->
             if (picked == labels.size - 1) {
-                val report = CrashLog.read(filesDir) ?: "No crash recorded. (If Android closed the app for memory, " +
-                    "there is no report: that kind of close can't be caught.)"
+                val exits = CrashLog.exitReasons(this)
+                val report = (exits?.let { "How the last runs ended (from Android):\n$it\n\n" } ?: "") +
+                    (CrashLog.read(filesDir)?.let { "Last uncaught error:\n$it" } ?: "No uncaught error recorded.")
                 AlertDialog.Builder(this).setTitle("Last crash report").setMessage(report)
                     .setPositiveButton("Done", null).show()
                 return@setItems
