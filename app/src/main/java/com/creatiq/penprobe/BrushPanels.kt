@@ -290,7 +290,7 @@ internal fun MainActivity.createBrushFile() {
 internal fun MainActivity.onBrushFileResult(request: Int, result: Int, uri: Uri?) {
     val bytes = pendingBrushFile
     pendingBrushFile = null
-    if (result != RESULT_OK || uri == null) {
+    if (result != android.app.Activity.RESULT_OK || uri == null) {
         setBusy(false)
         return
     }
@@ -342,7 +342,7 @@ internal fun MainActivity.useBrush(tip: BrushTip, named: NamedBrush?) {
     customBrush = named
     drawing.setBrushTip(tip, named?.recipe ?: BrushRecipe.BASE)
     if (drawing.erasing) drawing.setTool(false, activeInk.argb)
-    getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+    getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
         .putInt("brushTip", tip.id).putString("selectedBrushName", named?.name).apply()
     status.text = brushLabel
     refreshButtons()
@@ -385,7 +385,7 @@ internal fun MainActivity.showPressureCurve() {
         .setNeutralButton("Reset", null)
         .setPositiveButton("Done") { _, _ ->
             drawing.pressureCurve = curve
-            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+            getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
                 .putString("pressureCurve", curve.encode()).apply()
             status.text = if (curve.isLinear) "Pressure curve: default" else "Pressure curve: custom"
         }.show()
@@ -659,7 +659,7 @@ internal fun MainActivity.showLibraryStudio(base: BrushTip, source: NamedBrush?)
 
 internal fun MainActivity.saveCatalog(brushes: List<NamedBrush>) {
     customBrushes = brushes
-    getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+    getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
         .putString("brushCatalog", BrushCatalog.encode(brushes)).apply()
 }
 
@@ -716,7 +716,7 @@ internal fun MainActivity.showBrushSettings() {
             toolSettings = BrushSettings(brush.progress + 1, opacity.progress + 1, eraser.progress + 1)
             drawing.setBrushSettings(toolSettings)
             drawing.streamline = streamline.progress
-            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+            getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
                 .putInt("streamline", drawing.streamline)
                 .putInt("brushPx", toolSettings.diameter)
                 .putInt("brushOpacity", toolSettings.opacity)

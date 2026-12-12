@@ -243,7 +243,7 @@ internal fun MainActivity.showBenchmarkReport(report: String) {
     AlertDialog.Builder(this).setTitle("Benchmark results").setMessage(report)
         .setPositiveButton("Done", null)
         .setNeutralButton("Copy") { _, _ ->
-            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Creatiq benchmark", report))
             Toast.makeText(this, "Results copied. Paste them in the chat.", Toast.LENGTH_LONG).show()
         }.show()

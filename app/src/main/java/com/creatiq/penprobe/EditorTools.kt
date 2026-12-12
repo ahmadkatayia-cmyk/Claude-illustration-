@@ -154,7 +154,7 @@ internal fun MainActivity.showQuickShapeSettings() {
         .setPositiveButton("Done") { _, _ ->
             drawing.quickShape = toggle.isChecked
             drawing.quickShapeDelayMs = 300L + delay.progress * 50L
-            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
+            getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
                 .putBoolean("quickShape", drawing.quickShape)
                 .putInt("quickShapeDelay", drawing.quickShapeDelayMs.toInt()).apply()
             status.text = if (drawing.quickShape) "QuickShape on · hold ${"%.2f".format(Locale.US, drawing.quickShapeDelayMs / 1000f)} s"
