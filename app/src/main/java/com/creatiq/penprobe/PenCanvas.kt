@@ -2941,6 +2941,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun completeCurrentStroke() = finishStroke()
 
+    /** Something is mid-way (a stroke, merge, smudge save, filter or selection): not the moment to snapshot. */
+    val editInProgress get() = pending != null || merging || smudgePending > 0 || adjust != null || selecting
+
     fun openSketch(sketch: Sketch, measurePhases: Boolean = false,
                    allowRetainedCanvas: Boolean = false, diskBitmap: Bitmap? = null): CanvasOpenResult {
         cancelLowerWarmup()

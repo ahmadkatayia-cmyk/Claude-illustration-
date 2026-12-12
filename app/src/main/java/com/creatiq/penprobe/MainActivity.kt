@@ -173,6 +173,12 @@ class MainActivity : Activity() {
     private var persistedActiveLayer: Int? = null
     private var hasEditor = false
     private var dirty = false
+    /** Counts edits, so an autosave knows whether the drawing changed while it was writing. */
+    private var editGeneration = 0L
+    private var autosaving = false
+    private var autosaveScheduled = false
+    private val autosaveHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val autosaveTask = Runnable { autosaveScheduled = false; runAutosave() }
     private var busy = false
     private var inGallery = true
     private var page = 0
@@ -188,6 +194,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BuildConfigInfo.version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+        CrashLog.install(filesDir)
         pendingBrushFile = savedInstanceState?.getByteArray("pendingBrushFile")
         store = ProjectStore(filesDir)
         val preferences = getSharedPreferences("creatiq-tools", MODE_PRIVATE)
@@ -322,6 +330,8 @@ class MainActivity : Activity() {
         }
         drawing.historyChanged = {
             dirty = true
+            editGeneration++
+            scheduleAutosave()
             refreshButtons()
         }
         drawing.tapFeedback = { tap ->
@@ -2367,8 +2377,15 @@ class MainActivity : Activity() {
 
     private fun showLayerDiagnostics() {
         val labels = arrayOf("Last benchmark report", "Memory details", "Layer timing", "Open timing", "Pen latency",
-            "Pen prediction: " + if (drawing.penPrediction) "On → turn off" else "Off → turn on")
+            "Pen prediction: " + if (drawing.penPrediction) "On → turn off" else "Off → turn on", "Last crash report")
         AlertDialog.Builder(this).setTitle("Diagnostics").setItems(labels) { _, picked ->
+            if (picked == labels.size - 1) {
+                val report = CrashLog.read(filesDir) ?: "No crash recorded. (If Android closed the app for memory, " +
+                    "there is no report: that kind of close can't be caught.)"
+                AlertDialog.Builder(this).setTitle("Last crash report").setMessage(report)
+                    .setPositiveButton("Done", null).show()
+                return@setItems
+            }
             if (picked == 0) {
                 lastBenchmarkReport?.let { showBenchmarkReport(it) }
                     ?: Toast.makeText(this, "Run a stress benchmark first (Actions)", Toast.LENGTH_SHORT).show()
@@ -3403,6 +3420,48 @@ class MainActivity : Activity() {
         }
         if (editingOpacity) endLayerOpacity(true)
         saveSketch(closeAfter = true)
+    }
+
+    private fun scheduleAutosave(delay: Long = AUTOSAVE_DELAY_MS) {
+        if (autosaveScheduled) return
+        autosaveScheduled = true
+        autosaveHandler.postDelayed(autosaveTask, delay)
+    }
+
+    /**
+     * Save the open drawing in the background a little after it changes, so a crash or a phone that
+     * closes the app loses at most the last few seconds. Drawing is never blocked while it writes.
+     */
+    private fun runAutosave() {
+        if (!dirty || inGallery || isFinishing || isDestroyed) return
+        if (autosaving || busy || benchmark != null || drawing.editInProgress) { scheduleAutosave(5_000L); return }
+        val sketch = drawing.snapshot() ?: return
+        val generation = editGeneration
+        val naming = activeProject == null
+        val id = activeProject ?: store.newId()
+        // Claim the id now, so a save started meanwhile writes the same project.
+        activeProject = id
+        autosaving = true
+        io.execute {
+            val result = runCatching {
+                if (naming) runCatching { store.saveTitle(id, store.uniqueTitle("Untitled Artwork")) }
+                runCatching { store.preview(id).delete() }
+                store.save(id, sketch)
+            }
+            if (result.isSuccess) runCatching { writePreview(id, sketch) }
+            runOnUiThread {
+                autosaving = false
+                if (isDestroyed) return@runOnUiThread
+                if (result.isSuccess) {
+                    persistedActiveLayer = sketch.active
+                    if (editGeneration == generation) dirty = false else scheduleAutosave()
+                    if (!busy && drawing.maskShade == null) status.text = "Autosaved"
+                } else {
+                    if (naming && activeProject == id) activeProject = null
+                    scheduleAutosave(30_000L)
+                }
+            }
+        }
     }
 
     private fun saveSketch(closeAfter: Boolean = false, quiet: Boolean = false) {
