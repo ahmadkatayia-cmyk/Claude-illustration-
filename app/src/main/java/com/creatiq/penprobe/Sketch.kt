@@ -31,7 +31,9 @@ internal fun Stroke.validMaskStroke() =
         recipe == BrushRecipe.BASE && !alphaLocked && MaskShade.entries.any { it.coverageColor == color }
 
 
-internal data class InkBounds(val left: Float, val top: Float, val right: Float, val bottom: Float)
+internal data class InkBounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    fun union(o: InkBounds) = InkBounds(minOf(left, o.left), minOf(top, o.top), maxOf(right, o.right), maxOf(bottom, o.bottom))
+}
 
 internal data class Stroke(val points: List<Dot>, val color: Int = DEFAULT_INK, val erase: Boolean = false,
                            val tip: BrushTip = BrushTip.CLASSIC, val selection: SelectionMove? = null,
@@ -525,6 +527,16 @@ internal class LayerHistory {
             (locked && stroke.erase) || state.strokes >= MAX_ACTIONS ||
             state.points + stroke.points.size > MAX_POINTS) return false
         return edit { it.copy(strokes = it.strokes + stroke.copy(alphaLocked = locked)) }
+    }
+
+    /** Several strokes as one undo step (a symmetric stroke and its mirrors). */
+    fun addStrokes(strokes: List<Stroke>): Boolean {
+        if (strokes.size == 1) return addStroke(strokes[0])
+        val locked = state.layer.alphaLock
+        if (strokes.isEmpty() || strokes.any { it.points.isEmpty() || it.selection != null || (locked && it.erase) } ||
+            !state.layer.shown || state.strokes + strokes.size > MAX_ACTIONS ||
+            state.points + strokes.sumOf { it.points.size } > MAX_POINTS) return false
+        return edit { it.copy(strokes = it.strokes + strokes.map { s -> s.copy(alphaLocked = locked) }) }
     }
 
     fun addMask(): Boolean = state.layer.mask == null && edit { it.copy(mask = emptyList()) }

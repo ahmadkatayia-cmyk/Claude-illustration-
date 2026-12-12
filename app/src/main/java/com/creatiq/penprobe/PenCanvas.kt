@@ -462,6 +462,23 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var selectedTip = BrushTip.INK
     private var selectedRecipe = BrushRecipe.BASE
     private var strokeRecipe = BrushRecipe.BASE
+
+    /** Drawing guide: strokes are repeated in mirror image around the canvas centre. */
+    var symmetry = Symmetry.OFF
+        set(value) { field = value; invalidate() }
+    /** Hold the pen still at the end of a stroke to turn it into a clean line or shape. */
+    var quickShape = true
+    /** Called with the shape's name when QuickShape snaps a stroke. */
+    var onQuickShape: ((String) -> Unit)? = null
+    private var strokeMirrors: List<(Dot) -> Dot> = emptyList()
+    private var shapeLocked = false
+    private var holdX = 0f
+    private var holdY = 0f
+    private val quickShapeHold = Runnable { snapQuickShape() }
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xcc3d9bff.toInt()
+    }
     private var strokeTip = BrushTip.CLASSIC
     private val strokeAlpha get() = strokeColor ushr 24
     private val workBounds = RectF()
@@ -722,6 +739,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             drawAdjustFocus(canvas)
             drawCloneMarks(canvas)
             drawMarquee(canvas)
+            drawSymmetryGuide(canvas)
             canvas.restore()
             drawTransformHandles(canvas)
             drawPickerRing(canvas)
@@ -756,6 +774,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         drawAdjustFocus(canvas)
         drawCloneMarks(canvas)
         drawMarquee(canvas)
+        drawSymmetryGuide(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
         drawPickerRing(canvas)
@@ -1860,7 +1879,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         // The prediction is a plain round line; on a textured or scattered library brush it shows
         // as a solid dot riding the pen tip, so only the classic tips get it.
-        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked || strokeRecipe.def(strokeTip) != null) return
+        if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked || strokeRecipe.def(strokeTip) != null ||
+            strokeMirrors.isNotEmpty() || shapeLocked) return
         val last = stroke.lastOrNull() ?: return
         if (!predictor.predict(PREDICTION_MS, 24f * density, predicted)) return
         val px = viewport.documentX(predicted[0], predicted[1]).coerceIn(0f, docWidth)
@@ -2833,8 +2853,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         stylus = false
         if (!uncommitted.isNullOrEmpty() && !hasStrokeOverlay) {
             if (strokeIsMask) refreshActiveMask(force = true)
-            else repairMiddle(history.state.layer, Stroke(uncommitted, tip = strokeTip).bounds)
+            else repairMiddle(history.state.layer, pendingBounds(uncommitted))
         }
+        removeCallbacks(quickShapeHold)
+        shapeLocked = false
         postInvalidateOnAnimation()
     }
 
@@ -4121,6 +4143,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             live.bitmap.eraseColor(Color.TRANSPARENT)
         }
         pending = ArrayList()
+        strokeMirrors = if (strokeIsMask) emptyList() else symmetry.mirrors(docWidth, docHeight)
+        shapeLocked = false
+        holdX = x
+        holdY = y
+        removeCallbacks(quickShapeHold)
+        if (quickShape && !strokeIsMask) postDelayed(quickShapeHold, QUICK_SHAPE_HOLD_MS)
         stabilizer.reset(x, y, event.eventTime)
         fingerStartPending = isFinger(event, index)
         if (fingerStartPending) {
@@ -4155,6 +4183,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun finishStroke() {
+        removeCallbacks(quickShapeHold)
+        shapeLocked = false
         if (pending != null && stylus) penLatency.strokeDone()
         predictor.reset()
         // Only a real stroke writes to the live pixels; begin() has already settled any read-back then.
@@ -4174,7 +4204,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 invalidate()
                 return
             }
-            if (history.addStroke(Stroke(stroke, strokeColor, strokeErase, strokeTip, recipe = strokeRecipe))) {
+            val main = Stroke(stroke, strokeColor, strokeErase, strokeTip, recipe = strokeRecipe)
+            val all = listOf(main) + strokeMirrors.map { m -> main.copy(points = stroke.map(m)) }
+            if (history.addStrokes(all)) {
                 if (hasStrokeOverlay) {
                     val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
                     paint.alpha = strokeAlpha
@@ -4185,7 +4217,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 rendered = ClipBands.from(history.state)
                 afterHistoryChange()
             } else {
-                if (!hasStrokeOverlay) repairMiddle(history.state.layer, Stroke(stroke, tip = strokeTip).bounds)
+                if (!hasStrokeOverlay) repairMiddle(history.state.layer, pendingBounds(stroke))
                 invalidate()
             }
         }
@@ -4398,6 +4430,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         addPoint(stabilizer.x, stabilizer.y, event.getHistoricalPressure(i, j))
                         predictor.add(stabilizer.x, stabilizer.y, event.getHistoricalEventTime(j))
                     }
+                    if (quickShape && !shapeLocked && hypot(event.getX(i) - holdX, event.getY(i) - holdY) > 4f * density) {
+                        holdX = event.getX(i)
+                        holdY = event.getY(i)
+                        removeCallbacks(quickShapeHold)
+                        postDelayed(quickShapeHold, QUICK_SHAPE_HOLD_MS)
+                    }
                     if (active != -1) {
                         stabilizer.follow(event.getX(i), event.getY(i), event.eventTime, streamline)
                         predictor.add(stabilizer.x, stabilizer.y, event.eventTime)
@@ -4440,6 +4478,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     var pressureCurve = PressureCurve.LINEAR
 
     private fun addPoint(x: Float, y: Float, rawPressure: Float, keepRadius: Boolean = false) {
+        if (shapeLocked) return
         val p = if (stylus) pressureCurve.map(rawPressure) else rawPressure
         val stroke = pending ?: return
         if (stroke.size >= strokeBudget) {
@@ -4458,6 +4497,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         )
         if (point == old) return
         stroke.add(point)
+        paintPiece(old, point)
+    }
+
+    /** Draw one new piece of the live stroke, and its mirror images. */
+    private fun paintPiece(old: Dot?, point: Dot) {
         val destination = if (strokeIsMask) currentMask
             else if (hasStrokeOverlay) liveStroke else current
         val c = destination?.canvas ?: return
@@ -4465,12 +4509,78 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         ink.bind(strokeColor, strokeErase, strokeTip, workScale, workBounds.left, workBounds.top, strokeRecipe)
         c.save()
         clipWork(c)
-        if (old == null) {
-            ink.dab(c, strokeTip, workBounds.left + point.x * workScale, workBounds.top + point.y * workScale,
-                point.radius * workScale, point.force, point.x, point.y)
-        } else paintSegment(c, ink, strokeTip, workScale, workBounds.left, workBounds.top, old, point, strokeRecipe)
+        fun piece(a: Dot?, b: Dot) {
+            if (a == null) {
+                ink.dab(c, strokeTip, workBounds.left + b.x * workScale, workBounds.top + b.y * workScale,
+                    b.radius * workScale, b.force, b.x, b.y)
+            } else paintSegment(c, ink, strokeTip, workScale, workBounds.left, workBounds.top, a, b, strokeRecipe)
+        }
+        piece(old, point)
+        for (m in strokeMirrors) piece(old?.let(m), m(point))
         c.restore()
         ink.paint.xfermode = null
+    }
+
+    /** Area the live stroke (and its mirrors) has painted. */
+    private fun pendingBounds(points: List<Dot>): InkBounds {
+        var bounds = Stroke(points, tip = strokeTip, recipe = strokeRecipe).bounds
+        for (m in strokeMirrors) bounds = bounds.union(Stroke(points.map(m), tip = strokeTip, recipe = strokeRecipe).bounds)
+        return bounds
+    }
+
+    /** QuickShape: the pen has rested; redraw the stroke as the clean shape it looks like. */
+    private fun snapQuickShape() {
+        val stroke = pending ?: return
+        if (!quickShape || shapeLocked || strokeIsMask || stroke.size < 3) return
+        val xs = FloatArray(stroke.size) { stroke[it].x }
+        val ys = FloatArray(stroke.size) { stroke[it].y }
+        val shape = fitQuickShape(xs, ys) ?: return
+        val radius = stroke.map { it.radius }.sorted()[stroke.size / 2]
+        val force = stroke.map { it.force }.sorted()[stroke.size / 2]
+        val dots = ArrayList<Dot>(shape.size)
+        for (k in 0 until shape.size) {
+            val d = Dot(shape.xy[2 * k].coerceIn(0f, docWidth), shape.xy[2 * k + 1].coerceIn(0f, docHeight), radius, force)
+            if (dots.lastOrNull() != d) dots += d
+        }
+        if (dots.size < 2 || dots.size > strokeBudget) return
+        // Take the hand-drawn stroke off the live pixels, then draw the shape.
+        if (hasStrokeOverlay) liveStroke?.bitmap?.eraseColor(Color.TRANSPARENT)
+        else repairMiddle(history.state.layer, pendingBounds(stroke))
+        stroke.clear()
+        var previous: Dot? = null
+        for (d in dots) {
+            stroke.add(d)
+            paintPiece(previous, d)
+            previous = d
+        }
+        shapeLocked = true
+        predictor.reset()
+        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        onQuickShape?.invoke(shape.kind.label)
+        postInvalidateOnAnimation()
+    }
+
+    private fun drawSymmetryGuide(canvas: Canvas) {
+        if (symmetry == Symmetry.OFF) return
+        guidePaint.strokeWidth = 1.5f * density / scale
+        val cx = docWidth / 2f
+        val cy = docHeight / 2f
+        when (symmetry) {
+            Symmetry.VERTICAL -> canvas.drawLine(cx, 0f, cx, docHeight, guidePaint)
+            Symmetry.HORIZONTAL -> canvas.drawLine(0f, cy, docWidth, cy, guidePaint)
+            Symmetry.QUADRANT -> {
+                canvas.drawLine(cx, 0f, cx, docHeight, guidePaint)
+                canvas.drawLine(0f, cy, docWidth, cy, guidePaint)
+            }
+            Symmetry.RADIAL -> {
+                val r = hypot(docWidth, docHeight)
+                for (k in 0 until RADIAL_SEGMENTS) {
+                    val a = 2.0 * Math.PI * k / RADIAL_SEGMENTS - Math.PI / 2
+                    canvas.drawLine(cx, cy, cx + r * kotlin.math.cos(a).toFloat(), cy + r * kotlin.math.sin(a).toFloat(), guidePaint)
+                }
+            }
+            Symmetry.OFF -> Unit
+        }
     }
 }
 

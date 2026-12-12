@@ -216,6 +216,8 @@ class MainActivity : Activity() {
         selectionToolbar = row()
         opacityToolbar = row().apply { visibility = View.GONE }
         drawing = PenCanvas(this) { _, _ -> }
+        drawing.quickShape = preferences.getBoolean("quickShape", true)
+        drawing.onQuickShape = { shape -> status.text = "QuickShape: $shape · lift the pen to keep it" }
         drawing.setBrushSettings(toolSettings)
         drawing.streamline = preferences.getInt("streamline", 0).coerceIn(0, 100)
         drawing.pressureCurve = PressureCurve.decode(preferences.getString("pressureCurve", null))
@@ -1113,6 +1115,12 @@ class MainActivity : Activity() {
         actions += "Brush benchmark (4K)…" to {
             replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
         }
+        actions += "Symmetry: ${drawing.symmetry.label}…" to { chooseSymmetry() }
+        actions += "QuickShape: " + (if (drawing.quickShape) "On → turn off" else "Off → turn on") to {
+            drawing.quickShape = !drawing.quickShape
+            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit().putBoolean("quickShape", drawing.quickShape).apply()
+            status.text = if (drawing.quickShape) "QuickShape on · hold the pen still at the end of a stroke" else "QuickShape off"
+        }
         actions += "Brush & eraser settings" to { showBrushSettings() }
         if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) {
             actions += "Clear active layer…" to {
@@ -1125,6 +1133,17 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Actions").setItems(actions.map { it.first }.toTypedArray()) { _, index ->
             actions[index].second()
         }.setNegativeButton("Close", null).show()
+    }
+
+    private fun chooseSymmetry() {
+        val modes = Symmetry.entries
+        AlertDialog.Builder(this).setTitle("Symmetry")
+            .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(drawing.symmetry)) { dialog, which ->
+                drawing.symmetry = modes[which]
+                status.text = if (modes[which] == Symmetry.OFF) "Symmetry off"
+                    else "Symmetry: ${modes[which].label} · strokes repeat around the canvas centre"
+                dialog.dismiss()
+            }.setNegativeButton("Close", null).show()
     }
 
     private fun closeLayerOptions(): Boolean {
