@@ -2683,6 +2683,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         "Last rebuild scratch: ${mib(lastRenderMemory?.scratchBytes ?: 0L)}"
 
     fun renderMemoryDetails(): String = buildString {
+        append(rasterMemorySummary()).append("\n\n")
         fun appendReading(title: String, reading: RenderMemoryReading?) {
             append(title).append('\n')
             if (reading == null) {
