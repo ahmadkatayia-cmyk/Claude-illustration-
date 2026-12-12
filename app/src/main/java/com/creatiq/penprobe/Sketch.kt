@@ -620,9 +620,12 @@ internal object SketchCodec {
     /** Pictures may be stored as tiles (each a PNG, with a pixel hash). */
     private const val TILED_IMAGES = 0x4352514F
 
+    /** Selection moves may scale each axis on its own (and flip). */
+    private const val SELECTION_STRETCH = 0x43525150
+
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..TILED_IMAGES)
+        require(signature == LEGACY || signature in LAYERED..SELECTION_STRETCH)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -645,7 +648,8 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasTiled = sketch.layers.any { it.image?.tiled == true }
+        val hasStretch = sketch.layers.any { l -> l.strokes.any { it.selection?.stretched == true } }
+        val hasTiled = hasStretch || sketch.layers.any { it.image?.tiled == true }
         val hasCustom = hasTiled || sketch.layers.any { l -> l.strokes.any { it.recipe.custom != null } || l.mask?.any { it.recipe.custom != null } == true }
         val hasGroupStyle = hasCustom || sketch.layers.any { it.group?.isolated == true }
         val hasGroups = hasGroupStyle || sketch.layers.any { it.group != null }
@@ -663,6 +667,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasStretch -> SELECTION_STRETCH
             hasTiled -> TILED_IMAGES
             hasCustom -> CUSTOM_BRUSHES
             hasGroupStyle -> GROUP_STYLE
@@ -710,6 +715,7 @@ internal object SketchCodec {
                     out.writeInt(move.bottom); out.writeInt(move.dx); out.writeInt(move.dy)
                     if (move.transformed || move.parts.isNotEmpty()) {
                         out.writeFloat(move.factor); out.writeFloat(move.degrees)
+                        if (hasStretch) { out.writeFloat(move.sx); out.writeFloat(move.sy) }
                     }
                     if (move.parts.isNotEmpty()) {
                         out.writeByte(move.parts.size)
@@ -803,7 +809,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -815,7 +821,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasTiled = signature == TILED_IMAGES
+        val hasStretch = signature == SELECTION_STRETCH
+        val hasTiled = signature == TILED_IMAGES || hasStretch
         val hasCustom = signature == CUSTOM_BRUSHES || hasTiled
         val hasGroupStyle = signature == GROUP_STYLE || hasCustom
         val hasGroups = signature == LAYER_GROUPS || hasGroupStyle
@@ -838,7 +845,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -854,6 +861,7 @@ internal object SketchCodec {
                             input.readInt(), input.readInt(), input.readInt())
                         if (kind >= 3) {
                             base = base.copy(factor = input.readFloat(), degrees = input.readFloat())
+                            if (hasStretch) base = base.copy(sx = input.readFloat(), sy = input.readFloat())
                             require(kind == 6 || base.transformed)
                         }
                         val move = if (kind == 6) {

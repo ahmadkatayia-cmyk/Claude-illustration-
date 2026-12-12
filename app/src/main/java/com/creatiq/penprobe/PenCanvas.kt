@@ -1958,7 +1958,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val m = selection ?: return null
         if (!selecting || drawingMarquee || !m.canTransform ||
             selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) return null
-        return SelectionHandles.build(m, viewport, width, height, density, handleDrag?.side ?: 0)
+        return SelectionHandles.build(m, viewport, width, height, density, handleDrag?.side ?: 0, withEdges = transformFreeform)
     }
 
     private fun drawTransformHandles(canvas: Canvas) {
@@ -1983,6 +1983,13 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val inset = cornerEdge - 1.7f * density
             handlePaint.color = if (handleDrag?.kind == HandleKind.SCALE) 0xffbdd6ff.toInt() else Color.WHITE
             canvas.drawRect(corner.x - inset, corner.y - inset, corner.x + inset, corner.y + inset, handlePaint)
+        }
+        for (edge in frame.edges) {
+            handlePaint.color = handleBlue
+            canvas.drawCircle(edge.x, edge.y, 6f * density, handlePaint)
+            handlePaint.color = if (handleDrag?.kind == HandleKind.STRETCH_X || handleDrag?.kind == HandleKind.STRETCH_Y)
+                0xffbdd6ff.toInt() else Color.WHITE
+            canvas.drawCircle(edge.x, edge.y, 4.3f * density, handlePaint)
         }
         handlePaint.color = handleBlue
         canvas.drawCircle(frame.rotation.x, frame.rotation.y, 7.2f * density, handlePaint)
@@ -2028,7 +2035,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.save()
         canvas.scale(1f / scale, 1f / scale)
         if (m != null && transforming) applySelectionTransform(canvas, m, scale, m.dx * scale, m.dy * scale)
-        val span = if (transforming) m!!.factor else 1f
+        val span = if (transforming) kotlin.math.sqrt(kotlin.math.abs(m!!.scaleX * m.scaleY)).coerceAtLeast(.05f) else 1f
         marquee.strokeWidth = 2.5f * density / span
         marquee.color = Color.WHITE
         marquee.pathEffect = null
@@ -2172,6 +2179,88 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun selectionDraft(): SelectionMove? = if (canMoveSelection) selection else null
 
+    /** Transform tool: corners scale each axis on its own, and side handles appear. */
+    var transformFreeform = false
+        set(value) { field = value; invalidate() }
+    /** Transform tool: rotation keeps to 15° steps. */
+    var transformSnap = false
+    /** A tap during a selection that missed the selection and its handles. */
+    var selectionTapped: () -> Unit = {}
+    private var selectionDownX = 0f
+    private var selectionDownY = 0f
+
+    /** Change the open selection's transform; false if the result is not allowed. */
+    fun transformSelectionBy(change: (SelectionMove) -> SelectionMove?): Boolean {
+        val m = selectionDraft() ?: return false
+        if (!m.canTransform) return false
+        val next = change(m) ?: return false
+        if (!next.valid(docWidth.toInt(), docHeight.toInt())) return false
+        val before = canApplySelection
+        selection = next
+        if (selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) {
+            selectionMode = SelectionMode.MOVE
+            selectionChanged()
+        } else if (before != canApplySelection) selectionChanged()
+        postInvalidateOnAnimation()
+        return true
+    }
+
+    fun flipSelection(horizontal: Boolean) =
+        transformSelectionBy { if (horizontal) it.copy(sx = -it.sx) else it.copy(sy = -it.sy) }
+
+    fun turnSelection(degrees: Float) = transformSelectionBy { it.copy(degrees = wrappedDegrees(it.degrees + degrees)) }
+
+    fun resetSelectionTransform() =
+        transformSelectionBy { it.copy(factor = 1f, degrees = 0f, sx = 1f, sy = 1f, dx = 0, dy = 0) }
+
+    /** Scale the selection to fit the canvas, upright and centred. */
+    fun fitSelectionToCanvas() = transformSelectionBy { m ->
+        val k = minOf(docWidth / m.width, docHeight / m.height)
+        val factor = k.coerceIn(MIN_TRANSFORM_PERCENT / 100f, MAX_TRANSFORM_PERCENT / 100f)
+        val rest = k / factor
+        m.copy(factor = factor, degrees = 0f,
+            sx = kotlin.math.sign(m.sx).let { if (it == 0f) 1f else it } * rest,
+            sy = kotlin.math.sign(m.sy).let { if (it == 0f) 1f else it } * rest)
+            .translate((docWidth / 2f - m.centerX).roundToInt(), (docHeight / 2f - m.centerY).roundToInt(),
+                docWidth.toInt(), docHeight.toInt())
+    }
+
+    /** Transform with nothing selected: select what the active layer holds. */
+    fun selectLayerContent(): Boolean {
+        val layer = history.state.layer
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        fun include(x0: Float, y0: Float, x1: Float, y1: Float) {
+            l = minOf(l, x0); t = minOf(t, y0); r = maxOf(r, x1); b = maxOf(b, y1)
+        }
+        val image = layer.image
+        if (image != null) {
+            if (image.tiled) image.tiles.forEachIndexed { i, tile ->
+                if (tile != null) {
+                    val x0 = (i % image.columns) * image.tileSize.toFloat()
+                    val y0 = (i / image.columns) * image.tileSize.toFloat()
+                    include(x0, y0, x0 + image.tileSize, y0 + image.tileSize)
+                }
+            } else include(0f, 0f, docWidth, docHeight)
+        }
+        for (stroke in layer.strokes) {
+            if (stroke.erase) continue
+            if (stroke.selection != null) { include(0f, 0f, docWidth, docHeight); continue }
+            val bounds = stroke.bounds
+            include(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        }
+        if (l >= r || t >= b) return false
+        val box = SelectionMove.between(floor(l).toInt().coerceIn(0, w - 1), floor(t).toInt().coerceIn(0, h - 1),
+            ceil(r).toInt().coerceIn(1, w), ceil(b).toInt().coerceIn(1, h)) ?: return false
+        if (!startSelection(SelectionShape.RECTANGLE)) return false
+        selection = box
+        selectionMode = SelectionMode.MOVE
+        selectionChanged()
+        invalidate()
+        return true
+    }
+
     fun previewTransform(factor: Float, degrees: Float) {
         val m = selectionDraft() ?: return
         val before = canApplySelection
@@ -2252,7 +2341,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 val controls = screenHandles()
                 val hit = controls?.hit(px, py, 17f * density)
                 handleDrag = if (controls != null && hit != null)
-                    HandleDrag(hit, controls.center, HandlePoint(px, py), controls.side) else null
+                    HandleDrag(hit, controls.center, HandlePoint(px, py), controls.side, controls.angle,
+                        transformFreeform, transformSnap) else null
+                selectionDownX = px
+                selectionDownY = py
                 val combining = selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT
                 grabbedSelection = !combining && selection?.containsDestination(anchorX, anchorY) == true
                 drawingMarquee = combining || (selectionMode == SelectionMode.REPLACE &&
@@ -2278,7 +2370,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(index) == selectionPointer) {
+                    val tapped = handleDrag == null && !grabbedSelection && !drawingMarquee &&
+                        hypot(event.getX(index) - selectionDownX, event.getY(index) - selectionDownY) < 10f * density
                     position(event.getX(index), event.getY(index), final = true)
+                    if (tapped) selectionTapped()
                     handleDrag = null
                     selectionPointer = -1
                     drawingMarquee = false

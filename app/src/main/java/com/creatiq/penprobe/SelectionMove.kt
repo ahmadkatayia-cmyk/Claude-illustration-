@@ -9,7 +9,11 @@ import kotlin.math.roundToInt
 internal const val MAX_LASSO_POINTS = 1536
 internal const val MAX_SELECTION_PARTS = 16
 internal const val MAX_SELECTION_PATH_POINTS = 4096
-internal const val MAX_TRANSFORM_PIXELS = 4_194_304L
+/** Up to a 4K canvas (3840 × 2160) can be transformed in one piece. */
+internal const val MAX_TRANSFORM_PIXELS = 8_388_608L
+/** Per-axis scale reachable with Freeform and edge handles (with the uniform factor). */
+internal const val MIN_AXIS_SCALE = 0.05f
+internal const val MAX_AXIS_SCALE = 8f
 internal const val MIN_TRANSFORM_PERCENT = 25
 internal const val MAX_TRANSFORM_PERCENT = 300
 internal enum class SelectionShape { RECTANGLE, LASSO }
@@ -22,10 +26,16 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
                                   val dx: Int = 0, val dy: Int = 0,
                                   val outline: List<SelectionPoint> = emptyList(),
                                   val factor: Float = 1f, val degrees: Float = 0f,
-                                  val parts: List<SelectionPart> = emptyList()) {
+                                  val parts: List<SelectionPart> = emptyList(),
+                                  /** Extra per-axis scale on top of [factor]; negative flips. */
+                                  val sx: Float = 1f, val sy: Float = 1f) {
+    /** Scale along the selection's own x and y (after [factor]); negative means flipped. */
+    val scaleX get() = factor * sx
+    val scaleY get() = factor * sy
+    val stretched get() = sx != 1f || sy != 1f
     val width get() = right - left
     val height get() = bottom - top
-    val transformed get() = factor != 1f || degrees != 0f
+    val transformed get() = factor != 1f || degrees != 0f || stretched
     val moved get() = dx != 0 || dy != 0 || transformed
     val centerX get() = (left + right) * .5f
     val centerY get() = (top + bottom) * .5f
@@ -59,6 +69,8 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
         dx in -left..(w - right) && dy in -top..(h - bottom) &&
         factor in (MIN_TRANSFORM_PERCENT / 100f)..(MAX_TRANSFORM_PERCENT / 100f) &&
         degrees in -180f..180f && (!transformed || canTransform) &&
+        sx.isFinite() && sy.isFinite() && kotlin.math.abs(scaleX) in MIN_AXIS_SCALE..MAX_AXIS_SCALE &&
+        kotlin.math.abs(scaleY) in MIN_AXIS_SCALE..MAX_AXIS_SCALE &&
         (!isLasso || polygon(outline)?.let {
             it.left == left && it.top == top && it.right == right && it.bottom == bottom
         } == true) && validParts(w, h)
@@ -75,8 +87,8 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
             val radians = Math.toRadians(degrees.toDouble())
             val c = cos(radians).toFloat()
             val s = sin(radians).toFloat()
-            px = centerX + (rx * c + ry * s) / factor
-            py = centerY + (ry * c - rx * s) / factor
+            px = centerX + (rx * c + ry * s) / scaleX
+            py = centerY + (ry * c - rx * s) / scaleY
         }
         return containsSource(px, py)
     }

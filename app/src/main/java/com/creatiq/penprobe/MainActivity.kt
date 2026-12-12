@@ -278,7 +278,7 @@ class MainActivity : Activity() {
                     }
                 }.setNegativeButton("Cancel", null).show()
         }
-        transformSelection = button(selectionToolbar, "Transform") { showSelectionTransform() }
+        transformSelection = button(selectionToolbar, "Transform") { showTransformPanel() }
         copySelection = button(selectionToolbar, "Copy to\nLayer") {
             val result = when {
                 drawing.layerState.layers.size >= drawing.layerLimit ->
@@ -294,7 +294,8 @@ class MainActivity : Activity() {
         }.apply { contentDescription = "Copy to New Layer" }
         button(selectionToolbar, "Cancel") { drawing.cancelSelection() }
         drawing.selectionChanged = {
-            status.text = if (!drawing.selecting) "Selection closed"
+            if (!drawing.selecting) closeTransformPanel()
+            if (transformPanel == null) status.text = if (!drawing.selecting) "Selection closed"
                 else when (drawing.selectionMode) {
                     SelectionMode.ADD -> "Add · Draw another area, then choose Move"
                     SelectionMode.SUBTRACT -> "Subtract · Draw over the area to remove"
@@ -685,10 +686,13 @@ class MainActivity : Activity() {
                 refreshButtons()
             }
             EditorTool.SELECTION -> if (drawing.selecting) drawing.cancelSelection() else chooseSelectionShape()
+            // Tap Transform again to apply. With nothing selected it takes the whole layer's artwork.
             EditorTool.TRANSFORM -> when {
-                drawing.canMoveSelection -> showSelectionTransform()
+                transformPanel != null -> applyTransform()
+                drawing.canMoveSelection -> showTransformPanel()
                 drawing.selecting -> status.text = "Select an area first, then tap Transform"
-                else -> chooseSelectionShape(forTransform = true)
+                drawing.selectLayerContent() -> showTransformPanel()
+                else -> status.text = "This layer is empty: nothing to transform"
             }
             EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
             EditorTool.SMUDGE -> {
@@ -704,6 +708,8 @@ class MainActivity : Activity() {
     // ---- Adjustments dock (bottom): choose a tool, tune it above the dock, Apply or Cancel. ----
     internal var adjustDock: View? = null
     internal var adjustControls: View? = null
+    internal var transformPanel: View? = null
+    internal var transformActions: View? = null
     internal var adjustTitle: View? = null
     internal var adjustActionsView: View? = null
     internal val adjustTiles = ArrayList<AdjustTile>()
@@ -876,7 +882,7 @@ class MainActivity : Activity() {
 
     internal fun refreshButtons() {
         val editing = !busy && !drawing.selecting && !editingOpacity
-        selectionScroll.visibility = if (drawing.selecting) View.VISIBLE else View.GONE
+        selectionScroll.visibility = if (drawing.selecting && transformPanel == null) View.VISIBLE else View.GONE
         opacityToolbar.visibility = if (editingOpacity) View.VISIBLE else View.GONE
         applyOpacity.isEnabled = !busy && layerOpacitySlider.progress != drawing.layerState.layer.opacity
         val maskMode = drawing.maskShade != null

@@ -1,0 +1,135 @@
+package com.creatiq.penprobe
+
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+
+/**
+ * Transform: handles on the canvas, and below them the mode (Freeform / Uniform) and quick tools
+ * (Flip, 45°, Fit, Snap, Reset), all visible at once. A tap on the canvas away from the selection
+ * shows Cancel / Apply; tapping the Transform button again applies.
+ */
+internal fun MainActivity.showTransformPanel() {
+    if (transformPanel != null) return
+    val draft = drawing.selectionDraft() ?: return
+    if (!draft.canTransform) {
+        status.text = "This selection is too large to transform. Select a smaller area."
+        return
+    }
+    drawing.useSelectionMode(SelectionMode.MOVE)
+    val panel = column().apply {
+        setPadding(dp(10), dp(8), dp(10), dp(6))
+        background = galleryShape(0xf0161a20.toInt(), 24, 0xff2c333d.toInt())
+        elevation = dp(10).toFloat()
+        isClickable = true
+    }
+    // Modes: two equal halves of one rounded strip.
+    val modes = row().apply {
+        background = galleryShape(0xff232a33.toInt(), 18)
+        setPadding(dp(3), dp(3), dp(3), dp(3))
+    }
+    val modeButtons = ArrayList<Button>()
+    fun showMode() {
+        modeButtons.forEachIndexed { i, b ->
+            val on = (i == 0) == drawing.transformFreeform
+            b.background = galleryShape(if (on) 0xff0a6fe0.toInt() else 0x00000000, 15)
+            b.setTextColor(if (on) 0xffffffff.toInt() else 0xffb4bcc6.toInt())
+        }
+    }
+    for ((i, name) in listOf("Freeform", "Uniform").withIndex()) {
+        modeButtons += galleryButton(name) {
+            drawing.transformFreeform = i == 0
+            showMode()
+            status.text = if (i == 0) "Freeform · corners and sides stretch each direction" else "Uniform · corners keep the proportions"
+        }.also {
+            it.textSize = 14f
+            modes.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f))
+        }
+    }
+    showMode()
+    panel.addView(modes, LinearLayout.LayoutParams(-1, -2))
+    // Quick tools: six equal cells, symbol above a short name.
+    val tools = row().apply { setPadding(0, dp(6), 0, 0) }
+    lateinit var snapButton: Button
+    fun tool(symbol: String, name: String, click: () -> Unit) = galleryButton("$symbol\n$name") { click() }.also {
+        it.textSize = 12f
+        it.setLineSpacing(0f, .9f)
+        it.setPadding(0, dp(4), 0, dp(4))
+        tools.addView(it, LinearLayout.LayoutParams(0, dp(54), 1f))
+    }
+    fun report(done: Boolean, what: String) {
+        status.text = if (done) what else "Not possible: the result would be too small, too big or off the canvas"
+    }
+    tool("⇆", "Flip H") { report(drawing.flipSelection(true), "Flipped horizontally") }
+    tool("⇅", "Flip V") { report(drawing.flipSelection(false), "Flipped vertically") }
+    tool("↻", "45°") { report(drawing.turnSelection(45f), "Turned 45°") }
+    tool("⤢", "Fit") { report(drawing.fitSelectionToCanvas(), "Fitted to the canvas") }
+    snapButton = tool("◎", "Snap") {
+        drawing.transformSnap = !drawing.transformSnap
+        snapButton.alpha = if (drawing.transformSnap) 1f else .5f
+        snapButton.setTextColor(if (drawing.transformSnap) 0xff54c7eb.toInt() else 0xffededed.toInt())
+        status.text = if (drawing.transformSnap) "Snap on · rotation in 15° steps" else "Snap off"
+    }
+    snapButton.alpha = if (drawing.transformSnap) 1f else .5f
+    if (drawing.transformSnap) snapButton.setTextColor(0xff54c7eb.toInt())
+    tool("↺", "Reset") { report(drawing.resetSelectionTransform(), "Transform reset") }
+    panel.addView(tools, LinearLayout.LayoutParams(-1, -2))
+
+    val actions = row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = galleryShape(0xf0161a20.toInt(), 22, 0xff2c333d.toInt())
+        elevation = dp(8).toFloat()
+        setPadding(dp(4), 0, dp(4), 0)
+        isClickable = true
+        visibility = View.INVISIBLE
+    }
+    actions.addView(galleryButton("Cancel") { cancelTransform() }.apply { textSize = 14f; setPadding(dp(14), 0, dp(14), 0) },
+        LinearLayout.LayoutParams(-2, dp(42)))
+    actions.addView(galleryButton("Apply") { applyTransform() }.apply {
+        textSize = 14f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(0xff54c7eb.toInt())
+        setPadding(dp(14), 0, dp(14), 0)
+    }, LinearLayout.LayoutParams(-2, dp(42)))
+    val bottom = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+    bottom.addView(actions, LinearLayout.LayoutParams(-2, dp(44)).apply { bottomMargin = dp(8) })
+    bottom.addView(panel, LinearLayout.LayoutParams(-1, -2))
+    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+        leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
+    })
+    transformPanel = bottom
+    transformActions = actions
+    drawing.selectionTapped = {
+        actions.visibility = if (actions.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+    }
+    status.text = "Drag inside to move · corners scale · the round handle turns · tap the canvas for Apply"
+    refreshButtons()
+}
+
+internal fun MainActivity.closeTransformPanel() {
+    val panel = transformPanel ?: return
+    editorWorkspace.removeView(panel)
+    transformPanel = null
+    transformActions = null
+    drawing.selectionTapped = {}
+    refreshButtons()
+}
+
+internal fun MainActivity.applyTransform() {
+    val changed = drawing.selectionDraft()?.moved == true
+    if (changed && drawing.applySelection()) status.text = "Transform applied"
+    else {
+        if (changed) status.text = "Not applied. Try a larger change or a smaller selection."
+        drawing.cancelSelection()
+    }
+    closeTransformPanel()
+}
+
+internal fun MainActivity.cancelTransform() {
+    drawing.cancelSelection()
+    closeTransformPanel()
+    status.text = "Transform cancelled"
+}

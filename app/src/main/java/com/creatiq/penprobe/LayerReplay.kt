@@ -123,7 +123,7 @@ internal fun applySelectionTransform(canvas: Canvas, m: SelectionMove, scale: Fl
     val pivotY = m.centerY * scale
     canvas.translate(dx, dy)
     canvas.rotate(m.degrees, pivotX, pivotY)
-    canvas.scale(m.factor, m.factor, pivotX, pivotY)
+    canvas.scale(m.scaleX, m.scaleY, pivotX, pivotY)
 }
 
 /** A bounded cropped copy handles pixels that rotate or scale across source rows. */

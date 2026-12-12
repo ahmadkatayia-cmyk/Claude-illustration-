@@ -97,10 +97,12 @@ internal fun boundedReplayRegion(layer: SketchLayer, scale: Float, width: Int, h
         val cx = (edit.centerX * scale).toDouble()
         val cy = (edit.centerY * scale).toDouble()
         val rad = Math.toRadians(edit.degrees.toDouble())
-        val c = cos(rad) * edit.factor
-        val s = sin(rad) * edit.factor
-        fun x(x: Int, y: Int) = cx + source.dx + (x - cx) * c - (y - cy) * s
-        fun y(x: Int, y: Int) = cy + source.dy + (x - cx) * s + (y - cy) * c
+        val cosA = cos(rad)
+        val sinA = sin(rad)
+        val kx = edit.scaleX.toDouble()
+        val ky = edit.scaleY.toDouble()
+        fun x(x: Int, y: Int) = cx + source.dx + (x - cx) * kx * cosA - (y - cy) * ky * sinA
+        fun y(x: Int, y: Int) = cy + source.dy + (x - cx) * kx * sinA + (y - cy) * ky * cosA
         val x0 = x(source.left, source.top); val x1 = x(source.right, source.top)
         val x2 = x(source.left, source.bottom); val x3 = x(source.right, source.bottom)
         val y0 = y(source.left, source.top); val y1 = y(source.right, source.top)
