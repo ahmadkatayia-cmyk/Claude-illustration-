@@ -135,9 +135,32 @@ internal class StrokeInk {
     private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val photoBounds = RectF()
 
+    private val photoClip = android.graphics.Rect()
+
     fun drawPhoto(canvas: Canvas, image: LayerImage, scale: Float, left: Float, top: Float) {
         var sample = 1
         while (sample * 2 * scale <= 1f && sample < 64) sample *= 2
+        // Drawing a strip (export, PNG renders): decode only the tiles it touches.
+        if (image.tiled && sample == 1 && canvas.getClipBounds(photoClip)) {
+            val x0 = kotlin.math.floor((photoClip.left - left) / scale).toInt().coerceIn(0, image.width)
+            val y0 = kotlin.math.floor((photoClip.top - top) / scale).toInt().coerceIn(0, image.height)
+            val x1 = kotlin.math.ceil((photoClip.right - left) / scale).toInt().coerceIn(0, image.width)
+            val y1 = kotlin.math.ceil((photoClip.bottom - top) / scale).toInt().coerceIn(0, image.height)
+            if (x1 <= x0 || y1 <= y0) return
+            if ((x1 - x0).toLong() * (y1 - y0) * 2 < image.width.toLong() * image.height) {
+                val size = image.tileSize
+                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                for (row in y0 / size..(y1 - 1) / size) for (col in x0 / size..(x1 - 1) / size) {
+                    val bytes = image.tiles[row * image.columns + col] ?: continue
+                    val tile = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: continue
+                    photoBounds.set(left + col * size * scale, top + row * size * scale,
+                        left + (col * size + tile.width) * scale, top + (row * size + tile.height) * scale)
+                    canvas.drawBitmap(tile, null, photoBounds, photoPaint)
+                    tile.recycle()
+                }
+                return
+            }
+        }
         val cached = photoBitmap.get()
         val bitmap = if (cached != null && photoKey.get() === image && photoSample == sample) cached else {
             val decoded = image.decode(sample) ?: return

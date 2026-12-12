@@ -204,6 +204,15 @@ internal class LayerHistory {
         state = state.copy(layers = state.layers.toMutableList().also { it[index] = layer })
     }
 
+    /** The same pixels in a new form (a single PNG re-stored as tiles), in the drawing and every undo step. */
+    fun replaceImageEverywhere(old: LayerImage, new: LayerImage) {
+        fun fix(s: LayerState) = if (s.layers.none { it.image === old }) s
+            else s.copy(layers = s.layers.map { if (it.image === old) it.copy(image = new) else it })
+        state = fix(state)
+        for (i in before.indices) before[i] = fix(before[i])
+        for (i in after.indices) after[i] = fix(after[i])
+    }
+
     /** ColorDrop result: the layer's pixels become [image] (its strokes are already in it). An undo step. */
     fun fillLayer(index: Int, image: LayerImage, strokes: List<Stroke> = emptyList()): Boolean =
         edit(index) { it.copy(image = image, strokes = strokes) }

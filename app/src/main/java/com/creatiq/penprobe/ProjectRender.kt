@@ -275,7 +275,10 @@ internal fun writePng(sketch: Sketch, out: OutputStream, onEncoding: () -> Unit)
         val renderNs = SystemClock.elapsedRealtimeNanos() - start
         onEncoding()
         val encodedStart = SystemClock.elapsedRealtimeNanos()
-        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+        // The parallel encoder: several times faster than Bitmap.compress on one core.
+        val px = IntArray(w * h)
+        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        out.write(fastPng(px, w, h))
         out.flush()
         val encodeNs = SystemClock.elapsedRealtimeNanos() - encodedStart
         return PngPreparation(w, h, sketch.layers.size, renderNs, encodeNs, profile.report(renderNs))

@@ -38,9 +38,9 @@ internal fun bakeLayerPixels(layer: SketchLayer, width: Int, height: Int, cancel
         drawVectorLayer(canvas, layer.copy(mask = null), StrokeInk(), 1f, 0f, 0f, isolated = bitmap,
             documentWidth = width, documentHeight = height, shouldCancel = cancelled)
         if (cancelled()) return null
-        val out = ByteArrayOutputStream(width * height / 4)
-        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
-        return LayerImage(out.toByteArray())
+        val px = IntArray(width * height)
+        bitmap.getPixels(px, 0, width, 0, 0, width, height)
+        return LayerImage.fromPixels(px, width, height, layer.image)
     } finally {
         bitmap.recycle()
     }

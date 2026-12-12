@@ -613,7 +613,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (bakeCancel != null || bakeBlocked || bakingPaused || docWidth == 0f) return
         val state = history.state
         val imageBytes = state.layers.sumOf { it.image?.bytes ?: 0L }
-        val index = bakeCandidate(state, docWidth, docHeight, imageBytes) ?: return
+        val index = bakeCandidate(state, docWidth, docHeight, imageBytes) ?: return scheduleRetile()
         val source = state.layers[index]
         val w = docWidth.toInt()
         val h = docHeight.toInt()
@@ -624,6 +624,44 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 bakeLayerPixels(source, w, h, cancel::get)
             } catch (_: CancellationException) { null } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
             post { finishBake(cancel, source, image) }
+        }
+    }
+
+    /**
+     * Older single-PNG pictures (imports, earlier versions) are re-stored as tiles in the background,
+     * one at a time, so undo, saving and exports get the tile savings. Same pixels; no undo step.
+     */
+    private fun scheduleRetile() {
+        val state = history.state
+        val old = state.layers.firstNotNullOfOrNull { l -> l.image?.takeIf { !it.tiled } } ?: return
+        if (old.width.toFloat() != docWidth || old.height.toFloat() != docHeight) return
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        bakeCancel = cancel
+        bakeExecutor.execute {
+            val tiled = try {
+                val bitmap = old.decode(1)
+                bitmap?.let {
+                    try {
+                        val w = it.width
+                        val h = it.height
+                        val px = IntArray(w * h)
+                        it.getPixels(px, 0, w, 0, 0, w, h)
+                        if (cancel.get()) null else LayerImage.fromPixels(px, w, h)
+                    } finally { it.recycle() }
+                }
+            } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
+            post {
+                if (cancel.get() || bakeCancel !== cancel) return@post
+                bakeCancel = null
+                if (tiled == null || tiled.width != old.width || tiled.height != old.height) { bakeBlocked = true; return@post }
+                val before = history.state.layers.map { it.strokes to it.image }
+                history.replaceImageEverywhere(old, tiled)
+                for ((strokes, image) in before) if (image === old) layerRasters.rekey(strokes, old, strokes, tiled)
+                if (currentImage === old) currentImage = tiled
+                rendered = ClipBands.from(history.state)
+                historyChanged()
+                scheduleBake()
+            }
         }
     }
 
