@@ -259,13 +259,13 @@ internal fun MainActivity.pickBrushFile() {
         return
     }
     drawing.completeCurrentStroke()
-    setBusy(true)
+    markBusy(true)
     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "*/*"
     }
     if (runCatching { startActivityForResult(intent, PICK_BRUSH_FILE) }.isFailure) {
-        setBusy(false)
+        markBusy(false)
         status.text = "Could not open the file picker"
     }
 }
@@ -274,7 +274,7 @@ internal fun MainActivity.createBrushFile() {
     drawing.completeCurrentStroke()
     val chosen = customBrush ?: NamedBrush(brushTip.label, brushTip, BrushRecipe.BASE)
     pendingBrushFile = BrushFile.encode(chosen)
-    setBusy(true)
+    markBusy(true)
     val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "application/octet-stream"
@@ -282,7 +282,7 @@ internal fun MainActivity.createBrushFile() {
     }
     if (runCatching { startActivityForResult(intent, CREATE_BRUSH_FILE) }.isFailure) {
         pendingBrushFile = null
-        setBusy(false)
+        markBusy(false)
         status.text = "Could not open the file picker"
     }
 }
@@ -291,10 +291,10 @@ internal fun MainActivity.onBrushFileResult(request: Int, result: Int, uri: Uri?
     val bytes = pendingBrushFile
     pendingBrushFile = null
     if (result != android.app.Activity.RESULT_OK || uri == null) {
-        setBusy(false)
+        markBusy(false)
         return
     }
-    setBusy(true)
+    markBusy(true)
     if (request == CREATE_BRUSH_FILE) {
         io.execute {
             val written = runCatching {
@@ -305,7 +305,7 @@ internal fun MainActivity.onBrushFileResult(request: Int, result: Int, uri: Uri?
             }.isSuccess
             runOnUiThread {
                 if (!isDestroyed) {
-                    setBusy(false)
+                    markBusy(false)
                     val message = if (written) "Brush file exported" else "Could not export brush"
                     status.text = message
                     Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -320,7 +320,7 @@ internal fun MainActivity.onBrushFileResult(request: Int, result: Int, uri: Uri?
         }.getOrNull()
         runOnUiThread {
             if (!isDestroyed) {
-                setBusy(false)
+                markBusy(false)
                 if (brush == null) {
                     status.text = "Not a valid Creatiq .creatiqbrush file"
                 } else if (customBrushes.size >= MAX_CUSTOM_BRUSHES) {

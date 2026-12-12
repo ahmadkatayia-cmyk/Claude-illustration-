@@ -115,7 +115,7 @@ internal fun MainActivity.runStressBenchmark(count: Int, sparse: Boolean = false
     persistedActiveLayer = null
     dirty = false
     showEditor("Stress benchmark running…")
-    setBusy(true)
+    markBusy(true)
     val n = sketch.layers.size
     val home = sketch.active
     val steps = ArrayList<BenchmarkStep>()
@@ -151,7 +151,7 @@ internal fun MainActivity.runStressBenchmark(count: Int, sparse: Boolean = false
         onFinished = { results ->
             benchmark = null
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            setBusy(false)
+            markBusy(false)
             dirty = false
             drawing.bakingPaused = false
             val text = report(results, "")
@@ -181,7 +181,7 @@ internal fun MainActivity.runBrushBenchmark() {
     val openStart = SystemClock.elapsedRealtimeNanos()
     val opened = drawing.openSketch(sketch, measurePhases = true)
     val openNs = SystemClock.elapsedRealtimeNanos() - openStart
-    setBusy(true)
+    markBusy(true)
     showEditor("Brush benchmark running…")
     window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     val saved = toolSettings
@@ -221,7 +221,7 @@ internal fun MainActivity.runBrushBenchmark() {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             drawing.setBrushSettings(saved)
             drawing.setBrushTip(brushTip, customBrush?.recipe ?: BrushRecipe.BASE)
-            setBusy(false)
+            markBusy(false)
             dirty = false
             drawing.bakingPaused = false
             // Only the pen moves count; setup and lift are listed but not part of the per-brush rows.
@@ -257,7 +257,7 @@ internal fun MainActivity.cancelBenchmark() {
     // Keep what was measured: it is shown from Diagnostics → Last benchmark report.
     lastBenchmarkReport = runCatching { benchmarkPartial?.invoke(" · stopped early after ${run.partial.size} steps") }.getOrNull()
     drawing.bakingPaused = false
-    setBusy(false)
+    markBusy(false)
     status.text = "Benchmark stopped · its results so far are in Diagnostics → Last benchmark report"
 }
 

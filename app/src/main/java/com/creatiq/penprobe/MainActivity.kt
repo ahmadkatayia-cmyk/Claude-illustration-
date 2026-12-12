@@ -432,7 +432,7 @@ class MainActivity : Activity() {
         if (preparedExport == null) showGallery(0)
         else {
             editor.visibility = View.INVISIBLE
-            setBusy(true)
+            markBusy(true)
         }
     }
 
@@ -1893,7 +1893,7 @@ class MainActivity : Activity() {
     internal fun startExport(kind: ExportKind) {
         if (busy) return
         val sketch = drawing.snapshot() ?: return
-        setBusy(true)
+        markBusy(true)
         status.text = "Preparing export…"
         if (kind == ExportKind.PNG) showPngProgress("Rendering layers at full resolution…")
         if (kind == ExportKind.PSD) showPngProgress("Preparing the Photoshop file…")
@@ -1930,7 +1930,7 @@ class MainActivity : Activity() {
                     result.getOrNull()?.delete()
                 } else {
                     dismissPngProgress()
-                    setBusy(false)
+                    markBusy(false)
                     val file = result.getOrNull()
                     if (file == null) {
                         status.text = if (result.exceptionOrNull() is ExportSizeException)
@@ -1968,15 +1968,15 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || uri == null) {
             file?.delete()
             status.text = "Export cancelled"
-            if (!hasEditor) { setBusy(false); showGallery(0) }
+            if (!hasEditor) { markBusy(false); showGallery(0) }
             return
         }
         if (file == null || !file.isFile) {
             status.text = "Prepared export unavailable. Choose Export again."
-            if (!hasEditor) { setBusy(false); showGallery(0) }
+            if (!hasEditor) { markBusy(false); showGallery(0) }
             return
         }
-        setBusy(true)
+        markBusy(true)
         status.text = "Writing export…"
         if (timing != null) showPngProgress("Saving the PNG to the chosen folder…")
         io.execute {
@@ -1993,7 +1993,7 @@ class MainActivity : Activity() {
                     dismissPngProgress()
                     val message = if (result.isSuccess) "Export saved" else "Could not write export"
                     status.text = message
-                    setBusy(false)
+                    markBusy(false)
                     if (!hasEditor) showGallery(0)
                     val bytes = result.getOrNull()
                     if (timing != null && bytes != null) {
@@ -2094,7 +2094,7 @@ class MainActivity : Activity() {
         }
         val id = activeProject ?: store.newId()
         val naming = activeProject == null
-        setBusy(true)
+        markBusy(true)
         status.text = if (closeAfter) "Saving before returning to Gallery…" else "Saving…"
         io.execute {
             val result = runCatching {
@@ -2116,7 +2116,7 @@ class MainActivity : Activity() {
                         activeProject = id
                         persistedActiveLayer = sketch.active
                         dirty = false
-                        setBusy(false)
+                        markBusy(false)
                         if (closeAfter) {
                             result.getOrNull()?.let(::writeColdCheckpoint)
                             finishGalleryExit()
@@ -2126,7 +2126,7 @@ class MainActivity : Activity() {
                         }
                     } else {
                         // Do not leave the canvas, clear undo, or move the saved/dirty marker.
-                        setBusy(false)
+                        markBusy(false)
                         status.text = "Could not save. Your drawing is still open."
                         Toast.makeText(this, status.text, Toast.LENGTH_LONG).show()
                     }
@@ -2158,7 +2158,7 @@ class MainActivity : Activity() {
         editor.visibility = View.INVISIBLE
         gallery.visibility = View.VISIBLE
         galleryStatus.text = "Loading sketches…"
-        setBusy(true)
+        markBusy(true)
         io.execute {
             val result = runCatching {
                 val migration = runCatching { store.migrateLegacy() }
@@ -2192,7 +2192,7 @@ class MainActivity : Activity() {
                         else -> ""
                     }
                     showCards(data?.cards.orEmpty())
-                    setBusy(false)
+                    markBusy(false)
                     val waiting = queuedImport
                     queuedImport = null
                     val waitingPhoto = queuedPhoto
@@ -2394,12 +2394,12 @@ class MainActivity : Activity() {
             if (!ProjectStore.validTitle(title)) field.error = "Enter a valid name"
             else {
                 dialog.dismiss()
-                setBusy(true)
+                markBusy(true)
                 io.execute {
                     val renamed = runCatching { store.saveTitle(card.id, title) }.isSuccess
                     runOnUiThread {
                         if (!isDestroyed) {
-                            setBusy(false)
+                            markBusy(false)
                             if (renamed) showGallery(page) else galleryStatus.text = "Could not rename artwork"
                         }
                     }
@@ -2438,7 +2438,7 @@ class MainActivity : Activity() {
 
     internal fun mutateGalleryCards(cards: List<Card>, delete: Boolean) {
         if (busy) return
-        setBusy(true)
+        markBusy(true)
         galleryStatus.text = if (delete) "Deleting artwork…" else "Duplicating artwork…"
         io.execute {
             val changed = cards.filter { card ->
@@ -2458,7 +2458,7 @@ class MainActivity : Activity() {
                     }
                     val past = if (delete) "deleted" else "duplicated"
                     Toast.makeText(this, "${changed.size} of ${cards.size} $past", Toast.LENGTH_SHORT).show()
-                    setBusy(false)
+                    markBusy(false)
                     showGallery(if (delete) page else 0)
                 }
             }
@@ -2485,7 +2485,7 @@ class MainActivity : Activity() {
     internal fun importPhoto(uri: Uri) {
         if (busy) return
         replaceDraft("Create a project from this photo?") {
-            setBusy(true)
+            markBusy(true)
             (if (inGallery) galleryStatus else status).text = "Importing photo…"
             io.execute {
                 val result = runCatching {
@@ -2515,7 +2515,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     if (!isDestroyed) {
-                        setBusy(false)
+                        markBusy(false)
                         val id = result.getOrNull()
                         if (id != null) openSketch(id) else (if (inGallery) galleryStatus else status).text = when (result.exceptionOrNull()) {
                             is PhotoSizeException, is OutOfMemoryError -> "Photo is too large. Try an image under 12 megapixels."
@@ -2574,7 +2574,7 @@ class MainActivity : Activity() {
             .trim('.', ' ').ifEmpty { "Artwork" }
         val destination = if (batch) "Creatiq-${cards.size}-${kind.extension}.zip"
             else "${stem(cards[0].title)}.${kind.extension}"
-        setBusy(true)
+        markBusy(true)
         galleryStatus.text = "Preparing export…"
         if (kind == ExportKind.PNG) showPngProgress("Rendering selected artwork…")
         io.execute {
@@ -2619,7 +2619,7 @@ class MainActivity : Activity() {
                 if (isDestroyed) file?.delete() else {
                     dismissPngProgress()
                     galleryStatus.text = ""
-                    setBusy(false)
+                    markBusy(false)
                     if (file == null) galleryStatus.text = "Could not prepare the selected export."
                     else {
                         preparedExport = file
@@ -2645,7 +2645,7 @@ class MainActivity : Activity() {
         val requested = SystemClock.elapsedRealtimeNanos()
         openFrames.cancel()
         lastOpenTiming = null
-        setBusy(true)
+        markBusy(true)
         (if (inGallery) galleryStatus else status).text = "Opening sketch…"
         val readCheckpoint = activeProject != id && drawing.canLoadDiskCheckpoint()
         io.execute {
@@ -2685,7 +2685,7 @@ class MainActivity : Activity() {
                         persistedActiveLayer = sketch.active
                         dirty = false
                         showEditor("Saved sketch opened")
-                        setBusy(false)
+                        markBusy(false)
                         val uiEnd = SystemClock.elapsedRealtimeNanos()
                         val frames = LayerResponseFrames()
                         lastOpenTiming = ProjectOpenTiming(sketch.width.roundToInt(), sketch.height.roundToInt(),
@@ -2698,7 +2698,7 @@ class MainActivity : Activity() {
                         if (!opened.diskCheckpoint && !opened.retainedCanvas) writeColdCheckpoint(checkNotNull(loaded).second)
                     } else {
                         (if (inGallery) galleryStatus else status).text = "Could not open this sketch"
-                        setBusy(false)
+                        markBusy(false)
                     }
                 } else cache?.recycle()
             }
@@ -2741,7 +2741,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    internal fun setBusy(value: Boolean) {
+    internal fun markBusy(value: Boolean) {
         if (value) drawing.cancelLowerWarmup()
         busy = value
         drawing.locked = value
@@ -2858,7 +2858,7 @@ class MainActivity : Activity() {
     }
 
     internal fun importProject(uri: Uri) {
-        setBusy(true)
+        markBusy(true)
         (if (inGallery) galleryStatus else status).text = "Importing project…"
         io.execute {
             val input = runCatching { contentResolver.openInputStream(uri) }
@@ -2899,7 +2899,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 if (!isDestroyed) {
-                    setBusy(false)
+                    markBusy(false)
                     if (stored?.isSuccess == true) {
                         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                         if (inGallery) showGallery(0) else status.text = message
