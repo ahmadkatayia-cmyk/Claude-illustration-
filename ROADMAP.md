@@ -94,5 +94,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Later: Edit Shape nodes for QuickShape; editable (re-openable) text.
 - Phase 1 code split (0.65.1): MainActivity 4498 → 1019 lines; 76 functions moved unchanged into EditorTools, AdjustDock, Benchmarks, BrushPanels, LayerPanel, Export, Gallery and Saving (extension functions; a line-by-line comparison shows no code changed).
 - Phase 2 tiled undo (0.66): pictures made by fills, filters, smudge, merges and text are 256-px PNG tiles with pixel hashes; unchanged tiles are shared with the previous picture, so undo keeps only changed tiles and saves compress only those. PNG encoding is now actually parallel (it ran on one thread).
-- Export (0.66.1–0.66.2): 4K PNG of the 40–48-layer stress project went from 25.5 s (render 20.5, encode 5.0) to 12.2 s (render 11.7, encode 0.42), then to "very fast" with bands drawn in parallel; strips decode only the tiles they touch; old single-PNG pictures are re-tiled in the background.
+- Export (0.66.1–0.66.2): 4K PNG of the 40–48-layer stress project went from 25.5 s (render 20.5, encode 5.0) to 12.2 s (render 11.7, encode 0.42), then to 5.45 s (render 4.78, encode 0.54) with bands drawn in parallel; strips decode only the tiles they touch; old single-PNG pictures are re-tiled in the background.
 
