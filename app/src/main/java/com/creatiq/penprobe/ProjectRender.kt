@@ -336,11 +336,15 @@ internal fun layerPanelPreview(width: Float, height: Float, layer: SketchLayer,
     }
 }
 
+/** Gallery cards are about 450 px wide on a phone; previews are drawn to fit that sharply. */
+internal const val PREVIEW_SIDE = 480
+
 internal fun renderPreview(sketch: Sketch): Bitmap {
-    val scale = minOf(160f / sketch.width, 160f / sketch.height)
+    val side = PREVIEW_SIDE.toFloat()
+    val scale = minOf(side / sketch.width, side / sketch.height)
     val preview = Bitmap.createBitmap(
-        ceil(sketch.width * scale).toInt().coerceIn(1, 160),
-        ceil(sketch.height * scale).toInt().coerceIn(1, 160),
+        ceil(sketch.width * scale).toInt().coerceIn(1, PREVIEW_SIDE),
+        ceil(sketch.height * scale).toInt().coerceIn(1, PREVIEW_SIDE),
         Bitmap.Config.ARGB_8888
     )
     renderFlattened(sketch, preview, scale)

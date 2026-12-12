@@ -99,10 +99,16 @@ internal fun MainActivity.showGallery(requestedPage: Int, keepSelection: Boolean
             val index = requestedPage.coerceIn(0, ((ids.size - 1).coerceAtLeast(0)) / PAGE_SIZE)
             val cards = ids.drop(index * PAGE_SIZE).take(PAGE_SIZE).map { id ->
                 val size = runCatching { store.dimensions(id) }.getOrNull()
-                val subtitle = size?.let { "${it.first} × ${it.second} px" } ?: "Unreadable project"
+                val edited = runCatching { store.modified(id) }.getOrDefault(0L)
+                val ago = if (edited > 0) " · " + android.text.format.DateUtils.getRelativeTimeSpanString(edited,
+                    System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS) else ""
+                val subtitle = size?.let { "${it.first} × ${it.second} px$ago" } ?: "Unreadable project"
                 val cached = store.preview(id)
-                val bitmap = if (cached.lastModified() >= store.modified(id) && cached.isFile)
-                    BitmapFactory.decodeFile(cached.absolutePath) else null
+                val bitmap = (if (cached.lastModified() >= store.modified(id) && cached.isFile)
+                    BitmapFactory.decodeFile(cached.absolutePath) else null)
+                    // Previews from before the bigger cards are redrawn once, sharper.
+                    ?.takeIf { maxOf(it.width, it.height) >= PREVIEW_SIDE * 3 / 4 ||
+                        size == null || maxOf(size.first, size.second) <= maxOf(it.width, it.height) }
                 val thumbnail = bitmap ?: runCatching {
                     val sketch = store.load(id)
                     renderPreview(sketch).also { preview ->
@@ -121,7 +127,7 @@ internal fun MainActivity.showGallery(requestedPage: Int, keepSelection: Boolean
                 galleryStatus.text = when {
                     data == null -> "Could not read Gallery"
                     data.warning -> "Could not import the 0.2 sketch. Original kept."
-                    data.count == 0 -> "No saved sketches. Start a new canvas."
+                    data.count == 0 -> "No artworks yet · tap + to start a new canvas"
                     else -> ""
                 }
                 showCards(data?.cards.orEmpty())
@@ -145,51 +151,58 @@ internal fun MainActivity.showCards(cards: List<Card>) {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val card = getItem(position)
             val marked = selectedCards.containsKey(card.id)
-            val thumbSide = dp(if (grid.numColumns == 2) 100 else 96)
+            // Every card has the same 4:3 frame filling its column; the artwork sits inside it whole.
             return column().apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(2), dp(4), dp(2), dp(2))
-                val thumbnail = FrameLayout(this@showCards).apply {
+                setPadding(0, 0, 0, dp(2))
+                val thumbnail = object : FrameLayout(this@showCards) {
+                    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+                        val w = MeasureSpec.getSize(widthSpec)
+                        super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(w * 3 / 4, MeasureSpec.EXACTLY))
+                    }
+                }.apply {
                     clipToOutline = true
-                    background = galleryShape(0xff333333.toInt(), 11)
+                    elevation = dp(3).toFloat()
+                    background = galleryShape(0xff2c2c2c.toInt(), 14)
                     addView(ImageView(this@showCards).apply {
                         scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
                         setImageBitmap(card.bitmap)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, FrameLayout.LayoutParams(-1, -1))
-                    foreground = gallerySurface(Color.TRANSPARENT, 11,
-                        if (marked) 0xff54c7eb.toInt() else Color.TRANSPARENT, if (marked) 2 else 0)
+                    foreground = gallerySurface(Color.TRANSPARENT, 14,
+                        if (marked) 0xff54c7eb.toInt() else Color.TRANSPARENT, if (marked) 3 else 0)
                     if (selectingCards) addView(label(if (marked) "✓" else "").apply {
                         gravity = Gravity.CENTER
-                        setTextColor(if (marked) Color.BLACK else Color.WHITE)
-                        background = galleryShape(if (marked) 0xff54c7eb.toInt() else 0xdd222222.toInt(),
-                            14, 0xffb0b0b0.toInt())
+                        textSize = 14f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.BLACK)
+                        background = galleryShape(if (marked) 0xff54c7eb.toInt() else 0xaa1c1c1c.toInt(),
+                            14, if (marked) 0xff54c7eb.toInt() else 0xffd0d0d0.toInt(), 2)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply {
-                        setMargins(dp(4), dp(4), dp(4), dp(4))
+                    }, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END).apply {
+                        setMargins(dp(8), dp(8), dp(8), dp(8))
                     })
                     contentDescription = if (selectingCards) "${card.title}, ${if (marked) "selected" else "not selected"}"
                         else "Open ${card.title}"
                     setOnClickListener { galleryCardClick(card) }
+                    setOnLongClickListener { selectFromLongPress(card); true }
                 }
-                addView(thumbnail, LinearLayout.LayoutParams(thumbSide, thumbSide))
+                addView(thumbnail, LinearLayout.LayoutParams(-1, -2))
                 addView(label(card.title).apply {
+                    textSize = 15f
+                    setTypeface(typeface, Typeface.BOLD)
                     setTextColor(0xffeeeeee.toInt())
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
-                    gravity = Gravity.CENTER
-                    contentDescription = if (selectingCards) card.title else "Rename ${card.title}"
-                    setOnClickListener {
-                        if (!busy) {
-                            if (selectingCards) galleryCardClick(card) else renameGalleryCard(card)
-                        }
-                    }
-                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); leftMargin = dp(2) })
                 addView(label(card.subtitle).apply {
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    setTextColor(0xffb3b3b3.toInt())
-                }, LinearLayout.LayoutParams(-1, -2))
+                    textSize = 12f
+                    setSingleLine(true)
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(0xff9a9a9a.toInt())
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(2) })
             }
         }
     }
@@ -198,10 +211,20 @@ internal fun MainActivity.showCards(cards: List<Card>) {
     }
 }
 
+/** Touch and hold an artwork: start selecting, with it selected. */
+internal fun MainActivity.selectFromLongPress(card: Card) {
+    if (busy) return
+    if (!selectingCards) setGallerySelection(true)
+    if (!selectedCards.containsKey(card.id)) selectedCards[card.id] = card
+    refreshButtons()
+    (grid.adapter as? BaseAdapter)?.notifyDataSetChanged()
+}
+
 internal fun MainActivity.updateGalleryColumns(view: GridView) {
     val config = resources.configuration
-    val minCard = if (config.fontScale >= 1.3f) 150 else 105
-    view.numColumns = ((config.screenWidthDp - 28 + 8) / (minCard + 8)).coerceIn(2, 6)
+    // About 150 dp per card: two columns on a phone, four to six on a tablet.
+    val minCard = if (config.fontScale >= 1.3f) 190 else 150
+    view.numColumns = ((config.screenWidthDp - 32 + 14) / (minCard + 14)).coerceIn(2, 6)
 }
 
 internal fun MainActivity.galleryShape(fill: Int, radius: Int, stroke: Int = Color.TRANSPARENT, width: Int = 1) =
@@ -236,13 +259,82 @@ internal fun MainActivity.galleryButton(caption: String, click: () -> Unit) = Bu
 internal fun MainActivity.galleryAction(bar: LinearLayout, caption: String, click: () -> Unit) =
     galleryButton(caption, click).also { bar.addView(it, LinearLayout.LayoutParams(-2, dp(48))) }
 
-internal fun MainActivity.chooseCanvasSize() {
-    val sizes = listOf(1080 to 1080, 2048 to 2048, 1920 to 1080, 3840 to 2160, 2480 to 3508)
-    val names = arrayOf("Square · 1080 × 1080", "Square · 2048 × 2048", "HD · 1920 × 1080",
-        "4K · 3840 × 2160", "A4 at 300 DPI · 2480 × 3508", "Custom Size")
-    AlertDialog.Builder(this).setTitle("New Canvas").setItems(names) { _, which ->
-        if (which == sizes.size) showCustomCanvas() else sizes[which].let { (w, h) -> startCanvas(w, h) }
-    }.show()
+/** A canvas preset: pixel size, and the print size it stands for (if any). */
+internal class CanvasPreset(val name: String, val width: Int, val height: Int, val note: String? = null)
+
+/** New canvas: a dark panel under the + button with presets and a custom size. */
+internal fun MainActivity.chooseCanvasSize(anchor: View) {
+    val metrics = android.util.DisplayMetrics()
+    @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealMetrics(metrics)
+    val screenW = minOf(metrics.widthPixels, metrics.heightPixels)
+    val screenH = maxOf(metrics.widthPixels, metrics.heightPixels)
+    val presets = listOf(
+        CanvasPreset("Square", 2048, 2048),
+        CanvasPreset("HD", 1920, 1080),
+        CanvasPreset("4K UHD", 3840, 2160),
+        CanvasPreset("A4", 2480, 3508, "300 DPI"),
+        CanvasPreset("US Letter", 2550, 3300, "300 DPI"),
+        CanvasPreset("4 × 6 Photo", 1800, 1200, "300 DPI"),
+        CanvasPreset("Comic page", 1988, 3075, "300 DPI"),
+        CanvasPreset("Social post", 1080, 1350, "4:5"),
+        CanvasPreset("Story", 1080, 1920, "9:16"))
+    val panelWidth = minOf(resources.displayMetrics.widthPixels - dp(24), dp(400))
+    val panel = column().apply {
+        setPadding(dp(14), dp(14), dp(14), dp(14))
+        background = galleryShape(0xff2a2a2a.toInt(), 22, 0xff3e3e3e.toInt())
+        elevation = dp(12).toFloat()
+    }
+    lateinit var popup: android.widget.PopupWindow
+    val titleRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, 0, dp(10)) }
+    titleRow.addView(label("New canvas").apply {
+        textSize = 24f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(Color.WHITE)
+    }, LinearLayout.LayoutParams(0, -2, 1f))
+    titleRow.addView(galleryButton("Custom") { popup.dismiss(); showCustomCanvas() }.apply {
+        textSize = 14f
+        setTextColor(0xff54c7eb.toInt())
+        background = gallerySurface(0xff1f1f1f.toInt(), 16, 0xff454545.toInt())
+        contentDescription = "Custom canvas size"
+    }, LinearLayout.LayoutParams(-2, dp(36)))
+    panel.addView(titleRow)
+    fun chip(text: String) = label(text).apply {
+        textSize = 12f
+        setTextColor(0xffd6d6d6.toInt())
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+        background = galleryShape(0xff3a3a3a.toInt(), 10)
+    }
+    fun presetRow(preset: CanvasPreset) = row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(50)
+        setPadding(dp(12), 0, dp(8), 0)
+        background = gallerySurface(Color.TRANSPARENT, 12)
+        contentDescription = "${preset.name}, ${preset.width} by ${preset.height} pixels"
+        addView(label(preset.name).apply { textSize = 16f; setTextColor(0xffeeeeee.toInt()); setSingleLine(true) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        preset.note?.let { addView(chip(it), LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }) }
+        addView(chip("${preset.width} × ${preset.height} px"))
+        setOnClickListener { popup.dismiss(); startCanvas(preset.width, preset.height) }
+    }
+    val screenOk = screenW <= 8192 && screenH <= 8192 && screenW.toLong() * screenH <= MAX_IMAGE_PIXELS
+    if (screenOk) panel.addView(column().apply {
+        background = galleryShape(0xff353535.toInt(), 14)
+        addView(presetRow(CanvasPreset("Screen size", screenW, screenH)))
+    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+    val list = column().apply { background = galleryShape(0xff303030.toInt(), 14) }
+    presets.forEachIndexed { i, preset ->
+        if (i > 0) list.addView(View(this).apply { setBackgroundColor(0xff3c3c3c.toInt()) },
+            LinearLayout.LayoutParams(-1, 1).apply { leftMargin = dp(12) })
+        list.addView(presetRow(preset))
+    }
+    panel.addView(list)
+    val scroll = ScrollView(this).apply { addView(panel); isVerticalScrollBarEnabled = false }
+    popup = android.widget.PopupWindow(scroll, panelWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        elevation = dp(12).toFloat()
+        setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        isOutsideTouchable = true
+    }
+    popup.showAsDropDown(anchor, -(panelWidth - anchor.width), dp(6))
 }
 
 internal fun MainActivity.showCustomCanvas() {
@@ -261,9 +353,10 @@ internal fun MainActivity.showCustomCanvas() {
         val w = width.text.toString().toIntOrNull() ?: 0
         val h = height.text.toString().toIntOrNull() ?: 0
         when {
-            w !in 1..8192 -> width.error = "Enter 1–8192 px"
-            h !in 1..8192 -> height.error = "Enter 1–8192 px"
-            w.toLong() * h > 16_777_216L -> height.error = "Use at most 16,777,216 total pixels"
+            w !in 16..8192 -> width.error = "Enter 16–8192 px"
+            h !in 16..8192 -> height.error = "Enter 16–8192 px"
+            w.toLong() * h > MAX_IMAGE_PIXELS ->
+                height.error = "At most ${MAX_IMAGE_PIXELS / 1_000_000} million pixels (for example 4000 × 3000)"
             else -> { dialog.dismiss(); startCanvas(w, h) }
         }
     }
@@ -284,6 +377,7 @@ internal fun MainActivity.startCanvas(width: Int, height: Int) {
 }
 
 internal fun MainActivity.setGallerySelection(value: Boolean) {
+    if (selectingCards && !value) galleryStatus.text = ""
     selectingCards = value
     selectedCards.clear()
     (grid.adapter as? BaseAdapter)?.notifyDataSetChanged()
@@ -329,6 +423,17 @@ internal fun MainActivity.renameGalleryCard(card: Card) {
             }
         }
     }
+}
+
+/** Export the selected artworks: PNG, PSD or an editable Creatiq project (several go in a ZIP). */
+internal fun MainActivity.chooseGalleryExport(cards: List<Card>) {
+    if (busy || cards.isEmpty()) return
+    val suffix = if (cards.size > 1) " (ZIP)" else ""
+    val kinds = listOf(ExportKind.PNG to "PNG image$suffix", ExportKind.PSD to "Photoshop PSD$suffix",
+        ExportKind.PROJECT to "Creatiq project$suffix")
+    AlertDialog.Builder(this).setTitle(if (cards.size == 1) "Export ${cards[0].title}" else "Export ${cards.size} artworks")
+        .setItems(kinds.map { it.second }.toTypedArray()) { _, which -> exportGalleryCards(cards, kinds[which].first) }
+        .setNegativeButton("Cancel", null).show()
 }
 
 internal fun MainActivity.showGalleryActions() {

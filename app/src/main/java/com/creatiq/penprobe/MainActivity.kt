@@ -164,6 +164,9 @@ class MainActivity : Activity() {
     internal lateinit var photo: Button
     internal lateinit var gallerySelect: Button
     internal lateinit var galleryOperations: Button
+    internal lateinit var galleryRename: Button
+    internal lateinit var galleryDuplicate: Button
+    internal lateinit var galleryDelete: Button
     internal lateinit var galleryNormalBar: LinearLayout
     internal lateinit var gallerySelectionBar: LinearLayout
     internal var selectingCards = false
@@ -347,15 +350,29 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
             setPadding(dp(24), 0, dp(22), 0)
         }
-        header.addView(label("").apply {
-            text = SpannableString("Creatiq").apply {
-                setSpan(ForegroundColorSpan(0xff54c7eb.toInt()), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            textSize = 32f
-            setTypeface(typeface, Typeface.BOLD)
+        // The brush-stroke C is the first letter of "Creatiq".
+        val wordmark = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "Creatiq"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        wordmark.addView(ImageView(this).apply {
+            setImageResource(R.drawable.creatiq_mark)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(46), dp(46)))
+        wordmark.addView(label("reatiq").apply {
+            textSize = 31f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            letterSpacing = -0.02f
+            includeFontPadding = false
             maxLines = 1
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        newCanvas = galleryButton("+") { chooseCanvasSize() }.apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = -dp(3); bottomMargin = dp(2) })
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.addView(wordmark, LinearLayout.LayoutParams(0, -2, 1f))
+        newCanvas = galleryButton("+") { chooseCanvasSize(newCanvas) }.apply {
             textSize = 31f
             contentDescription = "New canvas"
             background = gallerySurface(0xff171717.toInt(), 28, 0xff3b3b3b.toInt())
@@ -380,9 +397,9 @@ class MainActivity : Activity() {
         grid = GridView(this).apply {
             updateGalleryColumns(this)
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(8)
-            verticalSpacing = dp(14)
-            setPadding(dp(14), dp(20), dp(14), dp(12))
+            horizontalSpacing = dp(14)
+            verticalSpacing = dp(18)
+            setPadding(dp(16), dp(18), dp(16), dp(12))
             clipToPadding = false
             gravity = Gravity.CENTER_HORIZONTAL
         }
@@ -401,15 +418,26 @@ class MainActivity : Activity() {
                 contentDescription = "Create canvas from photo"
             }
         }
+        // Selecting artworks: the actions are buttons, not a hidden menu.
         gallerySelectionBar = galleryPill().apply {
-            galleryOperations = galleryAction(this, "0 selected") { showGalleryActions() }.apply { minWidth = dp(126) }
-            galleryAction(this, "Done") { if (!busy) setGallerySelection(false) }
+            gravity = Gravity.CENTER_VERTICAL
+            fun action(caption: String, color: Int = 0xffededed.toInt(), click: () -> Unit) =
+                galleryButton(caption) { if (!busy) click() }.also {
+                    it.textSize = 14f
+                    it.setPadding(dp(6), 0, dp(6), 0)
+                    if (color != 0xffededed.toInt()) it.setTextColor(ColorStateList(
+                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(0xff6b6b6b.toInt(), color)))
+                    addView(it, LinearLayout.LayoutParams(0, dp(48), 1f))
+                }
+            galleryRename = action("Rename") { selectedCards.values.singleOrNull()?.let { renameGalleryCard(it) } }
+            galleryDuplicate = action("Duplicate") { mutateGalleryCards(selectedCards.values.toList(), delete = false) }
+            galleryOperations = action("Export", 0xff54c7eb.toInt()) { chooseGalleryExport(selectedCards.values.toList()) }
+            galleryDelete = action("Delete", 0xffff6b6b.toInt()) { confirmGalleryDelete(selectedCards.values.toList()) }
+            action("Done") { setGallerySelection(false) }
         }
-        val footer = row().apply { setPadding(dp(12), dp(4), dp(18), dp(12)) }
-        footer.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        for (bar in listOf(galleryNormalBar, gallerySelectionBar)) {
-            footer.addView(bar, LinearLayout.LayoutParams(-2, dp(52)))
-        }
+        val footer = FrameLayout(this).apply { setPadding(dp(12), dp(4), dp(12), dp(12)) }
+        footer.addView(galleryNormalBar, FrameLayout.LayoutParams(-2, dp(52), Gravity.END))
+        footer.addView(gallerySelectionBar, FrameLayout.LayoutParams(-1, dp(52)))
         gallery.addView(footer)
         container.addView(gallery, FrameLayout.LayoutParams(-1, -1))
 
@@ -901,9 +929,12 @@ class MainActivity : Activity() {
         opacitySlider.seek.progress = toolSettings.opacity - 1
         galleryNormalBar.visibility = if (selectingCards) View.GONE else View.VISIBLE
         gallerySelectionBar.visibility = if (selectingCards) View.VISIBLE else View.GONE
-        galleryOperations.text = "${selectedCards.size} selected" + if (selectedCards.isEmpty()) "" else "  ⋯"
-        galleryOperations.contentDescription = "${selectedCards.size} selected, project actions"
         galleryOperations.isEnabled = !busy && selectedCards.isNotEmpty()
+        galleryDuplicate.isEnabled = !busy && selectedCards.isNotEmpty()
+        galleryDelete.isEnabled = !busy && selectedCards.isNotEmpty()
+        galleryRename.isEnabled = !busy && selectedCards.size == 1
+        if (inGallery && selectingCards && !busy) galleryStatus.text =
+            if (selectedCards.isEmpty()) "Tap artworks to select them" else "${selectedCards.size} selected"
         gallerySelect.isEnabled = !busy
         photo.isEnabled = !busy
         newCanvas.isEnabled = !busy && !selectingCards
