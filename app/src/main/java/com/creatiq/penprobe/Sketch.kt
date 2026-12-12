@@ -170,8 +170,8 @@ internal class LayerHistory {
         val currentBytes = current.keys.sumOf { it.png.size.toLong() }
         val extraBytes = extra.keys.sumOf { it.png.size.toLong() }
         return String.format(java.util.Locale.US,
-            "Undo history: %d undo + %d redo steps · pictures only in history: %d, %.1f MB · pictures in the drawing: %d, %.1f MB",
-            before.size, after.size, extra.size, extraBytes / mb, current.size, currentBytes / mb)
+            "Undo history: %d undo + %d redo steps · pictures only in history: %d, %.1f of %.0f MB · pictures in the drawing: %d, %.1f MB",
+            before.size, after.size, extra.size, extraBytes / mb, pictureBudget / mb, current.size, currentBytes / mb)
     }
     val canRedo get() = after.isNotEmpty()
 
@@ -181,7 +181,25 @@ internal class LayerHistory {
         if (before.size > 72) before.removeFirst()
         state = next
         after.clear()
+        // Picture steps (fills, filters, smudge, merges) keep a whole layer each; drop the oldest
+        // steps rather than let them fill the app's memory.
+        while (before.size > 1 && historyOnlyPictureBytes() > pictureBudget) before.removeFirst()
         return true
+    }
+
+    /** Most memory the undo steps may keep in pictures the drawing no longer shows. */
+    var pictureBudget: Long = (Runtime.getRuntime().maxMemory() / 4).coerceIn(48L shl 20, 256L shl 20)
+
+    private fun historyOnlyPictureBytes(): Long {
+        val current = java.util.IdentityHashMap<LayerImage, Unit>()
+        state.layers.forEach { l -> l.image?.let { current[it] = Unit } }
+        val seen = java.util.IdentityHashMap<LayerImage, Unit>()
+        var bytes = 0L
+        for (s in before) for (l in s.layers) {
+            val image = l.image ?: continue
+            if (image !in current && seen.put(image, Unit) == null) bytes += image.png.size
+        }
+        return bytes
     }
 
     private fun edit(index: Int = state.active, change: (SketchLayer) -> SketchLayer): Boolean {

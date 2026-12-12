@@ -81,3 +81,8 @@ Noise 1049 ms with the layer pixels reused (effect 333, png 457). Effects run on
 Brush benchmark (0.55, Note 9, 4K, 48 layers): every brush at 12/60/200 px, one pen move per frame —
 work 0.1–0.3 ms median (max 1.4 ms), frame 15.0–15.9 ms median (60 fps). The brush engine is not a
 bottleneck, so a GPU brush engine is not needed for speed; revisit only for new brush features.
+
+### Undo memory (0.60.4)
+
+Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, fills): 38 undo + 34 redo steps kept 38 pictures only for undo, 69.8 MB; Java heap 121 of 512 MB; layer rasters 347 of 468 MB (that is the 355 MiB "Render buffers"). Dense 4K pictures over 72 steps could reach the heap limit, so undo now keeps at most a quarter of the heap (128 MB here) in such pictures and drops the oldest steps beyond it. Tile-based undo stays in Phase 2.
+
