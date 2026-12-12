@@ -79,118 +79,118 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-private const val PAGE_SIZE = 24
-private const val PICK_SKETCH = 17
-private const val SAVE_EXPORT = 18
-private const val PICK_BRUSH_FILE = 19
-private const val CREATE_BRUSH_FILE = 20
-private const val PICK_PHOTO = 21
-private enum class ExportKind(val mime: String, val extension: String) {
+internal const val PAGE_SIZE = 24
+internal const val PICK_SKETCH = 17
+internal const val SAVE_EXPORT = 18
+internal const val PICK_BRUSH_FILE = 19
+internal const val CREATE_BRUSH_FILE = 20
+internal const val PICK_PHOTO = 21
+internal enum class ExportKind(val mime: String, val extension: String) {
     PNG("image/png", "png"),
     PROJECT("application/octet-stream", "creatiq"),
     PSD("image/vnd.adobe.photoshop", "psd")
 }
 
 class MainActivity : Activity() {
-    private val io = Executors.newSingleThreadExecutor()
-    private val layerTiming = LayerTiming()
-    private val layerFrames = LayerFrameProbe()
-    private val openFrames = LayerFrameProbe()
-    private var lastOpenTiming: ProjectOpenTiming? = null
-    private var benchmark: StressBenchmark? = null
-    private var layersReadyMs = 0L
-    private val coldComposite by lazy { ColdCompositeFile(File(cacheDir, "creatiq-lower-cache.bin")) }
-    private lateinit var store: ProjectStore
-    private lateinit var editor: LinearLayout
-    private lateinit var gallery: LinearLayout
-    private lateinit var drawing: PenCanvas
-    private lateinit var status: TextView
-    private lateinit var galleryStatus: TextView
-    private lateinit var grid: GridView
-    private lateinit var undo: Button
-    private lateinit var redo: Button
-    private lateinit var applySelection: Button
-    private lateinit var selectionModeButton: Button
-    private lateinit var selectionShapeButton: Button
-    private lateinit var transformSelection: Button
-    private lateinit var editorStrip: EditorStrip
-    private lateinit var editorWorkspace: FrameLayout
-    private var layerOverlay: FrameLayout? = null
-    private var layerOptionsOverlay: View? = null
+    internal val io = Executors.newSingleThreadExecutor()
+    internal val layerTiming = LayerTiming()
+    internal val layerFrames = LayerFrameProbe()
+    internal val openFrames = LayerFrameProbe()
+    internal var lastOpenTiming: ProjectOpenTiming? = null
+    internal var benchmark: StressBenchmark? = null
+    internal var layersReadyMs = 0L
+    internal val coldComposite by lazy { ColdCompositeFile(File(cacheDir, "creatiq-lower-cache.bin")) }
+    internal lateinit var store: ProjectStore
+    internal lateinit var editor: LinearLayout
+    internal lateinit var gallery: LinearLayout
+    internal lateinit var drawing: PenCanvas
+    internal lateinit var status: TextView
+    internal lateinit var galleryStatus: TextView
+    internal lateinit var grid: GridView
+    internal lateinit var undo: Button
+    internal lateinit var redo: Button
+    internal lateinit var applySelection: Button
+    internal lateinit var selectionModeButton: Button
+    internal lateinit var selectionShapeButton: Button
+    internal lateinit var transformSelection: Button
+    internal lateinit var editorStrip: EditorStrip
+    internal lateinit var editorWorkspace: FrameLayout
+    internal var layerOverlay: FrameLayout? = null
+    internal var layerOptionsOverlay: View? = null
     /** Folders folded in the layers panel (not saved). */
-    private val collapsedGroups = HashSet<Int>()
-    private val layerThumbnailWorker = Executors.newSingleThreadExecutor { task ->
+    internal val collapsedGroups = HashSet<Int>()
+    internal val layerThumbnailWorker = Executors.newSingleThreadExecutor { task ->
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             task.run()
         }, "Creatiq-layer-thumbnails")
     }
-    private class ThumbnailSession {
+    internal class ThumbnailSession {
         val cancelled = AtomicBoolean(false)
         val cache = LayerThumbnailCache<Bitmap>()
         var busy = false
     }
-    private var thumbnailSession: ThumbnailSession? = null
-    private var onLayerThumbnailReady: ((LayerThumbnailKey, Bitmap?) -> Unit)? = null
-    private lateinit var selectionScroll: HorizontalScrollView
-    private lateinit var rail: LinearLayout
-    private lateinit var sizeSlider: VerticalToolSlider
-    private lateinit var opacitySlider: VerticalToolSlider
-    private lateinit var railColor: EditorIcon
-    private var fillChip: TextView? = null
-    private lateinit var maskDone: Button
-    private var railShowing = true
-    private lateinit var copySelection: Button
-    private lateinit var selectionToolbar: LinearLayout
-    private lateinit var opacityToolbar: LinearLayout
-    private lateinit var layerOpacitySlider: SeekBar
-    private lateinit var applyOpacity: Button
-    private var editingOpacity = false
-    private var pendingBrushFile: ByteArray? = null
-    private var brushTip = BrushTip.INK
-    private var customBrush: NamedBrush? = null
-    private var customBrushes: List<NamedBrush> = emptyList()
-    private val brushLabel get() = customBrush?.name ?: brushTip.label
-    private var toolSettings = BrushSettings()
-    private var activeInk = ArtistColor.from(DEFAULT_INK)
-    private var previousInk = ArtistColor.from(Color.WHITE)
-    private var colorPanel: ArtistColorPanel? = null
-    private var colorTab = ColorTab.DISC
-    private var harmonyMode = ColorHarmony.COMPLEMENTARY
-    private lateinit var next: Button
-    private lateinit var previous: Button
-    private lateinit var newCanvas: Button
-    private lateinit var importSketch: Button
-    private lateinit var photo: Button
-    private lateinit var gallerySelect: Button
-    private lateinit var galleryOperations: Button
-    private lateinit var galleryNormalBar: LinearLayout
-    private lateinit var gallerySelectionBar: LinearLayout
-    private var selectingCards = false
-    private val selectedCards = linkedMapOf<String, Card>()
-    private var queuedPhoto: Uri? = null
-    private var activeProject: String? = null
-    private var persistedActiveLayer: Int? = null
-    private var hasEditor = false
-    private var dirty = false
+    internal var thumbnailSession: ThumbnailSession? = null
+    internal var onLayerThumbnailReady: ((LayerThumbnailKey, Bitmap?) -> Unit)? = null
+    internal lateinit var selectionScroll: HorizontalScrollView
+    internal lateinit var rail: LinearLayout
+    internal lateinit var sizeSlider: VerticalToolSlider
+    internal lateinit var opacitySlider: VerticalToolSlider
+    internal lateinit var railColor: EditorIcon
+    internal var fillChip: TextView? = null
+    internal lateinit var maskDone: Button
+    internal var railShowing = true
+    internal lateinit var copySelection: Button
+    internal lateinit var selectionToolbar: LinearLayout
+    internal lateinit var opacityToolbar: LinearLayout
+    internal lateinit var layerOpacitySlider: SeekBar
+    internal lateinit var applyOpacity: Button
+    internal var editingOpacity = false
+    internal var pendingBrushFile: ByteArray? = null
+    internal var brushTip = BrushTip.INK
+    internal var customBrush: NamedBrush? = null
+    internal var customBrushes: List<NamedBrush> = emptyList()
+    internal val brushLabel get() = customBrush?.name ?: brushTip.label
+    internal var toolSettings = BrushSettings()
+    internal var activeInk = ArtistColor.from(DEFAULT_INK)
+    internal var previousInk = ArtistColor.from(Color.WHITE)
+    internal var colorPanel: ArtistColorPanel? = null
+    internal var colorTab = ColorTab.DISC
+    internal var harmonyMode = ColorHarmony.COMPLEMENTARY
+    internal lateinit var next: Button
+    internal lateinit var previous: Button
+    internal lateinit var newCanvas: Button
+    internal lateinit var importSketch: Button
+    internal lateinit var photo: Button
+    internal lateinit var gallerySelect: Button
+    internal lateinit var galleryOperations: Button
+    internal lateinit var galleryNormalBar: LinearLayout
+    internal lateinit var gallerySelectionBar: LinearLayout
+    internal var selectingCards = false
+    internal val selectedCards = linkedMapOf<String, Card>()
+    internal var queuedPhoto: Uri? = null
+    internal var activeProject: String? = null
+    internal var persistedActiveLayer: Int? = null
+    internal var hasEditor = false
+    internal var dirty = false
     /** Counts edits, so an autosave knows whether the drawing changed while it was writing. */
-    private var editGeneration = 0L
-    private var autosaving = false
-    private var autosaveScheduled = false
-    private val autosaveHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val autosaveTask = Runnable { autosaveScheduled = false; runAutosave() }
-    private var busy = false
-    private var inGallery = true
-    private var page = 0
-    private var hasNext = false
-    private var preparedExport: File? = null
-    private var preparedPngTiming: PngPreparation? = null
-    private var pngProgress: AlertDialog? = null
-    private var pngStageLabel: TextView? = null
-    private var queuedImport: Uri? = null
+    internal var editGeneration = 0L
+    internal var autosaving = false
+    internal var autosaveScheduled = false
+    internal val autosaveHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    internal val autosaveTask = Runnable { autosaveScheduled = false; runAutosave() }
+    internal var busy = false
+    internal var inGallery = true
+    internal var page = 0
+    internal var hasNext = false
+    internal var preparedExport: File? = null
+    internal var preparedPngTiming: PngPreparation? = null
+    internal var pngProgress: AlertDialog? = null
+    internal var pngStageLabel: TextView? = null
+    internal var queuedImport: Uri? = null
 
-    private data class Card(val id: String, val title: String, val subtitle: String, val bitmap: Bitmap?)
-    private data class GalleryPage(val page: Int, val count: Int, val warning: Boolean, val cards: List<Card>)
+    internal data class Card(val id: String, val title: String, val subtitle: String, val bitmap: Bitmap?)
+    internal data class GalleryPage(val page: Int, val count: Int, val warning: Boolean, val cards: List<Card>)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -436,7 +436,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun bindEditorLayout() {
+    internal fun bindEditorLayout() {
         editor.setBackgroundColor(0xff202020.toInt())
         editorStrip = EditorStrip(this, ::onEditorTool)
         colorDragSource(editorStrip[EditorTool.COLOR])
@@ -535,7 +535,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun railButton(glyph: String, title: String, run: () -> Unit) = galleryButton(glyph, run).apply {
+    internal fun railButton(glyph: String, title: String, run: () -> Unit) = galleryButton(glyph, run).apply {
         setPadding(0, 0, 0, 0)
         textSize = 23f
         contentDescription = title
@@ -543,14 +543,14 @@ class MainActivity : Activity() {
         rail.addView(this, LinearLayout.LayoutParams(dp(44), dp(44)))
     }
 
-    private val saveToolSettings = Runnable {
+    internal val saveToolSettings = Runnable {
         getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
             .putInt("brushPx", toolSettings.diameter)
             .putInt("brushOpacity", toolSettings.opacity)
             .putInt("eraserPx", toolSettings.eraserDiameter).apply()
     }
 
-    private fun setupRailSlider(bar: SeekBar, size: Boolean) {
+    internal fun setupRailSlider(bar: SeekBar, size: Boolean) {
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(view: SeekBar) { drawing.completeCurrentStroke() }
             override fun onStopTrackingTouch(view: SeekBar) {
@@ -575,14 +575,14 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun editorColor() = when (drawing.maskShade) {
+    internal fun editorColor() = when (drawing.maskShade) {
         MaskShade.BLACK -> Color.BLACK
         MaskShade.GRAY -> 0xff808080.toInt()
         MaskShade.WHITE -> Color.WHITE
         null -> activeInk.argb
     }
 
-    private fun leaveEditorMask() {
+    internal fun leaveEditorMask() {
         drawing.leaveMask()
         drawing.setTool(false, activeInk.argb)
         status.text = "Drawing on artwork"
@@ -590,7 +590,7 @@ class MainActivity : Activity() {
     }
 
     /** Drag the current color out of [view] onto the canvas to fill an area (ColorDrop). A tap still opens colors. */
-    private fun colorDragSource(view: View) {
+    internal fun colorDragSource(view: View) {
         var downX = 0f
         var downY = 0f
         var dragging = false
@@ -624,7 +624,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun onEditorTool(action: EditorTool) {
+    internal fun onEditorTool(action: EditorTool) {
         if (busy) return
         if (action != EditorTool.COLOR && action != EditorTool.SIZE_OPACITY) drawing.exitFillMode()
         if (action != EditorTool.ADJUSTMENTS && action != EditorTool.SIZE_OPACITY && adjustDock != null) closeAdjustDock(apply = true)
@@ -674,669 +674,19 @@ class MainActivity : Activity() {
     }
 
     // ---- Adjustments dock (bottom): choose a tool, tune it above the dock, Apply or Cancel. ----
-    private var adjustDock: View? = null
-    private var adjustControls: View? = null
-    private val adjustTiles = ArrayList<AdjustTile>()
-    private var adjustMain: SeekBar? = null
+    internal var adjustDock: View? = null
+    internal var adjustControls: View? = null
+    internal val adjustTiles = ArrayList<AdjustTile>()
+    internal var adjustMain: SeekBar? = null
 
-    private fun showAdjustDock() {
-        if (adjustDock != null) return
-        closeLayersPanel()
-        colorPanel?.close()
-        drawing.exitFillMode()
-        val scroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            isFillViewport = true
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        adjustTiles.clear()
-        for (kind in AdjustKind.entries) {
-            val tile = AdjustTile(this, kind).apply { setOnClickListener { chooseAdjust(kind) } }
-            adjustTiles += tile
-            row.addView(tile, LinearLayout.LayoutParams(dp(74), dp(74)))
-        }
-        scroller.addView(row)
-        val dock = FrameLayout(this).apply {
-            background = galleryShape(0xf0161a20.toInt(), 30, 0xff2c333d.toInt())
-            elevation = dp(10).toFloat()
-            addView(scroller, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
-            isClickable = true
-        }
-        editorWorkspace.addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
-        })
-        adjustDock = dock
-        drawing.smudgeStatus = { message -> status.text = message }
-        drawing.adjustEnded = {
-            adjustControls?.let { editorWorkspace.removeView(it) }
-            adjustControls = null
-            adjustMain = null
-            adjustTiles.forEach { it.isSelected = false; it.invalidate() }
-        }
-        drawing.adjustDragged = { fraction ->
-            adjustMain?.let { it.progress = (it.progress + fraction * it.max).roundToInt().coerceIn(0, it.max) }
-        }
-        status.text = "Adjustments · choose a tool"
-        refreshButtons()
-    }
-
-    private fun closeAdjustDock(apply: Boolean) {
-        val finish = {
-            adjustControls?.let { editorWorkspace.removeView(it) }
-            adjustControls = null
-            adjustMain = null
-            adjustDock?.let { editorWorkspace.removeView(it) }
-            adjustDock = null
-            refreshButtons()
-        }
-        if (apply && drawing.adjusting) applyAdjust { finish() } else { drawing.cancelAdjust(); finish() }
-    }
-
-    private fun applyAdjust(then: () -> Unit = {}) {
-        if (!drawing.adjusting) return then()
-        status.text = "Applying…"
-        drawing.applyAdjust { message ->
-            if (message.isNotEmpty()) status.text = message
-            adjustControls?.let { editorWorkspace.removeView(it) }
-            adjustControls = null
-            adjustMain = null
-            adjustTiles.forEach { it.isSelected = false; it.invalidate() }
-            refreshButtons()
-            then()
-        }
-    }
-
-    private fun chooseAdjust(kind: AdjustKind) {
-        if (drawing.adjustBusy) return
-        if (drawing.adjusting) drawing.cancelAdjust()
-        drawing.beginAdjust(kind)?.let { reason ->
-            Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
-            return
-        }
-        adjustTiles.forEach { it.isSelected = it.kind == kind; it.invalidate() }
-        adjustControls?.let { editorWorkspace.removeView(it) }
-        val panel = column().apply {
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = galleryShape(0xf0161a20.toInt(), 22, 0xff2c333d.toInt())
-            elevation = dp(10).toFloat()
-            isClickable = true
-        }
-        val sliders = ArrayList<Pair<SeekBar, Int>>()
-        var curvesReset: (() -> Unit)? = null
-        drawing.adjustDraggedFrom = { _, _ -> }
-        drawing.adjustDragDoc = { _, _, _, _ -> }
-        drawing.adjustTapped = { _, _ -> }
-        fun slider(name: String, min: Int, max: Int, suffix: String, changed: () -> Unit): SeekBar {
-            val title = label("$name · 0$suffix").apply { textSize = 12f }
-            panel.addView(title)
-            val bar = SeekBar(this).apply {
-                this.max = max - min
-                progress = -min
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onStartTrackingTouch(b: SeekBar) { adjustMain = b }
-                    override fun onStopTrackingTouch(b: SeekBar) = Unit
-                    override fun onProgressChanged(b: SeekBar, value: Int, fromUser: Boolean) {
-                        title.text = "$name · ${value + min}$suffix"
-                        status.text = "${kind.label} · $name ${value + min}$suffix"
-                        changed()
-                    }
-                })
-            }
-            sliders += bar to min
-            panel.addView(bar, LinearLayout.LayoutParams(-1, dp(36)))
-            return bar
-        }
-        when (kind) {
-            AdjustKind.HSL -> {
-                lateinit var hue: SeekBar
-                lateinit var sat: SeekBar
-                lateinit var bright: SeekBar
-                val update = {
-                    drawing.setAdjust(AdjustParams(kind, hue = (hue.progress - 180).toFloat(),
-                        saturation = (sat.progress - 100).toFloat(), brightness = (bright.progress - 100).toFloat()))
-                }
-                hue = slider("Hue", -180, 180, "°") { update() }
-                sat = slider("Saturation", -100, 100, "%") { update() }
-                bright = slider("Brightness", -100, 100, "%") { update() }
-                adjustMain = hue
-            }
-            AdjustKind.BLUR -> {
-                lateinit var amount: SeekBar
-                amount = slider("Gaussian Blur", 0, 100, "%") { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat())) }
-                adjustMain = amount
-            }
-            AdjustKind.SHARPEN -> {
-                lateinit var amount: SeekBar
-                amount = slider("Sharpen", 0, 100, "%") { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat())) }
-                adjustMain = amount
-            }
-            AdjustKind.BALANCE -> {
-                val values = FloatArray(9)
-                var range = 1
-                var loading = false
-                lateinit var cr: SeekBar
-                lateinit var mg: SeekBar
-                lateinit var yb: SeekBar
-                val update = {
-                    if (!loading) {
-                        values[range * 3] = (cr.progress - 100).toFloat()
-                        values[range * 3 + 1] = (mg.progress - 100).toFloat()
-                        values[range * 3 + 2] = (yb.progress - 100).toFloat()
-                        drawing.setAdjust(AdjustParams(kind, balance = values.copyOf()))
-                    }
-                }
-                val tabs = row()
-                val tabButtons = ArrayList<Button>()
-                for ((i, name) in listOf("Shadows", "Midtones", "Highlights").withIndex()) {
-                    tabButtons += button(tabs, name) {
-                        range = i
-                        loading = true
-                        cr.progress = values[i * 3].toInt() + 100
-                        mg.progress = values[i * 3 + 1].toInt() + 100
-                        yb.progress = values[i * 3 + 2].toInt() + 100
-                        loading = false
-                        tabButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
-                    }.also { it.alpha = if (i == 1) 1f else .55f }
-                }
-                panel.addView(tabs)
-                cr = slider("Cyan ↔ Red", -100, 100, "") { update() }
-                mg = slider("Magenta ↔ Green", -100, 100, "") { update() }
-                yb = slider("Yellow ↔ Blue", -100, 100, "") { update() }
-                curvesReset = {
-                    values.fill(0f)
-                    drawing.setAdjust(AdjustParams(kind, balance = values.copyOf()))
-                }
-                adjustMain = cr
-            }
-            AdjustKind.GRADIENT -> {
-                lateinit var bar: GradientBar
-                lateinit var strength: SeekBar
-                val update = { drawing.setAdjust(AdjustParams(kind, amount = strength.progress.toFloat(), gradient = bar.table())) }
-                bar = GradientBar(this) { update() }
-                val first = GRADIENT_PRESETS.first()
-                bar.set(first.second, first.third)
-                val presets = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                for ((name, positions, colors) in GRADIENT_PRESETS) {
-                    presets.addView(galleryButton(name) {
-                        bar.set(positions, colors)
-                        update()
-                    }.apply {
-                        textSize = 12f
-                        setPadding(dp(12), 0, dp(12), 0)
-                        background = gallerySurface(0xff2a313b.toInt(), 10)
-                    }, LinearLayout.LayoutParams(-2, dp(36)).apply { rightMargin = dp(6) })
-                }
-                panel.addView(HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
-                    addView(presets)
-                })
-                panel.addView(bar, LinearLayout.LayoutParams(-1, dp(64)).apply { topMargin = dp(6) })
-                val colorRow = row()
-                button(colorRow, "Use brush color for the stop") { bar.setSelectedColor(activeInk.argb) }
-                panel.addView(colorRow)
-                strength = slider("Strength", 0, 100, "%") { update() }
-                strength.progress = 100
-                curvesReset = { bar.set(first.second, first.third); strength.progress = 100; update() }
-                adjustMain = strength
-            }
-            AdjustKind.MOTION -> {
-                lateinit var amount: SeekBar
-                lateinit var angle: SeekBar
-                val update = { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), angle = angle.progress.toFloat())) }
-                amount = slider("Motion Blur", 0, 100, "%") { update() }
-                angle = slider("Direction", 0, 180, "°") { update() }
-                drawing.adjustDraggedFrom = { dx, dy ->
-                    val length = kotlin.math.hypot(dx, dy)
-                    if (length > dp(16)) {
-                        var deg = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble()).toFloat()
-                        if (deg < 0) deg += 180f
-                        if (deg >= 180f) deg -= 180f
-                        angle.progress = deg.roundToInt()
-                        amount.progress = (length / editorWorkspace.width.coerceAtLeast(1) * 160f).roundToInt().coerceIn(0, 100)
-                    }
-                }
-                adjustMain = null
-            }
-            AdjustKind.PERSPECTIVE -> {
-                lateinit var amount: SeekBar
-                var cx = .5f
-                var cy = .5f
-                val update = { drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), centerX = cx, centerY = cy)) }
-                amount = slider("Perspective Blur", 0, 100, "%") { update() }
-                drawing.adjustTapped = { fx, fy -> cx = fx; cy = fy; update() }
-                update()
-                adjustMain = amount
-            }
-            AdjustKind.NOISE, AdjustKind.BLOOM, AdjustKind.GLITCH, AdjustKind.HALFTONE, AdjustKind.CHROMATIC -> {
-                var mode = 0
-                var seed = 1
-                var cx = .5f
-                var cy = .5f
-                var angle = 0f
-                lateinit var amount: SeekBar
-                var e1: SeekBar? = null
-                var e2: SeekBar? = null
-                var e3: SeekBar? = null
-                val update = {
-                    drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), mode = mode, seed = seed,
-                        p1 = (e1?.progress ?: 50).toFloat(), p2 = (e2?.progress ?: 50).toFloat(), p3 = (e3?.progress ?: 50).toFloat(),
-                        centerX = cx, centerY = cy, angle = angle))
-                }
-                val modes = when (kind) {
-                    AdjustKind.NOISE -> listOf("Clouds", "Billows", "Ridges")
-                    AdjustKind.GLITCH -> listOf("Artifact", "Wave", "Signal", "Diverge")
-                    AdjustKind.HALFTONE -> listOf("Full Color", "Screen Print", "Newspaper")
-                    AdjustKind.CHROMATIC -> listOf("Perspective", "Displace")
-                    else -> emptyList()
-                }
-                if (modes.isNotEmpty()) {
-                    val tabs = row()
-                    val tabButtons = ArrayList<Button>()
-                    for ((i, name) in modes.withIndex()) {
-                        tabButtons += button(tabs, name) {
-                            mode = i
-                            tabButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
-                            update()
-                        }.also { it.alpha = if (i == 0) 1f else .55f }
-                    }
-                    panel.addView(tabs)
-                }
-                val title = when (kind) {
-                    AdjustKind.NOISE -> "Noise"; AdjustKind.BLOOM -> "Bloom"; AdjustKind.GLITCH -> "Glitch"
-                    AdjustKind.HALFTONE -> "Halftone"; else -> "Chromatic Aberration"
-                }
-                amount = slider(title, 0, 100, "%") { update() }
-                fun extra(name: String, start: Int) = slider(name, 0, 100, "%") { update() }.also { it.progress = start }
-                when (kind) {
-                    AdjustKind.NOISE -> { e1 = extra("Scale", 40); e2 = extra("Octaves", 50) }
-                    AdjustKind.BLOOM -> { e1 = extra("Transition", 55); e2 = extra("Size", 40); e3 = extra("Burn", 20) }
-                    AdjustKind.GLITCH -> e1 = extra("Block size", 40)
-                    AdjustKind.HALFTONE -> e1 = extra("Dot size", 35)
-                    else -> {
-                        lateinit var dir: SeekBar
-                        dir = slider("Direction (Displace)", 0, 360, "°") { angle = dir.progress.toFloat(); update() }
-                        drawing.adjustTapped = { fx, fy -> cx = fx; cy = fy; update() }
-                    }
-                }
-                if (kind == AdjustKind.NOISE || kind == AdjustKind.GLITCH) {
-                    val shuffle = row()
-                    button(shuffle, "Shuffle") { seed = (seed * 1103515245 + 12345) and 0x7fffffff; update() }
-                    panel.addView(shuffle)
-                }
-                curvesReset = { mode = 0; seed = 1; cx = .5f; cy = .5f; angle = 0f; update() }
-                adjustMain = amount
-            }
-            AdjustKind.CLONE -> { adjustMain = null; curvesReset = { drawing.clearPencil() } }
-            AdjustKind.FILL -> {
-                var type = 0
-                var place = 0
-                var toTransparent = true
-                var swapped = false
-                var from = floatArrayOf(.5f, .2f, .5f, .8f)
-                lateinit var amount: SeekBar
-                val update = {
-                    val a = activeInk.argb
-                    val b = if (toTransparent) a and 0x00ffffff else previousInk.argb
-                    drawing.setAdjust(AdjustParams(kind, amount = amount.progress.toFloat(), mode = type, p1 = place.toFloat(),
-                        fill = from.copyOf(), colorA = if (swapped) b else a, colorB = if (swapped) a else b))
-                }
-                fun tabs(names: List<String>, pick: (Int) -> Unit) {
-                    val strip = row()
-                    val buttons = ArrayList<Button>()
-                    for ((i, name) in names.withIndex()) {
-                        buttons += button(strip, name) {
-                            pick(i)
-                            buttons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
-                            update()
-                        }.also { it.alpha = if (i == 0) 1f else .55f }
-                    }
-                    panel.addView(strip)
-                }
-                tabs(listOf("Linear", "Radial")) { type = it }
-                tabs(listOf("Over", "On paint", "Behind")) { place = it }
-                tabs(listOf("Color → clear", "Color → previous")) { toTransparent = it == 0 }
-                val swapRow = row()
-                button(swapRow, "Swap ends") { swapped = !swapped; update() }
-                panel.addView(swapRow)
-                amount = slider("Opacity", 0, 100, "%") { update() }
-                amount.progress = 100
-                drawing.adjustDragDoc = { x0, y0, x1, y1 -> from = floatArrayOf(x0, y0, x1, y1); update() }
-                curvesReset = { from = floatArrayOf(.5f, .2f, .5f, .8f); swapped = false; update() }
-                update()
-                adjustMain = null
-            }
-            AdjustKind.LIQUIFY -> {
-                var mode = LiquifyMode.PUSH
-                lateinit var size: SeekBar
-                lateinit var pressure: SeekBar
-                val update = { drawing.setLiquify(mode, size.progress.toFloat(), pressure.progress.toFloat()) }
-                val tabButtons = ArrayList<Button>()
-                for (rowModes in LiquifyMode.entries.chunked(3)) {
-                    val tabs = row()
-                    for (m in rowModes) {
-                        tabButtons += button(tabs, m.label) {
-                            mode = m
-                            tabButtons.forEachIndexed { j, b -> b.alpha = if (LiquifyMode.entries[j] == m) 1f else .55f }
-                            update()
-                        }.also { it.alpha = if (m == LiquifyMode.PUSH) 1f else .55f }
-                    }
-                    panel.addView(tabs)
-                }
-                size = slider("Size", 0, 100, "%") { update() }
-                pressure = slider("Pressure", 0, 100, "%") { update() }
-                size.progress = 40
-                pressure.progress = 50
-                curvesReset = { drawing.resetLiquify() }
-                adjustMain = null
-            }
-            AdjustKind.CURVES -> {
-                lateinit var editor: CurvesEditor
-                editor = CurvesEditor(this) {
-                    drawing.setAdjust(AdjustParams(kind, lut = curvesLut(editor.channels[0], editor.channels[1],
-                        editor.channels[2], editor.channels[3])))
-                }
-                editor.histogram = drawing.adjustHistogram()
-                val tabs = row()
-                val names = listOf("Gamma", "Red", "Green", "Blue")
-                val tabButtons = ArrayList<Button>()
-                for ((i, name) in names.withIndex()) {
-                    tabButtons += button(tabs, name) {
-                        editor.channel = i
-                        tabButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
-                    }.also { it.alpha = if (i == 0) 1f else .55f }
-                }
-                panel.addView(tabs)
-                panel.addView(editor, LinearLayout.LayoutParams(-1, dp(210)))
-                curvesReset = { editor.reset(); drawing.setAdjust(AdjustParams(kind)) }
-                adjustMain = null
-            }
-        }
-        if (kind != AdjustKind.LIQUIFY) {
-            // Layer: the whole layer. Pencil: paint where the adjustment applies.
-            val modeRow = row()
-            val pencilRow = row().apply { visibility = View.GONE }
-            val brushTitle = label("Pencil size · 35%").apply { textSize = 12f; visibility = View.GONE }
-            val brush = SeekBar(this).apply {
-                max = 100
-                progress = 35
-                visibility = View.GONE
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onStartTrackingTouch(b: SeekBar) = Unit
-                    override fun onStopTrackingTouch(b: SeekBar) = Unit
-                    override fun onProgressChanged(b: SeekBar, value: Int, fromUser: Boolean) {
-                        brushTitle.text = "Pencil size · $value%"
-                        drawing.setPencilSize(value.toFloat())
-                    }
-                })
-            }
-            drawing.setPencilSize(35f)
-            lateinit var layerButton: Button
-            lateinit var pencilButton: Button
-            fun pick(pencil: Boolean) {
-                drawing.setAdjustPencil(pencil)
-                layerButton.alpha = if (pencil) .55f else 1f
-                pencilButton.alpha = if (pencil) 1f else .55f
-                val shown = if (pencil) View.VISIBLE else View.GONE
-                pencilRow.visibility = shown; brushTitle.visibility = shown; brush.visibility = shown
-                status.text = if (pencil) "${kind.label} · Pencil: paint where it applies" else "${kind.label} · whole layer"
-            }
-            layerButton = button(modeRow, "Layer") { pick(false) }
-            pencilButton = button(modeRow, "Pencil") { pick(true) }.also { it.alpha = .55f }
-            button(pencilRow, "Clear painting") { drawing.clearPencil() }
-            if (kind == AdjustKind.CLONE) {
-                // Clone is always painted: no Layer/Pencil choice.
-                brushTitle.text = "Brush size · 35%"
-                pencilRow.visibility = View.VISIBLE; brushTitle.visibility = View.VISIBLE; brush.visibility = View.VISIBLE
-                panel.addView(brushTitle, 0)
-                panel.addView(brush, 1, LinearLayout.LayoutParams(-1, dp(36)))
-                panel.addView(pencilRow, 2)
-                drawing.cloneNewSource = { x, y ->
-                    status.text = "Applying the clone, then the new source…"
-                    applyAdjust {
-                        if (adjustDock != null) {
-                            chooseAdjust(AdjustKind.CLONE)
-                            drawing.setCloneSource(x, y)
-                        }
-                    }
-                }
-            } else {
-                panel.addView(modeRow, 0)
-                panel.addView(brushTitle, 1)
-                panel.addView(brush, 2, LinearLayout.LayoutParams(-1, dp(36)))
-                panel.addView(pencilRow, 3)
-            }
-        }
-        val buttons = row()
-        button(buttons, "Reset") {
-            sliders.forEach { (bar, min) -> bar.progress = -min }
-            curvesReset?.invoke()
-        }
-        button(buttons, "Cancel") {
-            drawing.cancelAdjust()
-            adjustControls?.let { editorWorkspace.removeView(it) }
-            adjustControls = null
-            adjustMain = null
-            adjustTiles.forEach { it.isSelected = false; it.invalidate() }
-            status.text = "${kind.label} cancelled"
-        }
-        button(buttons, "Apply") { applyAdjust() }
-        panel.addView(buttons)
-        panel.addView(label(when (kind) {
-            AdjustKind.CURVES -> "Touch the curve to add a point · drag a point out to remove it · hold the canvas to compare"
-            AdjustKind.MOTION -> "Drag across the canvas: the direction sets the angle, the length the amount · hold to compare"
-            AdjustKind.PERSPECTIVE -> "Tap the canvas to place the focal point · slide to change the amount · hold to compare"
-            AdjustKind.GRADIENT -> "Tap the bar to add a stop · drag a stop down to remove it · hold the canvas to compare"
-            AdjustKind.CHROMATIC -> "Perspective: tap the canvas to place the focal point · slide to change the amount · hold to compare"
-            AdjustKind.LIQUIFY -> "Paint on the canvas with the pen or a finger · two fingers move the canvas · Reset undoes the warp"
-            AdjustKind.CLONE -> "Tap (or hold) to set the source, then paint elsewhere to copy it · hold again for a new source"
-            AdjustKind.FILL -> "Drag on the canvas from where the color starts to where it ends · hold to compare"
-            AdjustKind.HSL -> "Slide across the canvas to change the last slider · hold to compare"
-            else -> "Slide across the canvas to change the amount · hold to compare"
-        }).apply {
-            textSize = 11f
-            setTextColor(0xff9aa4b2.toInt())
-        })
-        editorWorkspace.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10) + dp(86) + dp(8)
-        })
-        adjustControls = panel
-        status.text = "${kind.label} · ${drawing.layerState.layer.name}"
-    }
-
-    private fun chooseSelectionShape(forTransform: Boolean = false) {
-        AlertDialog.Builder(this)
-            .setTitle(if (forTransform) "Select an area to transform" else "Selection")
-            .setItems(arrayOf("Rectangle", "Lasso")) { _, index ->
-                if (!drawing.startSelection(SelectionShape.entries[index])) {
-                    status.text = "Select a visible layer with artwork"
-                }
-            }.setNegativeButton("Cancel", null).show()
-    }
-
-    private fun showEditorActions() {
-        val actions = mutableListOf<Pair<String, () -> Unit>>()
-        actions += "Save to Gallery" to { saveSketch() }
-        actions += "Import Creatiq project" to { pickGalleryFile(false) }
-        actions += "New canvas from photo" to { pickGalleryFile(true) }
-        actions += "Export…" to { chooseExport() }
-        actions += "Fit canvas" to { drawing.fitCanvas(); status.text = "Canvas fitted to screen" }
-        actions += "Stress benchmark (4K)…" to { confirmStressBenchmark() }
-        actions += "Brush benchmark (4K)…" to {
-            replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
-        }
-        actions += "Add text…" to { showTextTool() }
-        actions += "Symmetry: ${drawing.symmetry.label}…" to { chooseSymmetry() }
-        actions += "QuickShape: " + (if (drawing.quickShape) "On" else "Off") + "…" to { showQuickShapeSettings() }
-        actions += "Brush & eraser settings" to { showBrushSettings() }
-        if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) {
-            actions += "Clear active layer…" to {
-                AlertDialog.Builder(this).setTitle("Clear this layer?")
-                    .setMessage("The other layers stay as they are. You can undo this change.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Clear") { _, _ -> drawing.clearDrawing() }.show()
-            }
-        }
-        AlertDialog.Builder(this).setTitle("Actions").setItems(actions.map { it.first }.toTypedArray()) { _, index ->
-            actions[index].second()
-        }.setNegativeButton("Close", null).show()
-    }
-
-    private fun showQuickShapeSettings() {
-        val section = column().apply { setPadding(dp(20), dp(8), dp(20), dp(4)) }
-        val toggle = android.widget.Switch(this).apply {
-            text = "Hold at the end of a stroke to snap a shape"
-            isChecked = drawing.quickShape
-        }
-        section.addView(toggle)
-        val delayText = label("")
-        section.addView(delayText.apply { setPadding(0, dp(14), 0, 0) })
-        fun showDelay(ms: Int) { delayText.text = String.format(Locale.US, "Hold time · %.2f s", ms / 1000f) }
-        val delay = SeekBar(this).apply {
-            max = (1500 - 300) / 50
-            progress = ((drawing.quickShapeDelayMs - 300) / 50).toInt()
-            contentDescription = "Hold time"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(b: SeekBar?, value: Int, fromUser: Boolean) = showDelay(300 + value * 50)
-                override fun onStartTrackingTouch(b: SeekBar?) = Unit
-                override fun onStopTrackingTouch(b: SeekBar?) = Unit
-            })
-        }
-        showDelay(drawing.quickShapeDelayMs.toInt())
-        section.addView(delay)
-        section.addView(label("While still holding: drag to resize and turn the shape. Put another finger down for a " +
-            "perfect circle, square or equal triangle, and 15° steps.").apply {
-            textSize = 12f
-            setTextColor(0xff8c96a3.toInt())
-            setPadding(0, dp(10), 0, 0)
-        })
-        AlertDialog.Builder(this).setTitle("QuickShape").setView(section)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Done") { _, _ ->
-                drawing.quickShape = toggle.isChecked
-                drawing.quickShapeDelayMs = 300L + delay.progress * 50L
-                getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
-                    .putBoolean("quickShape", drawing.quickShape)
-                    .putInt("quickShapeDelay", drawing.quickShapeDelayMs.toInt()).apply()
-                status.text = if (drawing.quickShape) "QuickShape on · hold ${"%.2f".format(Locale.US, drawing.quickShapeDelayMs / 1000f)} s"
-                    else "QuickShape off"
-            }.show()
-    }
-
-    private fun showTextTool() {
-        val fonts = listOf(
-            "Sans" to android.graphics.Typeface.SANS_SERIF, "Serif" to android.graphics.Typeface.SERIF,
-            "Mono" to android.graphics.Typeface.MONOSPACE,
-            "Condensed" to android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL),
-            "Light" to android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL),
-            "Black" to android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL),
-            "Casual" to android.graphics.Typeface.create("casual", android.graphics.Typeface.NORMAL),
-            "Cursive" to android.graphics.Typeface.create("cursive", android.graphics.Typeface.NORMAL),
-            "Small caps" to android.graphics.Typeface.create("sans-serif-smallcaps", android.graphics.Typeface.NORMAL))
-        var font = 0
-        var bold = false
-        var italic = false
-        var align = 1
-        val section = column().apply { setPadding(dp(18), dp(6), dp(18), dp(4)) }
-        val input = EditText(this).apply {
-            hint = "Your text"
-            setText("")
-            minLines = 2
-            textSize = 24f
-            setTextColor(activeInk.argb or 0xff000000.toInt())
-            setBackgroundColor(0xff2a2f36.toInt())
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        fun style() {
-            val s = (if (bold) android.graphics.Typeface.BOLD else 0) or (if (italic) android.graphics.Typeface.ITALIC else 0)
-            input.typeface = android.graphics.Typeface.create(fonts[font].second, s)
-            input.gravity = when (align) { 0 -> Gravity.START; 2 -> Gravity.END; else -> Gravity.CENTER_HORIZONTAL } or Gravity.TOP
-        }
-        section.addView(input)
-        val fontRow = row()
-        val fontButtons = ArrayList<Button>()
-        for ((i, f) in fonts.withIndex()) fontButtons += button(fontRow, f.first) {
-            font = i
-            fontButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
-            style()
-        }.also { it.typeface = f.second; it.isAllCaps = false; it.alpha = if (i == 0) 1f else .55f }
-        section.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fontRow) })
-        val styleRow = row()
-        lateinit var boldButton: Button
-        lateinit var italicButton: Button
-        boldButton = button(styleRow, "Bold") { bold = !bold; boldButton.alpha = if (bold) 1f else .55f; style() }.also { it.alpha = .55f }
-        italicButton = button(styleRow, "Italic") { italic = !italic; italicButton.alpha = if (italic) 1f else .55f; style() }.also { it.alpha = .55f }
-        val alignButtons = ArrayList<Button>()
-        for ((i, name) in listOf("Left", "Center", "Right").withIndex()) alignButtons += button(styleRow, name) {
-            align = i
-            alignButtons.forEachIndexed { j, b -> b.alpha = if (j == i) 1f else .55f }
-            style()
-        }.also { it.alpha = if (i == 1) 1f else .55f }
-        section.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(styleRow) })
-        val sizeText = label("")
-        section.addView(sizeText)
-        val size = SeekBar(this).apply {
-            max = 290
-            progress = 50
-            contentDescription = "Text size"
-        }
-        fun showSize() { sizeText.text = String.format(Locale.US, "Size · %.1f%% of the canvas height", (10 + size.progress) / 10f) }
-        size.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) = showSize()
-            override fun onStartTrackingTouch(b: SeekBar?) = Unit
-            override fun onStopTrackingTouch(b: SeekBar?) = Unit
-        })
-        showSize()
-        section.addView(size)
-        section.addView(label("Uses the brush color. The text becomes a new layer; move or scale it with Transform.").apply {
-            textSize = 11f
-            setTextColor(0xff8c96a3.toInt())
-        })
-        style()
-        val dialog = AlertDialog.Builder(this).setTitle("Add text").setView(ScrollView(this).apply { addView(section) })
-            .setNegativeButton("Cancel", null).setPositiveButton("Add", null).create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val text = input.text.toString().trimEnd()
-            if (text.isBlank()) { input.error = "Type some text"; return@setOnClickListener }
-            val s = (if (bold) android.graphics.Typeface.BOLD else 0) or (if (italic) android.graphics.Typeface.ITALIC else 0)
-            val alignment = when (align) {
-                0 -> android.text.Layout.Alignment.ALIGN_NORMAL
-                2 -> android.text.Layout.Alignment.ALIGN_OPPOSITE
-                else -> android.text.Layout.Alignment.ALIGN_CENTER
-            }
-            dialog.dismiss()
-            status.text = "Adding text…"
-            drawing.addTextLayer(text, android.graphics.Typeface.create(fonts[font].second, s), (10 + size.progress) / 1000f,
-                activeInk.argb or 0xff000000.toInt(), alignment) { message ->
-                status.text = message
-                refreshButtons()
-            }
-        }
-    }
-
-    private fun chooseSymmetry() {
-        val modes = Symmetry.entries
-        AlertDialog.Builder(this).setTitle("Symmetry")
-            .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(drawing.symmetry)) { dialog, which ->
-                drawing.symmetry = modes[which]
-                status.text = if (modes[which] == Symmetry.OFF) "Symmetry off"
-                    else "Symmetry: ${modes[which].label} · strokes repeat around the canvas centre"
-                dialog.dismiss()
-            }.setNegativeButton("Close", null).show()
-    }
-
-    private fun closeLayerOptions(): Boolean {
+    internal fun closeLayerOptions(): Boolean {
         val options = layerOptionsOverlay ?: return false
         layerOverlay?.removeView(options)
         layerOptionsOverlay = null
         return true
     }
 
-    private fun closeLayersPanel() {
+    internal fun closeLayersPanel() {
         val layerPanel = layerOverlay ?: return
         closeLayerOptions()
         layerOverlay = null
@@ -1346,14 +696,14 @@ class MainActivity : Activity() {
         editorStrip[EditorTool.LAYERS].invalidate()
     }
 
-    private fun resetLayerThumbnails() {
+    internal fun resetLayerThumbnails() {
         closeLayersPanel()
         thumbnailSession?.cancelled?.set(true)
         thumbnailSession?.cache?.clear()
         thumbnailSession = null
     }
 
-    private fun queueLayerThumbnails(width: Float, height: Float) {
+    internal fun queueLayerThumbnails(width: Float, height: Float) {
         val session = thumbnailSession ?: return
         if (session.busy || layerOverlay == null) return
         val requests = session.cache.missing(drawing.layerState.layers.asReversed())
@@ -1384,7 +734,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showLayers() {
+    internal fun showLayers() {
         if (layerOverlay != null) { closeLayersPanel(); return }
         val doc = drawing.snapshot() ?: return
         val workspaceWidth = editorWorkspace.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
@@ -2326,223 +1676,11 @@ class MainActivity : Activity() {
         scrollToActive()
     }
 
-    private fun confirmStressBenchmark() {
-        val counts = intArrayOf(16, 32, 48, 64, 96)
-        val sparse = booleanArrayOf(false, false, false, false, true)
-        AlertDialog.Builder(this).setTitle("Stress benchmark · 3840×2160")
-            .setItems(counts.indices.map { "${counts[it]} layers" + if (sparse[it]) " · patches, like real artwork" else "" }
-                .toTypedArray()) { _, which ->
-                replaceDraft("Replace the current canvas?") { runStressBenchmark(counts[which], sparse[which]) }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-        Toast.makeText(this, "Opens a generated project, then selects, hides and shows every layer. " +
-            "Don't touch the screen while it runs.", Toast.LENGTH_LONG).show()
-    }
-
-    private fun runStressBenchmark(count: Int, sparse: Boolean = false) {
-        if (busy) return
-        closeLayersPanel()
-        colorPanel?.close()
-        layerFrames.cancel()
-        layerTiming.clear()
-        openFrames.cancel()
-        lastOpenTiming = null
-        val memoryBefore = BenchmarkReport.memory(this)
-        drawing.bakingPaused = true
-        val sketch = stressProject(count, sparse)
-        val openStart = SystemClock.elapsedRealtimeNanos()
-        val opened = drawing.openSketch(sketch, measurePhases = true)
-        val openNs = SystemClock.elapsedRealtimeNanos() - openStart
-        activeProject = null
-        persistedActiveLayer = null
-        dirty = false
-        showEditor("Stress benchmark running…")
-        setBusy(true)
-        val n = sketch.layers.size
-        val home = sketch.active
-        val steps = ArrayList<BenchmarkStep>()
-        fun select(group: String, i: Int) =
-            steps.add(BenchmarkStep(group, "$group → ${sketch.layers[i].name}") { drawing.selectLayer(i) })
-        for (i in 0 until n) select("Select up", i)
-        for (i in n - 2 downTo 0) select("Select down", i)
-        for (k in 0 until n / 2) { select("Select jump", n - 1 - k); select("Select jump", k) }
-        select("Select jump", home)
-        for (i in 0 until n) {
-            if (i == home) continue
-            val name = sketch.layers[i].name
-            steps.add(BenchmarkStep("Hide", "Hide $name") { drawing.toggleLayer(i) })
-            steps.add(BenchmarkStep("Show", "Show $name") { drawing.toggleLayer(i) })
-        }
-        // Pan and zoom like a gesture: measures plain frames with nothing changing in the layers.
-        for (k in 0 until 60) {
-            val dx = if ((k / 15) % 2 == 0) 24f else -24f
-            val zoom = if (k % 30 < 15) 1.01f else 1f / 1.01f
-            steps.add(BenchmarkStep("Pan/zoom", "Pan/zoom $k") { drawing.benchmarkNudge(dx, zoom); null })
-        }
-        // Keep the screen on: a long run used to end when the phone turned the screen off.
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val title = "4K · $n layers" + if (sparse) " (patches)" else ""
-        fun report(results: List<StressBenchmark.Result>, note: String) = BenchmarkReport.build(this, title + note,
-            openNs, opened.phases, results,
-            "Layers ready (background, parallel): $layersReadyMs ms after open\n" +
-                "Layer limit for this canvas on this device: ${drawing.layerLimit}\n" +
-                drawing.renderBufferSummary() + "\n" + drawing.readbackSummary() + "\n" +
-                drawing.rasterEventSummary(), memoryBefore)
-        val run = StressBenchmark(steps,
-            onProgress = { done, total -> status.text = "Stress benchmark · $done / $total" },
-            onFinished = { results ->
-                benchmark = null
-                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                setBusy(false)
-                dirty = false
-                drawing.bakingPaused = false
-                val text = report(results, "")
-                lastBenchmarkReport = text
-                showBenchmarkReport(text)
-            })
-        benchmarkPartial = { note -> report(run.partial, note) }
-        benchmark = run
-        status.text = "Stress benchmark · loading layers…"
-        drawing.whenLayersLoaded { ms ->
-            layersReadyMs = ms
-            if (benchmark === run) run.start()
-        }
-    }
-
-    /**
-     * Draws strokes with every brush at three sizes (and one at 60% opacity) on the 48-layer 4K project,
-     * one pen event per frame, timing the event's work and the frame it lands in.
-     */
-    private fun runBrushBenchmark() {
-        if (busy) return
-        closeLayersPanel()
-        colorPanel?.close()
-        val memoryBefore = BenchmarkReport.memory(this)
-        drawing.bakingPaused = true
-        val sketch = stressProject(48)
-        val openStart = SystemClock.elapsedRealtimeNanos()
-        val opened = drawing.openSketch(sketch, measurePhases = true)
-        val openNs = SystemClock.elapsedRealtimeNanos() - openStart
-        setBusy(true)
-        showEditor("Brush benchmark running…")
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val saved = toolSettings
-        val steps = ArrayList<BenchmarkStep>()
-        val cases = ArrayList<Triple<BrushTip, Int, Int>>()
-        for (tip in BrushTip.entries) for (size in intArrayOf(12, 60, 200)) cases += Triple(tip, size, 100)
-        cases += Triple(BrushTip.GOUACHE, 60, 60)
-        for ((tip, size, opacity) in cases) {
-            val group = "${tip.label} · ${size}px" + if (opacity < 100) " · $opacity%" else ""
-            var downTime = 0L
-            val w = drawing.width.toFloat()
-            val h = drawing.height.toFloat()
-            steps += BenchmarkStep(group, "$group setup") {
-                drawing.setBrushTip(tip)
-                drawing.setBrushSettings(BrushSettings(size, opacity, size))
-                downTime = SystemClock.uptimeMillis()
-                drawing.benchmarkPen(MotionEvent.ACTION_DOWN, downTime, w * .1f, h * .5f, .6f)
-                null
-            }
-            for (k in 1..40) {
-                val t = k / 40f
-                val x = w * (.1f + .8f * t)
-                val y = h * (.5f + .18f * kotlin.math.sin(t * 6.28f * 2))
-                val p = (.35f + .6f * kotlin.math.abs(kotlin.math.sin(t * 3.14f))).toFloat()
-                steps += BenchmarkStep(group, "$group point $k") {
-                    drawing.benchmarkPen(MotionEvent.ACTION_MOVE, downTime, x, y, p); null
-                }
-            }
-            steps += BenchmarkStep(group, "$group lift") {
-                drawing.benchmarkPen(MotionEvent.ACTION_UP, downTime, w * .9f, h * .5f, .4f); null
-            }
-        }
-        val run = StressBenchmark(steps,
-            onProgress = { done, total -> status.text = "Brush benchmark · $done / $total" },
-            onFinished = { results ->
-                benchmark = null
-                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                drawing.setBrushSettings(saved)
-                drawing.setBrushTip(brushTip, customBrush?.recipe ?: BrushRecipe.BASE)
-                setBusy(false)
-                dirty = false
-                drawing.bakingPaused = false
-                // Only the pen moves count; setup and lift are listed but not part of the per-brush rows.
-                val moves = results.filter { it.label.contains(" point ") }
-                val text = BenchmarkReport.build(this, "4K · 48 layers · brushes", openNs, opened.phases, moves,
-                    "One pen move per frame, 40 per brush. Work = the pen event; frame = until the next frame,\n" +
-                        "which includes showing the updated layer.\n" + drawing.renderBufferSummary(), memoryBefore)
-                lastBenchmarkReport = text
-                showBenchmarkReport(text)
-            })
-        benchmark = run
-        benchmarkPartial = { note -> "Brush benchmark$note" }
-        status.text = "Brush benchmark · loading layers…"
-        drawing.whenLayersLoaded { if (benchmark === run) run.start() }
-    }
-
-    private fun showBenchmarkReport(report: String) {
-        if (isDestroyed || isFinishing) return
-        AlertDialog.Builder(this).setTitle("Benchmark results").setMessage(report)
-            .setPositiveButton("Done", null)
-            .setNeutralButton("Copy") { _, _ ->
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Creatiq benchmark", report))
-                Toast.makeText(this, "Results copied. Paste them in the chat.", Toast.LENGTH_LONG).show()
-            }.show()
-    }
-
-    private fun cancelBenchmark() {
-        val run = benchmark ?: return
-        run.cancel()
-        benchmark = null
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // Keep what was measured: it is shown from Diagnostics → Last benchmark report.
-        lastBenchmarkReport = runCatching { benchmarkPartial?.invoke(" · stopped early after ${run.partial.size} steps") }.getOrNull()
-        drawing.bakingPaused = false
-        setBusy(false)
-        status.text = "Benchmark stopped · its results so far are in Diagnostics → Last benchmark report"
-    }
-
     /** The last benchmark report (finished or stopped early), shown again from Diagnostics. */
-    private var lastBenchmarkReport: String? = null
-    private var benchmarkPartial: ((String) -> String)? = null
+    internal var lastBenchmarkReport: String? = null
+    internal var benchmarkPartial: ((String) -> String)? = null
 
-    private fun showLayerDiagnostics() {
-        val labels = arrayOf("Last benchmark report", "Memory details", "Layer timing", "Open timing", "Pen latency",
-            "Pen prediction: " + if (drawing.penPrediction) "On → turn off" else "Off → turn on", "Last crash report")
-        AlertDialog.Builder(this).setTitle("Diagnostics").setItems(labels) { _, picked ->
-            if (picked == labels.size - 1) {
-                val exits = CrashLog.exitReasons(this)
-                val report = (exits?.let { "How the last runs ended (from Android):\n$it\n\n" } ?: "") +
-                    (CrashLog.read(filesDir)?.let { "Last uncaught error:\n$it" } ?: "No uncaught error recorded.")
-                AlertDialog.Builder(this).setTitle("Last crash report").setMessage(report)
-                    .setPositiveButton("Done", null).show()
-                return@setItems
-            }
-            if (picked == 0) {
-                lastBenchmarkReport?.let { showBenchmarkReport(it) }
-                    ?: Toast.makeText(this, "Run a stress benchmark first (Actions)", Toast.LENGTH_SHORT).show()
-                return@setItems
-            }
-            val index = picked - 1
-            if (index == 4) {
-                drawing.penPrediction = !drawing.penPrediction
-                drawing.penLatency.clear()
-                status.text = "Pen prediction " + if (drawing.penPrediction) "on" else "off"
-                return@setItems
-            }
-            val details = when (index) {
-                0 -> drawing.renderMemoryDetails()
-                1 -> layerTiming.report()
-                3 -> drawing.penLatency.report(drawing.penPrediction)
-                else -> lastOpenTiming?.report() ?: "Open a saved project from Gallery first."
-            }
-            AlertDialog.Builder(this).setTitle(labels[picked]).setMessage(details).setPositiveButton("Done", null).show()
-        }.setNegativeButton("Close", null).show()
-    }
-
-    private fun showMaskTools(onChange: () -> Unit) {
+    internal fun showMaskTools(onChange: () -> Unit) {
         AlertDialog.Builder(this).setTitle("Mask options")
             .setItems(arrayOf("Reset mask", "Remove mask")) { _, position ->
             if (position == 0) drawing.resetMask() else drawing.removeMask()
@@ -2553,7 +1691,7 @@ class MainActivity : Activity() {
         }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun showLayerRename(onRenamed: () -> Unit) {
+    internal fun showLayerRename(onRenamed: () -> Unit) {
         val previous = drawing.layerState.layer.name
         val body = column().apply { setPadding(dp(20), dp(5), dp(20), dp(5)) }
         val input = EditText(this).apply {
@@ -2583,7 +1721,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun beginLayerOpacity() {
+    internal fun beginLayerOpacity() {
         drawing.completeCurrentStroke()
         val layer = drawing.layerState.layer
         editingOpacity = true
@@ -2592,14 +1730,14 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
-    private fun previewLayerOpacity(percent: Int) {
+    internal fun previewLayerOpacity(percent: Int) {
         val layer = drawing.layerState.layer
         drawing.previewLayerOpacity(percent)
         applyOpacity.isEnabled = !busy && percent != layer.opacity
         status.text = "${layer.name} opacity · ${percent}%" + if (layer.visible) "" else " · hidden"
     }
 
-    private fun endLayerOpacity(apply: Boolean) {
+    internal fun endLayerOpacity(apply: Boolean) {
         if (!editingOpacity) return
         val percent = layerOpacitySlider.progress
         editingOpacity = false
@@ -2609,7 +1747,7 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
-    private fun showSelectionTransform() {
+    internal fun showSelectionTransform() {
         val original = drawing.selectionDraft() ?: return
         if (!original.canTransform) {
             status.text = "This selection is too large to transform. Select a smaller area."
@@ -2662,666 +1800,14 @@ class MainActivity : Activity() {
     }
 
     // ---- Brush library: a two-column panel like Procreate's — sets on the left, brushes with stroke previews on the right. ----
-    private var brushOverlay: View? = null
-    private var brushLibrarySet: BrushSet? = null
+    internal var brushOverlay: View? = null
+    internal var brushLibrarySet: BrushSet? = null
 
-    private fun closeBrushLibrary() {
-        brushOverlay?.let { editorWorkspace.removeView(it) }
-        brushOverlay = null
-    }
-
-    private fun selectBrushTip() {
-        if (brushOverlay != null) { closeBrushLibrary(); return }
-        closeLayersPanel()
-        colorPanel?.close()
-        val sets = BrushTip.library
-        val setOrder = BrushSet.entries.filter { it == BrushSet.CLASSIC || sets.containsKey(it) }
-        // Open on the set holding the selected brush (null = My Brushes).
-        var shown: BrushSet? = when {
-            customBrush != null && customBrushes.contains(customBrush) -> null
-            brushTip.def != null -> brushTip.set
-            else -> BrushSet.CLASSIC
-        }
-        val overlay = FrameLayout(this).apply {
-            setBackgroundColor(0x33000000)
-            setOnClickListener { closeBrushLibrary() }
-        }
-        val card = column().apply {
-            background = galleryShape(0xf2181c22.toInt(), 20, 0xff2f3743.toInt())
-            elevation = dp(16).toFloat()
-            isClickable = true
-            setPadding(dp(10), dp(8), dp(10), dp(10))
-        }
-        val header = row()
-        header.addView(label("Brush Library").apply {
-            textSize = 16f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(galleryButton("Files") { closeBrushLibrary(); showBrushFiles() }.apply {
-            textSize = 12f; setPadding(dp(10), 0, dp(10), 0)
-        }, LinearLayout.LayoutParams(-2, dp(34)))
-        header.addView(galleryButton("+") { closeBrushLibrary(); showBrushStudio() }.apply {
-            textSize = 20f; setTextColor(0xff3d9bff.toInt()); setPadding(0, 0, 0, 0)
-            contentDescription = "New brush (Brush Studio)"
-        }, LinearLayout.LayoutParams(dp(40), dp(34)))
-        card.addView(header)
-        val columns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val setList = column()
-        val brushList = column()
-        columns.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(setList) },
-            LinearLayout.LayoutParams(0, -1, .36f))
-        columns.addView(View(this).apply { setBackgroundColor(0xff2a313b.toInt()) }, LinearLayout.LayoutParams(dp(1), -1).apply {
-            leftMargin = dp(6); rightMargin = dp(6)
-        })
-        columns.addView(ScrollView(this).apply { addView(brushList) }, LinearLayout.LayoutParams(0, -1, .64f))
-        card.addView(columns, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
-
-        lateinit var fillSets: () -> Unit
-        fun fillBrushes() {
-            brushList.removeAllViews()
-            val entries: List<Pair<BrushTip, NamedBrush?>> = when (val set = shown) {
-                null -> customBrushes.map { it.base to it }
-                BrushSet.CLASSIC -> BrushTip.choices.map { it to null }
-                else -> sets[set].orEmpty().map { it to null }
-            }
-            for ((tip, named) in entries) {
-                val chosen = tip == brushTip && named == customBrush
-                val item = column().apply {
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
-                    background = galleryShape(if (chosen) 0xff0a6fe0.toInt() else 0x00000000, 12,
-                        if (chosen) 0xff3d9bff.toInt() else 0x00000000)
-                    setOnClickListener {
-                        useBrush(tip, named)
-                        closeBrushLibrary()
-                    }
-                    // Touch and hold: open this brush in Brush Studio.
-                    setOnLongClickListener {
-                        useBrush(tip, named)
-                        closeBrushLibrary()
-                        showBrushStudio()
-                        true
-                    }
-                    contentDescription = (named?.name ?: tip.label) + if (chosen) ", selected" else ""
-                }
-                item.addView(label(named?.name ?: tip.label).apply {
-                    textSize = 12f
-                    setTextColor(if (chosen) Color.WHITE else 0xffd5dbe3.toInt())
-                })
-                item.addView(ImageView(this).apply {
-                    setImageBitmap(brushPreview(tip, named?.recipe ?: BrushRecipe.BASE))
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                }, LinearLayout.LayoutParams(-1, dp(40)))
-                brushList.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
-            }
-        }
-        fillSets = {
-            setList.removeAllViews()
-            val rows = setOrder.map { it.label to it } + (if (customBrushes.isNotEmpty()) listOf("My Brushes" to null) else emptyList())
-            for ((name, set) in rows) {
-                val active = set == shown
-                val first = when (set) { null -> customBrushes.firstOrNull()?.base; BrushSet.CLASSIC -> BrushTip.INK; else -> sets[set]?.first() }
-                val item = row().apply {
-                    setPadding(dp(6), dp(8), dp(4), dp(8))
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = if (active) galleryShape(0xff1d2b3d.toInt(), 10) else null
-                    setOnClickListener { shown = set; brushLibrarySet = set; fillSets(); fillBrushes() }
-                }
-                item.addView(ImageView(this).apply {
-                    first?.let { setImageBitmap(brushIcon(it)) }
-                    setColorFilter(if (active) 0xff3d9bff.toInt() else 0xffaab3bf.toInt())
-                }, LinearLayout.LayoutParams(dp(26), dp(26)))
-                item.addView(label(name).apply {
-                    textSize = 13f
-                    setSingleLine(true)
-                    ellipsize = TextUtils.TruncateAt.END
-                    setTextColor(if (active) 0xff3d9bff.toInt() else 0xffd5dbe3.toInt())
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
-                setList.addView(item)
-            }
-        }
-        fillSets()
-        fillBrushes()
-        val w = (editorWorkspace.width * .94f).toInt().coerceAtMost(dp(560))
-        val h = (editorWorkspace.height * .72f).toInt().coerceAtLeast(dp(320))
-        overlay.addView(card, FrameLayout.LayoutParams(w, h, Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(8); rightMargin = dp(8)
-        })
-        editorWorkspace.addView(overlay, FrameLayout.LayoutParams(-1, -1))
-        brushOverlay = overlay
-    }
-
-    /** A small icon for a set: the stamp of its first brush. */
-    private fun brushIcon(tip: BrushTip): Bitmap {
-        val n = dp(26)
-        val bitmap = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { color = Color.WHITE }
-        val def = tip.def
-        if (def == null) canvas.drawCircle(n / 2f, n / 2f, n * .36f, paint)
-        else canvas.drawBitmap(BrushStamps.stamp(def.shape), null, RectF(0f, 0f, n.toFloat(), n.toFloat()), paint)
-        return bitmap
-    }
-
-    private val brushPreviews = object : android.util.LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    internal val brushPreviews = object : android.util.LruCache<String, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
 
-    /** A short S-shaped stroke with rising then falling pressure, drawn with the brush. */
-    private fun brushPreview(tip: BrushTip, recipe: BrushRecipe): Bitmap {
-        val key = "${tip.id}:${recipe.grain}:${recipe.spacing}:${recipe.pressure}:${recipe.custom.hashCode()}"
-        brushPreviews.get(key)?.let { return it }
-        val w = dp(240); val h = dp(40)
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val ink = StrokeInk()
-        ink.bind(0xffe8ecf2.toInt(), false, tip, 1f, 0f, 0f, recipe)
-        var last: Dot? = null
-        for (i in 0..60) {
-            val t = i / 60f
-            val p = kotlin.math.sin(t * Math.PI).toFloat().coerceAtLeast(.05f)
-            val x = dp(12) + t * (w - dp(24))
-            val y = h / 2f + kotlin.math.sin(t * Math.PI * 2).toFloat() * h * .22f
-            val radius = h * .28f * recipe.width(tip, p)
-            val dot = Dot(x, y, radius, if (tip.hasGrain) recipe.grainForce(p) else p)
-            val before = last
-            if (before == null) ink.dab(canvas, tip, x, y, radius, dot.force)
-            else paintSegment(canvas, ink, tip, 1f, 0f, 0f, before, dot, recipe)
-            last = dot
-        }
-        brushPreviews.put(key, bitmap)
-        return bitmap
-    }
-
-    private fun showBrushFiles() {
-        AlertDialog.Builder(this).setTitle("Brush files")
-            .setItems(arrayOf("Import brush", "Export selected brush")) { _, index ->
-                if (index == 0) pickBrushFile() else createBrushFile()
-            }.setNegativeButton("Close", null).show()
-    }
-
-    private fun pickBrushFile() {
-        if (customBrushes.size >= MAX_CUSTOM_BRUSHES) {
-            status.text = "Brush library is full. Delete a copy before importing."
-            return
-        }
-        drawing.completeCurrentStroke()
-        setBusy(true)
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        if (runCatching { startActivityForResult(intent, PICK_BRUSH_FILE) }.isFailure) {
-            setBusy(false)
-            status.text = "Could not open the file picker"
-        }
-    }
-
-    private fun createBrushFile() {
-        drawing.completeCurrentStroke()
-        val chosen = customBrush ?: NamedBrush(brushTip.label, brushTip, BrushRecipe.BASE)
-        pendingBrushFile = BrushFile.encode(chosen)
-        setBusy(true)
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/octet-stream"
-            putExtra(Intent.EXTRA_TITLE, BrushFile.suggestedName(chosen))
-        }
-        if (runCatching { startActivityForResult(intent, CREATE_BRUSH_FILE) }.isFailure) {
-            pendingBrushFile = null
-            setBusy(false)
-            status.text = "Could not open the file picker"
-        }
-    }
-
-    private fun onBrushFileResult(request: Int, result: Int, uri: Uri?) {
-        val bytes = pendingBrushFile
-        pendingBrushFile = null
-        if (result != RESULT_OK || uri == null) {
-            setBusy(false)
-            return
-        }
-        setBusy(true)
-        if (request == CREATE_BRUSH_FILE) {
-            io.execute {
-                val written = runCatching {
-                    val payload = checkNotNull(bytes)
-                    checkNotNull(contentResolver.openOutputStream(uri, "w")).use { out ->
-                        out.write(payload)
-                    }
-                }.isSuccess
-                runOnUiThread {
-                    if (!isDestroyed) {
-                        setBusy(false)
-                        val message = if (written) "Brush file exported" else "Could not export brush"
-                        status.text = message
-                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            return
-        }
-        io.execute {
-            val brush = runCatching {
-                checkNotNull(contentResolver.openInputStream(uri)).buffered().use(BrushFile::read)
-            }.getOrNull()
-            runOnUiThread {
-                if (!isDestroyed) {
-                    setBusy(false)
-                    if (brush == null) {
-                        status.text = "Not a valid Creatiq .creatiqbrush file"
-                    } else if (customBrushes.size >= MAX_CUSTOM_BRUSHES) {
-                        status.text = "Brush library is full"
-                    } else {
-                        val local = BrushFile.avoidCollision(brush, customBrushes)
-                        saveCatalog(customBrushes + local)
-                        useBrush(local.base, local)
-                        status.text = "Imported: " + local.name
-                        Toast.makeText(this, status.text, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-    }
-
-    private fun useBrush(tip: BrushTip, named: NamedBrush?) {
-        brushTip = tip
-        customBrush = named
-        drawing.setBrushTip(tip, named?.recipe ?: BrushRecipe.BASE)
-        if (drawing.erasing) drawing.setTool(false, activeInk.argb)
-        getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
-            .putInt("brushTip", tip.id).putString("selectedBrushName", named?.name).apply()
-        status.text = brushLabel
-        refreshButtons()
-    }
-
-    /** Edit how S Pen pressure maps to brush pressure, with a pad to test it live. */
-    private fun showPressureCurve() {
-        drawing.completeCurrentStroke()
-        val body = column().apply { setPadding(dp(18), dp(6), dp(18), dp(4)) }
-        val scroll = ScrollView(this).apply { addView(body) }
-        var curve = drawing.pressureCurve
-        val pad = BrushTrial(this, brushTip, toolSettings, activeInk.argb, customBrush?.recipe ?: BrushRecipe.BASE)
-        pad.curve = curve
-        val editor = PressureCurveEditor(this, curve) { next ->
-            curve = next
-            pad.curve = next
-        }
-        pad.pressureSeen = { p -> editor.marker = p }
-        body.addView(label("Drag the points. Light pressure is on the left, hard on the right."))
-        body.addView(editor, LinearLayout.LayoutParams(-1, -2))
-        val presets = row()
-        fun preset(name: String, value: PressureCurve) = button(presets, name) {
-            curve = value
-            editor.curve = value
-            pad.curve = value
-        }
-        preset("Soft", PressureCurve.SOFT)
-        preset("Default", PressureCurve.LINEAR)
-        preset("Firm", PressureCurve.FIRM)
-        body.addView(presets)
-        body.addView(label("Test with the S Pen:"))
-        body.addView(pad, LinearLayout.LayoutParams(-1, dp(112)))
-        val clearRow = row()
-        button(clearRow, "Clear test") { pad.clear() }
-        body.addView(clearRow)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Pressure curve")
-            .setView(scroll)
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Reset", null)
-            .setPositiveButton("Done") { _, _ ->
-                drawing.pressureCurve = curve
-                getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
-                    .putString("pressureCurve", curve.encode()).apply()
-                status.text = if (curve.isLinear) "Pressure curve: default" else "Pressure curve: custom"
-            }.show()
-        // Back to the original pen response; the dialog stays open so it can be tried before Done.
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            curve = PressureCurve.LINEAR
-            editor.curve = curve
-            pad.curve = curve
-        }
-    }
-
-    private fun showBrushStudio() {
-        drawing.completeCurrentStroke()
-        if (brushTip.def != null) { showLibraryStudio(brushTip, customBrush); return }
-        val base = brushTip
-        val source = customBrush
-        val start = source?.recipe ?: BrushRecipe.BASE
-        val section = column().apply {
-            setPadding(dp(18), dp(7), dp(18), dp(8))
-            isFocusableInTouchMode = true
-        }
-        val scroll = ScrollView(this).apply { addView(section) }
-        section.addView(label("Base: $brushLabel · Draw below to test"))
-        val preview = BrushTrial(this, base, toolSettings,
-            activeInk.argb, start)
-        section.addView(preview, LinearLayout.LayoutParams(-1, dp(112)))
-        val clearRow = row()
-        button(clearRow, "Clear preview") { preview.clear() }
-        section.addView(clearRow)
-        fun adjustment(title: String, min: Int, max: Int, initial: Int, step: Int = 1):
-            Pair<TextView, SeekBar> {
-            val label = label("$title · ${initial}%")
-            section.addView(label)
-            val slider = SeekBar(this).apply {
-                this.max = (max - min) / step
-                progress = ((initial - min) / step).coerceIn(0, this.max)
-                contentDescription = title
-            }
-            section.addView(slider)
-            return label to slider
-        }
-        val grain = adjustment(if (base.hasGrain) "Grain coverage" else "Grain · smooth tip", 25, 175, start.grain, 5)
-        grain.second.isEnabled = base.hasGrain
-        val spacing = adjustment("Stamp spacing", 50, 160, start.spacing)
-        val pressure = adjustment("Pressure response", 0, 150, start.pressure)
-        val name = EditText(this).apply {
-            hint = "New brush name"
-            contentDescription = "New brush name"
-            setSingleLine(true)
-            filters = arrayOf(InputFilter.LengthFilter(MAX_BRUSH_NAME))
-            setText((brushLabel.take(MAX_BRUSH_NAME - 5) + " Copy").trim())
-        }
-        section.addView(name)
-        fun currentRecipe(): BrushRecipe = BrushRecipe(25 + grain.second.progress * 5,
-            50 + spacing.second.progress, pressure.second.progress)
-        fun updatePreview() {
-            val recipe = currentRecipe()
-            if (base.hasGrain) grain.first.text = "Grain coverage · ${recipe.grain}%"
-            else grain.first.text = "Smooth Ink has no grain"
-            spacing.first.text = "Stamp spacing · ${recipe.spacing}%"
-            pressure.first.text = "Pressure response · ${recipe.pressure}%"
-            preview.recipe = recipe
-        }
-        val listener = object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) = updatePreview()
-            override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-            override fun onStopTrackingTouch(bar: SeekBar?) = Unit
-        }
-        listOf(grain.second, spacing.second, pressure.second).forEach { it.setOnSeekBarChangeListener(listener) }
-        updatePreview()
-        val builder = AlertDialog.Builder(this).setTitle("Brush Studio").setView(scroll)
-            .setPositiveButton("Save copy", null).setNegativeButton("Cancel", null)
-        if (source != null) builder.setNeutralButton("Delete copy", null)
-        val dialog = builder.create()
-        dialog.show()
-        section.requestFocus()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val cleaned = name.text.toString().trim()
-            when {
-                !validBrushName(cleaned) -> name.error = "Enter a name up to $MAX_BRUSH_NAME characters"
-                customBrushes.any { it.name.equals(cleaned, ignoreCase = true) } ||
-                    BrushTip.choices.any { it.label.equals(cleaned, ignoreCase = true) } ->
-                    name.error = "This brush name is already in use"
-                customBrushes.size >= MAX_CUSTOM_BRUSHES -> name.error = "Brush library is full. Delete a copy first."
-                else -> {
-                    val brush = NamedBrush(cleaned, base, currentRecipe())
-                    saveCatalog(customBrushes + brush)
-                    useBrush(base, brush)
-                    dialog.dismiss()
-                }
-            }
-        }
-        if (source != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            AlertDialog.Builder(this).setTitle("Delete ${source.name}?")
-                .setMessage("Existing drawings keep their brush appearance.")
-                .setNegativeButton("Keep", null)
-                .setPositiveButton("Delete") { _, _ ->
-                    saveCatalog(customBrushes.filterNot { it == source })
-                    useBrush(source.base, null)
-                    dialog.dismiss()
-                }.show()
-        }
-    }
-
-    /** Brush Studio for library brushes: every setting of the brush, with a live test pad. */
-    private fun showLibraryStudio(base: BrushTip, source: NamedBrush?) {
-        val original = checkNotNull(base.def)
-        var def = source?.recipe?.custom ?: original
-        val section = column().apply {
-            setPadding(dp(16), dp(6), dp(16), dp(8))
-            isFocusableInTouchMode = true
-        }
-        val scroll = ScrollView(this).apply { addView(section) }
-        section.addView(label("Based on ${base.label} · draw below to test").apply { textSize = 12f })
-        val preview = BrushTrial(this, base, toolSettings, activeInk.argb, BrushRecipe(custom = def))
-        section.addView(preview, LinearLayout.LayoutParams(-1, dp(120)))
-        val clearRow = row()
-        button(clearRow, "Clear test") { preview.clear() }
-        section.addView(clearRow)
-        val refreshers = ArrayList<() -> Unit>()
-        fun changed(next: LibraryBrush) {
-            if (!next.valid()) return
-            def = next
-            preview.recipe = BrushRecipe(custom = def)
-            preview.clear()
-            refreshers.forEach { it() }
-        }
-        fun heading(text: String) = section.addView(label(text).apply {
-            textSize = 13f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(0xff7fb8ff.toInt())
-            setPadding(0, dp(12), 0, dp(2))
-        })
-        /** A row of choices; [icon] draws a picture for each, otherwise its name is shown. */
-        fun <T> chips(options: List<T>, name: (T) -> String, current: () -> T, icon: ((T) -> Bitmap)? = null,
-                      pick: (T) -> Unit) {
-            val strip = row()
-            val views = options.map { option ->
-                val view: View = if (icon != null) ImageView(this).apply {
-                    setImageBitmap(icon(option))
-                    setColorFilter(Color.WHITE)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setPadding(dp(6), dp(6), dp(6), dp(6))
-                } else label(name(option)).apply { textSize = 12f; setPadding(dp(10), dp(6), dp(10), dp(6)) }
-                view.contentDescription = name(option)
-                view.setOnClickListener { pick(option) }
-                strip.addView(view, LinearLayout.LayoutParams(if (icon != null) dp(46) else -2, dp(if (icon != null) 46 else 34))
-                    .apply { rightMargin = dp(4) })
-                option to view
-            }
-            fun refresh() {
-                val now = current()
-                for ((option, view) in views) view.background = galleryShape(
-                    if (option == now) 0xff0a6fe0.toInt() else 0xff232a33.toInt(), 10,
-                    if (option == now) 0xff3d9bff.toInt() else 0xff39424f.toInt())
-            }
-            refreshers += ::refresh
-            refresh()
-            section.addView(HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(strip)
-            }, LinearLayout.LayoutParams(-1, -2))
-        }
-        /** A slider from [min] to [max] (in steps of [step]); [show] formats the value. */
-        fun slider(title: String, min: Float, max: Float, step: Float, get: (LibraryBrush) -> Float,
-                   show: (Float) -> String, set: (LibraryBrush, Float) -> LibraryBrush) {
-            val text = label("")
-            section.addView(text)
-            val steps = ((max - min) / step).roundToInt()
-            val bar = SeekBar(this).apply { this.max = steps; contentDescription = title }
-            var syncing = false
-            fun refresh() {
-                val v = get(def)
-                text.text = "$title · ${show(v)}"
-                syncing = true
-                bar.progress = ((v - min) / step).roundToInt().coerceIn(0, steps)
-                syncing = false
-            }
-            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(b: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (syncing || !fromUser) return
-                    val v = (min + progress * step).coerceIn(min, max)
-                    text.text = "$title · ${show(v)}"
-                }
-                override fun onStartTrackingTouch(b: SeekBar?) = Unit
-                override fun onStopTrackingTouch(b: SeekBar?) {
-                    changed(set(def, (min + bar.progress * step).coerceIn(min, max)))
-                }
-            })
-            refreshers += ::refresh
-            refresh()
-            section.addView(bar)
-        }
-        fun pct(v: Float) = "${(v * 100).roundToInt()}%"
-
-        heading("Shape")
-        chips(StampShape.entries, { it.name.lowercase().replaceFirstChar(Char::titlecase) }, { def.shape },
-            icon = { BrushStamps.stamp(it) }) { changed(def.copy(shape = it)) }
-        slider("Roundness", .1f, 1f, .01f, { it.roundness }, ::pct) { d, v -> d.copy(roundness = v) }
-        heading("Stroke")
-        slider("Spacing", .02f, 2f, .01f, { it.spacing }, ::pct) { d, v -> d.copy(spacing = v) }
-        slider("Scatter", 0f, 3f, .05f, { it.scatter }, ::pct) { d, v -> d.copy(scatter = v) }
-        slider("Size jitter", 0f, 1f, .01f, { it.sizeJitter }, ::pct) { d, v -> d.copy(sizeJitter = v) }
-        slider("Flow", .01f, 1f, .01f, { it.flow }, ::pct) { d, v -> d.copy(flow = v) }
-        heading("Angle")
-        chips(StampAngle.entries, { when (it) {
-            StampAngle.NONE -> "Fixed"; StampAngle.FOLLOW -> "Follow stroke"
-            StampAngle.FIXED_45 -> "45°"; StampAngle.RANDOM -> "Random" } }, { def.angle }) { changed(def.copy(angle = it)) }
-        slider("Angle offset", -180f, 180f, 1f, { it.angleOffset }, { "${it.roundToInt()}°" }) { d, v -> d.copy(angleOffset = v) }
-        heading("Pressure")
-        slider("Size at light pressure", 0f, 1f, .01f, { it.minSize }, ::pct) { d, v -> d.copy(minSize = v) }
-        slider("Size response", .25f, 4f, .05f, { it.pressureGamma },
-            { v -> String.format(Locale.US, "%.2f", v) + when { v < .95f -> " (fast)"; v > 1.05f -> " (slow)"; else -> " (linear)" } }) { d, v -> d.copy(pressureGamma = v) }
-        slider("Pressure → flow", 0f, 1f, .01f, { it.pressureFlow }, ::pct) { d, v -> d.copy(pressureFlow = v) }
-        heading("Grain")
-        chips(GrainKind.entries, { it.name.lowercase().replaceFirstChar(Char::titlecase) }, { def.grain }) { changed(def.copy(grain = it)) }
-        slider("Grain scale", .25f, 4f, .05f, { it.grainScale }, ::pct) { d, v -> d.copy(grainScale = v) }
-
-        heading("Name")
-        val name = EditText(this).apply {
-            hint = "Brush name"
-            contentDescription = "Brush name"
-            setSingleLine(true)
-            filters = arrayOf(InputFilter.LengthFilter(MAX_BRUSH_NAME))
-            setText(source?.name ?: run {
-                val stem = base.label.take(MAX_BRUSH_NAME - 8)
-                (1..99).map { if (it == 1) "$stem Custom" else "$stem Custom $it" }
-                    .first { n -> customBrushes.none { it.name.equals(n, ignoreCase = true) } }
-            })
-        }
-        section.addView(name)
-        section.addView(label(if (source != null) "Keep the name to update this brush, or change it to save a new one. Drawings keep how their strokes looked."
-            else "Saved brushes are in My Brushes.").apply { textSize = 11f; setTextColor(0xff8c96a3.toInt()) })
-
-        val builder = AlertDialog.Builder(this).setTitle("Brush Studio").setView(scroll)
-            .setPositiveButton("Save", null).setNegativeButton("Cancel", null)
-            .setNeutralButton(if (source != null) "Delete" else "Reset", null)
-        val dialog = builder.create()
-        dialog.show()
-        section.requestFocus()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val cleaned = name.text.toString().trim()
-            val updating = source != null && source.name.equals(cleaned, ignoreCase = true)
-            when {
-                !validBrushName(cleaned) -> name.error = "Enter a name up to $MAX_BRUSH_NAME characters"
-                !updating && customBrushes.any { it.name.equals(cleaned, ignoreCase = true) } ->
-                    name.error = "This brush name is already in use"
-                !updating && customBrushes.size >= MAX_CUSTOM_BRUSHES -> name.error = "My Brushes is full. Delete one first."
-                else -> {
-                    val brush = NamedBrush(cleaned, base, BrushRecipe(custom = def))
-                    saveCatalog(if (updating) customBrushes.map { if (it == source) brush else it } else customBrushes + brush)
-                    brushLibrarySet = null
-                    useBrush(base, brush)
-                    status.text = (if (updating) "Updated: " else "Saved to My Brushes: ") + brush.name
-                    dialog.dismiss()
-                }
-            }
-        }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            if (source == null) { changed(original); return@setOnClickListener }
-            AlertDialog.Builder(this).setTitle("Delete ${source.name}?")
-                .setMessage("Drawings keep how their strokes looked.")
-                .setNegativeButton("Keep", null)
-                .setPositiveButton("Delete") { _, _ ->
-                    saveCatalog(customBrushes.filterNot { it == source })
-                    useBrush(source.base, null)
-                    dialog.dismiss()
-                }.show()
-        }
-    }
-
-    private fun saveCatalog(brushes: List<NamedBrush>) {
-        customBrushes = brushes
-        getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
-            .putString("brushCatalog", BrushCatalog.encode(brushes)).apply()
-    }
-
-    private fun showBrushSettings() {
-        drawing.completeCurrentStroke()
-        val body = column().apply { setPadding(dp(18), dp(8), dp(18), dp(4)) }
-        fun slider(title: String, unit: String, upper: Int, initial: Int): SeekBar {
-            val value = label("$title: $initial$unit")
-            body.addView(value)
-            return SeekBar(this).apply {
-                max = upper - 1
-                progress = initial - 1
-                contentDescription = title
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                    override fun onStopTrackingTouch(bar: SeekBar) = Unit
-                    override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                        value.text = "$title: ${progress + 1}$unit"
-                    }
-                })
-                body.addView(this, LinearLayout.LayoutParams(-1, dp(46)))
-            }
-        }
-        val brush = slider("Brush size", " px", 200, toolSettings.diameter)
-        val opacity = slider("Brush opacity", "%", 100, toolSettings.opacity)
-        val eraser = slider("Eraser size", " px", 320, toolSettings.eraserDiameter)
-        // StreamLine 0..100 (the slider shows 1..101, so it is shifted by one).
-        val streamlineValue = label("StreamLine: ${drawing.streamline}%")
-        body.addView(streamlineValue)
-        val streamline = SeekBar(this).apply {
-            max = 100
-            progress = drawing.streamline
-            contentDescription = "StreamLine, stroke stabilization"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) = Unit
-                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                    streamlineValue.text = "StreamLine: $progress%" + if (progress == 0) " (off)" else ""
-                }
-            })
-        }
-        body.addView(streamline, LinearLayout.LayoutParams(-1, dp(46)))
-        val curveRow = row()
-        button(curveRow, "Pressure curve…" + if (drawing.pressureCurve.isLinear) "" else " (custom)") {
-            showPressureCurve()
-        }
-        body.addView(curveRow)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Brush & eraser")
-            .setView(body)
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Reset", null)
-            .setPositiveButton("Done") { _, _ ->
-                toolSettings = BrushSettings(brush.progress + 1, opacity.progress + 1, eraser.progress + 1)
-                drawing.setBrushSettings(toolSettings)
-                drawing.streamline = streamline.progress
-                getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit()
-                    .putInt("streamline", drawing.streamline)
-                    .putInt("brushPx", toolSettings.diameter)
-                    .putInt("brushOpacity", toolSettings.opacity)
-                    .putInt("eraserPx", toolSettings.eraserDiameter).apply()
-                refreshButtons()
-                status.text = (if (drawing.erasing) "Eraser · ${toolSettings.eraserDiameter} px"
-                    else "Brush · ${toolSettings.diameter} px · ${toolSettings.opacity}%") +
-                    if (drawing.streamline > 0) " · StreamLine ${drawing.streamline}%" else ""
-            }.show()
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val defaults = BrushSettings()
-            brush.progress = defaults.diameter - 1
-            opacity.progress = defaults.opacity - 1
-            eraser.progress = defaults.eraserDiameter - 1
-            streamline.progress = 0
-        }
-    }
-
-    private fun chooseColor() {
+    internal fun chooseColor() {
         drawing.completeCurrentStroke()
         if (drawing.maskShade != null) {
             AlertDialog.Builder(this).setTitle("Mask shade")
@@ -3360,7 +1846,7 @@ class MainActivity : Activity() {
         colorPanel?.show()
     }
 
-    private fun updateColorChrome() {
+    internal fun updateColorChrome() {
         val label = drawing.maskShade?.label?.let { "Mask shade, $it" } ?: "Color, ${colorHex(activeInk.argb)}"
         val swatch = editorColor()
         editorStrip[EditorTool.COLOR].contentDescription = label
@@ -3369,14 +1855,14 @@ class MainActivity : Activity() {
         railColor.swatch = swatch
     }
 
-    private fun chooseExport() {
+    internal fun chooseExport() {
         AlertDialog.Builder(this).setTitle("Export current canvas")
             .setItems(arrayOf("PNG image", "Photoshop (.psd) with layers", "Editable project (.creatiq)")) { _, selection ->
                 startExport(when (selection) { 0 -> ExportKind.PNG; 1 -> ExportKind.PSD; else -> ExportKind.PROJECT })
             }.show()
     }
 
-    private fun showPngProgress(stage: String) {
+    internal fun showPngProgress(stage: String) {
         if (isDestroyed || isFinishing) return
         pngStageLabel?.let { it.text = stage; return }
         val body = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(16), dp(24), dp(20)) }
@@ -3398,13 +1884,13 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun dismissPngProgress() {
+    internal fun dismissPngProgress() {
         pngProgress?.dismiss()
         pngProgress = null
         pngStageLabel = null
     }
 
-    private fun startExport(kind: ExportKind) {
+    internal fun startExport(kind: ExportKind) {
         if (busy) return
         val sketch = drawing.snapshot() ?: return
         setBusy(true)
@@ -3473,7 +1959,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun finishExport(resultCode: Int, data: Intent?) {
+    internal fun finishExport(resultCode: Int, data: Intent?) {
         val file = preparedExport
         val timing = preparedPngTiming
         preparedExport = null
@@ -3539,7 +2025,7 @@ class MainActivity : Activity() {
     }
 
 
-    private fun saveAndReturnToGallery() {
+    internal fun saveAndReturnToGallery() {
         if (busy || inGallery) return
         if (drawing.selectionGestureInProgress) {
             status.text = "Finish the selection gesture first"
@@ -3556,7 +2042,7 @@ class MainActivity : Activity() {
         saveSketch(closeAfter = true)
     }
 
-    private fun scheduleAutosave(delay: Long = AUTOSAVE_DELAY_MS) {
+    internal fun scheduleAutosave(delay: Long = AUTOSAVE_DELAY_MS) {
         if (autosaveScheduled) return
         autosaveScheduled = true
         autosaveHandler.postDelayed(autosaveTask, delay)
@@ -3566,7 +2052,7 @@ class MainActivity : Activity() {
      * Save the open drawing in the background a little after it changes, so a crash or a phone that
      * closes the app loses at most the last few seconds. Drawing is never blocked while it writes.
      */
-    private fun runAutosave() {
+    internal fun runAutosave() {
         if (!dirty || inGallery || isFinishing || isDestroyed) return
         if (autosaving || busy || benchmark != null || drawing.editInProgress) { scheduleAutosave(5_000L); return }
         val sketch = drawing.snapshot() ?: return
@@ -3598,7 +2084,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun saveSketch(closeAfter: Boolean = false, quiet: Boolean = false) {
+    internal fun saveSketch(closeAfter: Boolean = false, quiet: Boolean = false) {
         if (busy) return
         // snapshot finalizes a pending stroke before testing whether the document has changed.
         val sketch = drawing.snapshot() ?: return
@@ -3649,7 +2135,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun finishGalleryExit() {
+    internal fun finishGalleryExit() {
         editor.visibility = View.INVISIBLE
         layerFrames.cancel()
         layerTiming.clear()
@@ -3664,7 +2150,7 @@ class MainActivity : Activity() {
         showGallery(0)
     }
 
-    private fun showGallery(requestedPage: Int, keepSelection: Boolean = false) {
+    internal fun showGallery(requestedPage: Int, keepSelection: Boolean = false) {
         if (busy) return
         if (!keepSelection) setGallerySelection(false)
         drawing.completeCurrentStroke()
@@ -3718,7 +2204,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showCards(cards: List<Card>) {
+    internal fun showCards(cards: List<Card>) {
         grid.adapter = object : BaseAdapter() {
             override fun getCount() = cards.size
             override fun getItem(position: Int) = cards[position]
@@ -3789,29 +2275,29 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateGalleryColumns(view: GridView) {
+    internal fun updateGalleryColumns(view: GridView) {
         val config = resources.configuration
         val minCard = if (config.fontScale >= 1.3f) 150 else 105
         view.numColumns = ((config.screenWidthDp - 28 + 8) / (minCard + 8)).coerceIn(2, 6)
     }
 
-    private fun galleryShape(fill: Int, radius: Int, stroke: Int = Color.TRANSPARENT, width: Int = 1) =
+    internal fun galleryShape(fill: Int, radius: Int, stroke: Int = Color.TRANSPARENT, width: Int = 1) =
         GradientDrawable().apply {
             setColor(fill)
             cornerRadius = dp(radius).toFloat()
             if (stroke != Color.TRANSPARENT && width > 0) setStroke(dp(width), stroke)
         }
 
-    private fun gallerySurface(fill: Int, radius: Int, stroke: Int = Color.TRANSPARENT, width: Int = 1) =
+    internal fun gallerySurface(fill: Int, radius: Int, stroke: Int = Color.TRANSPARENT, width: Int = 1) =
         RippleDrawable(ColorStateList.valueOf(0x33ffffff), galleryShape(fill, radius, stroke, width),
             galleryShape(Color.WHITE, radius))
 
-    private fun galleryPill() = row().apply {
+    internal fun galleryPill() = row().apply {
         setPadding(dp(6), 0, dp(6), 0)
         background = galleryShape(0xff202020.toInt(), 26, 0xff555555.toInt())
     }
 
-    private fun galleryButton(caption: String, click: () -> Unit) = Button(this).apply {
+    internal fun galleryButton(caption: String, click: () -> Unit) = Button(this).apply {
         isAllCaps = false
         text = caption
         textSize = 15f
@@ -3824,10 +2310,10 @@ class MainActivity : Activity() {
         setOnClickListener { click() }
     }
 
-    private fun galleryAction(bar: LinearLayout, caption: String, click: () -> Unit) =
+    internal fun galleryAction(bar: LinearLayout, caption: String, click: () -> Unit) =
         galleryButton(caption, click).also { bar.addView(it, LinearLayout.LayoutParams(-2, dp(48))) }
 
-    private fun chooseCanvasSize() {
+    internal fun chooseCanvasSize() {
         val sizes = listOf(1080 to 1080, 2048 to 2048, 1920 to 1080, 3840 to 2160, 2480 to 3508)
         val names = arrayOf("Square · 1080 × 1080", "Square · 2048 × 2048", "HD · 1920 × 1080",
             "4K · 3840 × 2160", "A4 at 300 DPI · 2480 × 3508", "Custom Size")
@@ -3836,7 +2322,7 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun showCustomCanvas() {
+    internal fun showCustomCanvas() {
         val body = column().apply { setPadding(dp(20), dp(8), dp(20), dp(8)) }
         fun field(hintText: String) = EditText(this).apply {
             hint = hintText
@@ -3860,7 +2346,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startCanvas(width: Int, height: Int) {
+    internal fun startCanvas(width: Int, height: Int) {
         replaceDraft("Start a new canvas?") {
             layerFrames.cancel()
             layerTiming.clear()
@@ -3874,14 +2360,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun setGallerySelection(value: Boolean) {
+    internal fun setGallerySelection(value: Boolean) {
         selectingCards = value
         selectedCards.clear()
         (grid.adapter as? BaseAdapter)?.notifyDataSetChanged()
         refreshButtons()
     }
 
-    private fun galleryCardClick(card: Card) {
+    internal fun galleryCardClick(card: Card) {
         if (busy) return
         if (selectingCards) {
             if (selectedCards.remove(card.id) == null) selectedCards[card.id] = card
@@ -3892,7 +2378,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renameGalleryCard(card: Card) {
+    internal fun renameGalleryCard(card: Card) {
         val field = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setSingleLine(true)
@@ -3922,7 +2408,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showGalleryActions() {
+    internal fun showGalleryActions() {
         if (busy || selectedCards.isEmpty()) return
         val cards = selectedCards.values.toList()
         val single = cards.singleOrNull()
@@ -3940,7 +2426,7 @@ class MainActivity : Activity() {
             .setItems(options.map { it.first }.toTypedArray()) { _, item -> options[item].second() }.show()
     }
 
-    private fun confirmGalleryDelete(cards: List<Card>) {
+    internal fun confirmGalleryDelete(cards: List<Card>) {
         val title = if (cards.size == 1) "Delete ${cards[0].title}?" else "Delete ${cards.size} projects?"
         val draft = dirty && cards.any { it.id == activeProject }
         val message = "This can’t be undone." + if (draft) " Unsaved edits to the open project will also be discarded." else ""
@@ -3950,7 +2436,7 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun mutateGalleryCards(cards: List<Card>, delete: Boolean) {
+    internal fun mutateGalleryCards(cards: List<Card>, delete: Boolean) {
         if (busy) return
         setBusy(true)
         galleryStatus.text = if (delete) "Deleting artwork…" else "Duplicating artwork…"
@@ -3979,15 +2465,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun cleanGalleryName(raw: String): String? = raw.trim().take(64).trimEnd()
+    internal fun cleanGalleryName(raw: String): String? = raw.trim().take(64).trimEnd()
         .trimEnd { it.isHighSurrogate() }.takeIf(ProjectStore::validTitle)
 
-    private fun galleryFileName(uri: Uri): String? = runCatching {
+    internal fun galleryFileName(uri: Uri): String? = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull()
 
-    private fun pickGalleryFile(image: Boolean) {
+    internal fun pickGalleryFile(image: Boolean) {
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType(if (image) "image/*" else "*/*")
         try { startActivityForResult(picker, if (image) PICK_PHOTO else PICK_SKETCH) }
@@ -3996,7 +2482,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importPhoto(uri: Uri) {
+    internal fun importPhoto(uri: Uri) {
         if (busy) return
         replaceDraft("Create a project from this photo?") {
             setBusy(true)
@@ -4041,9 +2527,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private class PhotoSizeException : IllegalArgumentException()
+    internal class PhotoSizeException : IllegalArgumentException()
 
-    private fun decodeGalleryPhoto(uri: Uri): Bitmap {
+    internal fun decodeGalleryPhoto(uri: Uri): Bitmap {
         fun checkSize(w: Int, h: Int) {
             if (w !in 1..8192 || h !in 1..8192 || w.toLong() * h > MAX_IMAGE_PIXELS) throw PhotoSizeException()
         }
@@ -4081,7 +2567,7 @@ class MainActivity : Activity() {
         finally { bitmap.recycle() }
     }
 
-    private fun exportGalleryCards(cards: List<Card>, kind: ExportKind) {
+    internal fun exportGalleryCards(cards: List<Card>, kind: ExportKind) {
         if (busy || cards.isEmpty()) return
         val batch = cards.size > 1
         fun stem(title: String) = title.replace(Regex("[^\\p{L}\\p{M}\\p{N} ._-]"), "_")
@@ -4154,7 +2640,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openSketch(id: String) {
+    internal fun openSketch(id: String) {
         val requestUptime = SystemClock.uptimeMillis()
         val requested = SystemClock.elapsedRealtimeNanos()
         openFrames.cancel()
@@ -4219,7 +2705,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun writeColdCheckpoint(key: ByteArray) {
+    internal fun writeColdCheckpoint(key: ByteArray) {
         val bitmap = drawing.borrowColdCheckpoint() ?: return
         io.execute {
             try {
@@ -4234,7 +2720,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showEditor(message: String?) {
+    internal fun showEditor(message: String?) {
         resetLayerThumbnails()
         hasEditor = true
         inGallery = false
@@ -4246,7 +2732,7 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
-    private fun replaceDraft(title: String, proceed: () -> Unit) {
+    internal fun replaceDraft(title: String, proceed: () -> Unit) {
         if (!dirty) proceed()
         else AlertDialog.Builder(this).setTitle(title)
             .setMessage("This will discard unsaved changes on the current canvas.")
@@ -4255,14 +2741,14 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun setBusy(value: Boolean) {
+    internal fun setBusy(value: Boolean) {
         if (value) drawing.cancelLowerWarmup()
         busy = value
         drawing.locked = value
         refreshButtons()
     }
 
-    private fun refreshButtons() {
+    internal fun refreshButtons() {
         val editing = !busy && !drawing.selecting && !editingOpacity
         selectionScroll.visibility = if (drawing.selecting) View.VISIBLE else View.GONE
         opacityToolbar.visibility = if (editingOpacity) View.VISIBLE else View.GONE
@@ -4371,7 +2857,7 @@ class MainActivity : Activity() {
         if (busy) queuedImport = uri else importProject(uri)
     }
 
-    private fun importProject(uri: Uri) {
+    internal fun importProject(uri: Uri) {
         setBusy(true)
         (if (inGallery) galleryStatus else status).text = "Importing project…"
         io.execute {
@@ -4467,7 +2953,7 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun writePreview(id: String, sketch: Sketch) {
+    internal fun writePreview(id: String, sketch: Sketch) {
         val bitmap = renderPreview(sketch)
         try {
             store.savePreview(id) { out -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) }
@@ -4476,14 +2962,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-    private fun label(value: String) = TextView(this).apply {
+    internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    internal fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    internal fun label(value: String) = TextView(this).apply {
         setTextColor(Color.WHITE)
         textSize = 14f
         text = value
     }
-    private fun button(row: LinearLayout, name: String, click: () -> Unit) = Button(this).apply {
+    internal fun button(row: LinearLayout, name: String, click: () -> Unit) = Button(this).apply {
         text = name
         isAllCaps = false
         textSize = 12f
@@ -4494,5 +2980,5 @@ class MainActivity : Activity() {
         row.addView(this, LinearLayout.LayoutParams(0, dp(48), 1f))
     }
 
-    private fun dp(n: Int): Int = (n * resources.displayMetrics.density + 0.5f).toInt()
+    internal fun dp(n: Int): Int = (n * resources.displayMetrics.density + 0.5f).toInt()
 }
