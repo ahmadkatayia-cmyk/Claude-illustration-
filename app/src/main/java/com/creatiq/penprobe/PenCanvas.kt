@@ -517,6 +517,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var lastCompound: SelectionMove? = null
     private val shapeMatrix = Matrix()
     private var selection: SelectionMove? = null
+    /**
+     * A selection kept while drawing: brush, eraser, smudge, fills and adjustments only change what is
+     * inside it. Set when the artist leaves selection mode for a painting tool; Selection opens it again.
+     */
+    var activeClip: SelectionMove? = null
+        private set
+    private val clipNow get() = activeClip?.takeIf { docWidth >= 1f && it.valid(docWidth.toInt(), docHeight.toInt()) }
+    private val livePath = Path()
+    private var livePathFor: SelectionMove? = null
+    private var livePathScale = 0f
+    private var smudgeCover: ClipCoverage? = null
+    private var smudgeCoverFor: SelectionMove? = null
     private val lasso = ArrayList<SelectionPoint>()
     private val marqueePath = Path()
     private val cutPath = Path()
@@ -540,6 +552,28 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     val canCopySelection get() = canMoveSelection && selection?.moved == false
     val canApplySelection get() = selection?.moved == true && selectionPointer == -1
     val selectionGestureInProgress get() = selecting && selectionPointer != -1
+    /** A selection that is drawn but not moved can stay on as the area painting tools work inside. */
+    val canKeepSelection get() = selecting && selectionPointer == -1 && !drawingMarquee && selection?.moved != true
+
+    /** Leave selection mode and keep the selection (if any) as the painting area. */
+    fun keepSelectionAsClip(): Boolean {
+        if (!canKeepSelection) return false
+        val kept = selection
+        activeClip = kept
+        cancelSelection()
+        if (kept != null) contentDescription = "Drawing canvas · painting inside the selection"
+        invalidate()
+        return true
+    }
+
+    /** Clear the painting area: the whole layer can be painted again. */
+    fun clearClip() {
+        if (activeClip == null) return
+        activeClip = null
+        contentDescription = "Drawing canvas"
+        selectionChanged()
+        invalidate()
+    }
     private var firstFinger = -1
     private var secondFinger = -1
     private var previousX = 0f
@@ -1012,6 +1046,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val refCached = refPixels?.takeIf { refLayer != null && it.strokes === refLayer.strokes &&
             it.image === refLayer.image && it.pixels.size == w * h }
         session.usedReference = refLayer != null
+        val dropClip = clipNow
         drop = session
         dropBakeWasPaused = bakingPaused
         bakingPaused = true
@@ -1034,6 +1069,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 session.renderMs = SystemClock.uptimeMillis() - started
                 if (session.cancelled) return@execute
                 val map = DropCosts(edges, w, h, session.seedX, session.seedY)
+                dropClip?.let { blockOutside(map.cost, it, w, h) }
                 session.map = map
                 session.cost = map.cost
                 // First only what the current threshold fills, so the preview shows quickly.
@@ -1943,7 +1979,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         // The prediction is a plain round line; on a textured or scattered library brush it shows
         // as a solid dot riding the pen tip, so only the classic tips get it.
         if (!penPrediction || !stylus || strokeErase || strokeIsMask || strokeAlphaLocked || strokeRecipe.def(strokeTip) != null ||
-            strokeMirrors.isNotEmpty() || shapeLocked) return
+            strokeMirrors.isNotEmpty() || shapeLocked || clipNow != null) return
         val last = stroke.lastOrNull() ?: return
         if (!predictor.predict(PREDICTION_MS, 24f * density, predicted)) return
         val px = viewport.documentX(predicted[0], predicted[1]).coerceIn(0f, docWidth)
@@ -2000,6 +2036,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun drawMarquee(canvas: Canvas) {
         val combining = drawingMarquee && (selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT)
         if (selection != null) drawSelectionOutline(canvas, selection)
+        else if (!selecting) clipNow?.let { drawSelectionOutline(canvas, it) }
         if (drawingMarquee && (marqueeDraft != null || lasso.size >= 2)) {
             drawSelectionOutline(canvas, marqueeDraft, when {
                 !combining -> 0xff1455c7.toInt()
@@ -2106,13 +2143,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun startSelection(shape: SelectionShape): Boolean {
         finishStroke()
-        if (!history.state.layer.shown || !hasInk || docWidth < 1f || docHeight < 1f) return false
+        // An empty layer can be selected too: the selection is then the area to paint inside.
+        if (!history.state.layer.shown || docWidth < 1f || docHeight < 1f) return false
         stopNavigation()
         selecting = true
         selectionShape = shape
         selectionMode = SelectionMode.REPLACE
         contentDescription = "Drawing canvas · selection mode"
         lasso.clear()
+        // Selection again over a kept painting area: edit that selection.
+        clipNow?.let { selection = it }
+        activeClip = null
         selectionChanged()
         return true
     }
@@ -3217,6 +3258,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun openSketch(sketch: Sketch, measurePhases: Boolean = false,
                    allowRetainedCanvas: Boolean = false, diskBitmap: Bitmap? = null): CanvasOpenResult {
+        activeClip = null
         cancelLowerWarmup()
         cancelBake()
         bakeBlocked = false
@@ -3625,9 +3667,23 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (w <= 0 || h <= 0) return
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, x0, y0, w, h)
+        val limit = clipNow
+        val before = if (limit != null) px.copyOf() else null
         premultiplyPixels(px)
         smudge.dab(px, w, h, cx - x0, cy - y0, strength)
         unpremultiplyPixels(px)
+        if (limit != null && before != null) {
+            // Inside a selection: the smudge may pull paint in from outside, but only changes what is inside.
+            if (smudgeCoverFor !== limit || smudgeCover?.w != bmp.width || smudgeCover?.h != bmp.height) {
+                smudgeCoverFor = limit
+                smudgeCover = clipCoverage(limit, bmp.width, bmp.height, ratio)
+            }
+            val cover = smudgeCover
+            for (yy in 0 until h) for (xx in 0 until w) {
+                val i = yy * w + xx
+                px[i] = keepInside(before[i], px[i], cover?.at(x0 + xx, y0 + yy) ?: 0)
+            }
+        }
         if (history.state.layer.alphaLock) {
             val orig = IntArray(w * h)
             bmp.getPixels(orig, 0, w, x0, y0, w, h)
@@ -3648,6 +3704,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val w = docWidth.toInt(); val h = docHeight.toInt()
         val radius = smudgeRadiusDoc
         val alphaLock = source.alphaLock
+        val smudgeClip = clipNow
         val cached = fillPixels?.takeIf { it.strokes === source.strokes && it.image === source.image && it.pixels.size == w * h }
         val chainStart = smudgeDocFor === source && smudgeDoc != null
         if (smudgePending == 0 && !chainStart) { smudgeDoc = null; smudgeDocFor = null }
@@ -3663,7 +3720,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h); b.recycle() }
                 })
                 smudgeDoc = px
-                replaySmudge(px, w, h, radius, dabs, alphaLock)
+                replaySmudge(px, w, h, radius, dabs, alphaLock, smudgeClip)
                 // Strokes made in quick succession are saved together: only the last one writes the file.
                 if (smudgeQueued.get() > 1) null else LayerImage.fromPixels(px, w, h, source.image)
             } catch (_: OutOfMemoryError) { null }
@@ -3704,6 +3761,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var comparing = false
         var pencil = false
         var pencilMask: Bitmap? = null
+        /** The kept selection: the adjustment only changes what is inside it. */
+        var clip: SelectionMove? = null
+        var clipMask: Bitmap? = null
         var pencilPainted = false
         @Volatile var token = 0
         @Volatile var cancelled = false
@@ -3731,7 +3791,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         adjust?.let { if (it.kind == kind) return null; cancelAdjust() }
         if (docWidth == 0f || loadingLayers) return "The canvas is still opening"
         if (maskShade != null) return "Leave the mask first"
-        if (selection != null) return "Adjusting a selection comes later: clear the selection first"
+        if (selection != null) return "Finish the selection first"
         finishStroke()
         val state = history.state
         if (!state.layer.shown) return "Show this layer to adjust it"
@@ -3739,6 +3799,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         settleActivePixels()
         val base = current?.bitmap ?: return "The canvas is not ready"
         adjust = AdjustSession(kind, state.active, state.layer, base)
+        clipNow?.let { c ->
+            adjust!!.clip = c
+            adjust!!.clipMask = clipBitmap(c, base.width, base.height, base.width / docWidth)
+        }
         if (kind == AdjustKind.LIQUIFY) startLiquify(adjust!!)
         if (kind == AdjustKind.CLONE) {
             adjust!!.pencil = true
@@ -4106,8 +4170,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         val effect = a.preview ?: a.base
         val filter = if (a.kind == AdjustKind.HSL) a.filter else null
-        val mask = a.pencilMask
-        if (!a.pencil || mask == null) {
+        val mask = a.pencilMask?.takeIf { a.pencil }
+        val clipMask = a.clipMask
+        if (mask == null && clipMask == null) {
             adjustPaint.colorFilter = filter
             canvas.drawBitmap(effect, null, displayBounds, adjustPaint)
             return
@@ -4117,7 +4182,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val saved = canvas.saveLayer(documentBounds, null)
         adjustPaint.colorFilter = filter
         canvas.drawBitmap(effect, null, displayBounds, adjustPaint)
-        canvas.drawBitmap(mask, null, displayBounds, pencilMaskPaint)
+        if (mask != null) canvas.drawBitmap(mask, null, displayBounds, pencilMaskPaint)
+        if (clipMask != null) canvas.drawBitmap(clipMask, null, displayBounds, pencilMaskPaint)
         canvas.restoreToCount(saved)
     }
 
@@ -4284,6 +4350,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         adjust = null
         a.preview?.recycle()
         a.pencilMask?.recycle()
+        a.clipMask?.recycle()
         liquifySource = null
         liquifyPixels = null
         bakingPaused = false
@@ -4301,6 +4368,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (adjustIsIdentity(params) || (a.pencil && !a.pencilPainted)) { cancelAdjust(); return done("No change") }
         // Pencil mode: the painted area, scaled to the full canvas on the worker.
         val pencilMask = if (a.pencil) a.pencilMask?.copy(Bitmap.Config.ALPHA_8, false) else null
+        val clipShape = a.clip
         adjustBusy = true
         val w = docWidth.toInt()
         val h = docHeight.toInt()
@@ -4338,18 +4406,27 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                         isolated = it, documentWidth = w, documentHeight = h)
                 }
                 renderMs = SystemClock.uptimeMillis() - started
-                val original = if (pencilMask != null) IntArray(w * h).also { layerPixels.getPixels(it, 0, w, 0, 0, w, h) } else null
+                val original = if (pencilMask != null || clipShape != null) IntArray(w * h).also { layerPixels.getPixels(it, 0, w, 0, 0, w, h) } else null
                 var result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
                     if (it !== layerPixels) layerPixels.recycle()
                 }
                 val px = IntArray(w * h)
                 result.getPixels(px, 0, w, 0, 0, w, h)
-                if (pencilMask != null && original != null) {
-                    val full = Bitmap.createScaledBitmap(pencilMask, w, h, true)
-                    pencilMask.recycle()
+                if ((pencilMask != null || clipShape != null) && original != null) {
                     val m = IntArray(w * h)
-                    full.getPixels(m, 0, w, 0, 0, w, h)
-                    full.recycle()
+                    if (pencilMask != null) {
+                        val full = Bitmap.createScaledBitmap(pencilMask, w, h, true)
+                        pencilMask.recycle()
+                        full.getPixels(m, 0, w, 0, 0, w, h)
+                        full.recycle()
+                    } else java.util.Arrays.fill(m, -0x1000000)
+                    val inside = clipShape?.let { clipBitmap(it, w, h) }
+                    if (clipShape != null) {
+                        val c = IntArray(w * h)
+                        inside?.getPixels(c, 0, w, 0, 0, w, h)
+                        inside?.recycle()
+                        for (i in m.indices) m[i] = ((m[i] ushr 24) * (c[i] ushr 24) / 255) shl 24
+                    }
                     blendByMask(original, px, m)
                     if (!result.isMutable) result = result.copy(Bitmap.Config.ARGB_8888, true).also { result.recycle() }
                     result.setPixels(px, 0, w, 0, 0, w, h)
@@ -4609,7 +4686,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 invalidate()
                 return
             }
-            val main = Stroke(stroke, strokeColor, strokeErase, strokeTip, recipe = strokeRecipe)
+            val main = Stroke(stroke, strokeColor, strokeErase, strokeTip, recipe = strokeRecipe, clip = clipNow)
             val all = listOf(main) + strokeMirrors.map { m -> main.copy(points = stroke.map(m)) }
             if (history.addStrokes(all)) {
                 if (hasStrokeOverlay) {
@@ -4941,6 +5018,15 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         ink.bind(strokeColor, strokeErase, strokeTip, workScale, workBounds.left, workBounds.top, strokeRecipe)
         c.save()
         clipWork(c)
+        val limit = if (strokeIsMask) null else clipNow
+        if (limit != null) {
+            if (limit !== livePathFor || livePathScale != workScale) {
+                livePathFor = limit
+                livePathScale = workScale
+                if (!selectionPath(livePath, limit, workScale, workBounds.left, workBounds.top)) livePath.rewind()
+            }
+            c.clipPath(livePath)
+        }
         fun piece(a: Dot?, b: Dot) {
             if (a == null) {
                 ink.dab(c, strokeTip, workBounds.left + b.x * workScale, workBounds.top + b.y * workScale,

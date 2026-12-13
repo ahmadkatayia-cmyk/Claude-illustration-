@@ -227,6 +227,9 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
     }
     val clip = canvas.clipBounds
     layer.image?.let { brush.drawPhoto(canvas, it, scale, left, top) }
+    // Strokes painted inside a selection: the same selection is usually shared by many in a row.
+    var clipShape: SelectionMove? = null
+    val clipPath = Path()
     for (stroke in layer.strokes) {
         if (shouldCancel?.invoke() == true) throw CancellationException()
         val edit = stroke.selection
@@ -249,6 +252,14 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
         val r = left + bbox.right * scale + 1f
         val b = top + bbox.bottom * scale + 1f
         if (r <= clip.left || b <= clip.top || l >= clip.right || t >= clip.bottom) continue
+        val limit = stroke.clip
+        val clipped = if (limit != null) {
+            if (limit !== clipShape) {
+                clipShape = limit
+                if (!selectionPath(clipPath, limit, scale, left, top)) clipPath.rewind()
+            }
+            canvas.save().also { canvas.clipPath(clipPath) }
+        } else -1
         val alpha = if (stroke.erase) 255 else stroke.color ushr 24
         val group = when {
             stroke.alphaLocked -> {
@@ -276,6 +287,7 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
             last = dot
         }
         if (group != -1) canvas.restoreToCount(group)
+        if (clipped != -1) canvas.restoreToCount(clipped)
     }
     brush.paint.xfermode = null
     if (profile != null) profile.replay(SystemClock.elapsedRealtimeNanos() - replayStart, selectionsNs)

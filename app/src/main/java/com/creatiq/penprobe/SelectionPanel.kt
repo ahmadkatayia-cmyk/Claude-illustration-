@@ -113,7 +113,7 @@ internal fun MainActivity.closeSelectionPanel() {
     selectionPanelRefresh = null
 }
 
-/** Done: apply a move or transform if there is one, then close the selection. */
+/** Done: apply a move or transform if there is one; otherwise keep the selection as the painting area. */
 internal fun MainActivity.finishSelection() {
     val moved = drawing.selectionDraft()?.moved == true
     if (moved && !drawing.applySelection()) {
@@ -121,7 +121,8 @@ internal fun MainActivity.finishSelection() {
         Toast.makeText(this, status.text, Toast.LENGTH_SHORT).show()
         return
     }
-    drawing.cancelSelection()
+    // Done on a selection that was not moved: it stays on, and painting keeps inside it.
+    if (!moved && drawing.selectionDraft() != null) keepSelectionForPainting() else drawing.cancelSelection()
 }
 
 /** Start selecting with the last used shape (Freehand the first time). */
@@ -129,5 +130,35 @@ internal fun MainActivity.beginSelection() {
     val saved = getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE)
         .getString("selectionShape", null)
     val shape = SelectionShape.entries.firstOrNull { it.name == saved } ?: SelectionShape.LASSO
-    if (!drawing.startSelection(shape)) status.text = "Select a visible layer with artwork"
+    if (!drawing.startSelection(shape)) status.text = "Show this layer to select on it"
+}
+
+/** A painting tool was picked while selecting: the selection stays on as the area to paint inside. */
+internal fun MainActivity.keepSelectionForPainting() {
+    if (!drawing.selecting || !drawing.canKeepSelection) return
+    val had = drawing.selectionDraft() != null
+    drawing.keepSelectionAsClip()
+    if (had) status.text = "Painting inside the selection · tap Selection to edit it"
+}
+
+/** A small pill over the canvas while a selection limits painting; ✕ clears it. */
+internal fun MainActivity.refreshClipChip() {
+    val on = drawing.activeClip != null && !drawing.selecting
+    val chip = clipChip
+    if (!on) { chip?.visibility = android.view.View.GONE; return }
+    if (chip == null) {
+        val pill = galleryButton("Selection on   ✕") {
+            drawing.clearClip()
+            status.text = "Selection cleared"
+        }.apply {
+            textSize = 13f
+            background = galleryShape(0xe6161a20.toInt(), 18, 0xff3d8bff.toInt())
+            setPadding(dp(14), 0, dp(14), 0)
+            contentDescription = "Clear selection"
+            elevation = dp(6).toFloat()
+        }
+        editorWorkspace.addView(pill, android.widget.FrameLayout.LayoutParams(-2, dp(34),
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(10) })
+        clipChip = pill
+    } else chip.visibility = android.view.View.VISIBLE
 }

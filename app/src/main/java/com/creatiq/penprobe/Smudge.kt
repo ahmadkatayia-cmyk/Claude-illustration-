@@ -78,7 +78,23 @@ internal class Smudger(private val radius: Float) {
 internal class SmudgeDab(val x: Float, val y: Float, val strength: Float)
 
 /** Replay a smudge stroke on unpremultiplied full-size pixels, in place. */
-internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: List<SmudgeDab>, alphaLock: Boolean) {
+internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: List<SmudgeDab>, alphaLock: Boolean,
+                          clip: SelectionMove? = null) {
+    if (clip != null && dabs.isNotEmpty()) {
+        // Only the area the dabs reach can change: keep a copy of it, smudge, then put back what is outside.
+        val reach = radius + 3f
+        val x0 = (dabs.minOf { it.x } - reach).toInt().coerceIn(0, w)
+        val y0 = (dabs.minOf { it.y } - reach).toInt().coerceIn(0, h)
+        val x1 = (dabs.maxOf { it.x } + reach).toInt().coerceIn(0, w)
+        val y1 = (dabs.maxOf { it.y } + reach).toInt().coerceIn(0, h)
+        if (x1 <= x0 || y1 <= y0) return
+        val rw = x1 - x0; val rh = y1 - y0
+        val original = IntArray(rw * rh)
+        for (y in 0 until rh) System.arraycopy(px, (y0 + y) * w + x0, original, y * rw, rw)
+        replaySmudge(px, w, h, radius, dabs, alphaLock)
+        restoreOutside(px, w, original, x0, y0, rw, rh, clip)
+        return
+    }
     val keep = if (alphaLock) ByteArray(px.size) { (px[it] ushr 24).toByte() } else null
     premultiplyPixels(px)
     val smudger = Smudger(radius)

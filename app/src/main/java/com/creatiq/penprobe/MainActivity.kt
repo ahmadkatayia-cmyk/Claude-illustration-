@@ -503,8 +503,8 @@ class MainActivity : Activity() {
             topMargin = dp(40)
         })
         rail.addView(opacitySlider, LinearLayout.LayoutParams(dp(34), dp(110)))
-        undo = railButton("↶", "Undo") { drawing.undo() }
-        redo = railButton("↷", "Redo") { drawing.redo() }
+        undo = railButton("↶", "Undo") { keepSelectionForPainting(); drawing.undo() }
+        redo = railButton("↷", "Redo") { keepSelectionForPainting(); drawing.redo() }
         workspace.addView(rail, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.CENTER_VERTICAL).apply {
             leftMargin = dp(7)
         })
@@ -664,6 +664,10 @@ class MainActivity : Activity() {
         if (action != EditorTool.BRUSH) closeBrushLibrary()
         if (action != EditorTool.COLOR) colorPanel?.close()
         when (action) {
+            EditorTool.BRUSH, EditorTool.ERASER, EditorTool.SMUDGE, EditorTool.ADJUSTMENTS -> keepSelectionForPainting()
+            else -> {}
+        }
+        when (action) {
             EditorTool.GALLERY -> saveAndReturnToGallery()
             EditorTool.ACTIONS -> showEditorActions()
             EditorTool.COLOR -> chooseColor()
@@ -692,6 +696,11 @@ class MainActivity : Activity() {
             // Tap Transform again to apply. With nothing selected it takes the whole layer's artwork.
             EditorTool.TRANSFORM -> when {
                 transformPanel != null -> applyTransform()
+                // The kept painting area becomes the selection to transform.
+                !drawing.selecting && drawing.activeClip != null -> {
+                    beginSelection()
+                    if (drawing.canMoveSelection) showTransformPanel()
+                }
                 drawing.canMoveSelection -> showTransformPanel()
                 drawing.selecting -> status.text = "Select an area first, then tap Transform"
                 drawing.selectLayerContent() -> showTransformPanel()
@@ -713,6 +722,7 @@ class MainActivity : Activity() {
     internal var adjustControls: View? = null
     internal var transformPanel: View? = null
     internal var selectionPanel: View? = null
+    internal var clipChip: View? = null
     internal var selectionPanelRefresh: (() -> Unit)? = null
     internal var transformActions: View? = null
     internal var adjustTitle: View? = null
@@ -886,7 +896,9 @@ class MainActivity : Activity() {
     }
 
     internal fun refreshButtons() {
-        val editing = !busy && !drawing.selecting && !editingOpacity
+        // An unmoved selection does not block painting: picking a tool keeps it as the painting area.
+        val editing = !busy && !editingOpacity && (!drawing.selecting || drawing.canKeepSelection)
+        refreshClipChip()
         // The Selection and Transform panels replace the old selection strip.
         selectionScroll.visibility = View.GONE
         selectionPanelRefresh?.invoke()

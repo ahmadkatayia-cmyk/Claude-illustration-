@@ -96,3 +96,12 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Phase 2 tiled undo (0.66): pictures made by fills, filters, smudge, merges and text are 256-px PNG tiles with pixel hashes; unchanged tiles are shared with the previous picture, so undo keeps only changed tiles and saves compress only those. PNG encoding is now actually parallel (it ran on one thread).
 - Export (0.66.1–0.66.2): 4K PNG of the 40–48-layer stress project went from 25.5 s (render 20.5, encode 5.0) to 12.2 s (render 11.7, encode 0.42), then to 5.45 s (render 4.78, encode 0.54) with bands drawn in parallel; strips decode only the tiles they touch; old single-PNG pictures are re-tiled in the background.
 
+
+### UI pass (0.67–0.71)
+
+- Gallery (0.67): logo header, 4:3 cards with size and time, long-press multi-select bar, canvas presets (Screen, Square, HD, 4K, A4, Letter, 4×6, Comic, Social, Story) and Custom with a live maximum per side (0.69.4).
+- Adjustments dock (0.68): title chip, labeled sliders with colored tracks, slim Reset · Before/After · Cancel · Apply bar.
+- Transform (0.69): Freeform/Uniform, Flip, 45°, Fit, Snap, Reset; tap the canvas for Cancel · Apply, tap Transform again to apply; box fits the visible ink (0.69.2). New Smudge/Brush/Eraser/Layers icons (0.69.1). Test builds share one signing key so updates install in place (0.69.3).
+- Selection stage 1 (0.70): panel with Freehand/Rectangle/Ellipse, Add, Remove, Invert, Transform, Copy, Fill, Clear, Done.
+- Selection as painting area (0.71): Done, or picking Brush, Eraser, Smudge or Adjustments, keeps an unmoved selection; strokes, smudge, ColorDrop and every adjustment change only what is inside it, undo/redo stay available, a pill clears it. Strokes store their selection in the file (signature 43525151). Empty layers can be selected.
+- Next: stage 2 pixel selections (Automatic, Feather, Save & Load); Transform Distort and Warp.
