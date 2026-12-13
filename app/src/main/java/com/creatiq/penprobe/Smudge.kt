@@ -90,7 +90,7 @@ internal class Smudger(private val radius: Float, shape: SmudgeShape? = null) {
 internal class SmudgeDab(val x: Float, val y: Float, val strength: Float)
 
 /** A brush stamp as coverage 0..1 on a square grid, sampled by position (0..1, 0..1). */
-internal class SmudgeShape(private val side: Int, private val cover: FloatArray) {
+internal class SmudgeShape(val side: Int, val cover: FloatArray) {
     fun at(u: Float, v: Float): Float {
         val x = (u * side).toInt().coerceIn(0, side - 1)
         val y = (v * side).toInt().coerceIn(0, side - 1)
@@ -105,7 +105,7 @@ internal class SmudgeShape(private val side: Int, private val cover: FloatArray)
 
 /** Replay a smudge stroke on unpremultiplied full-size pixels, in place. */
 internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: List<SmudgeDab>, alphaLock: Boolean,
-                          clip: SelectionMove? = null, shape: SmudgeShape? = null) {
+                          clip: SelectionMove? = null, shape: SmudgeShape? = null, native: Boolean = NativeEngine.enabled) {
     if (clip != null && dabs.isNotEmpty()) {
         // Only the area the dabs reach can change: keep a copy of it, smudge, then put back what is outside.
         val reach = radius + 3f
@@ -117,10 +117,14 @@ internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: Lis
         val rw = x1 - x0; val rh = y1 - y0
         val original = IntArray(rw * rh)
         for (y in 0 until rh) System.arraycopy(px, (y0 + y) * w + x0, original, y * rw, rw)
-        replaySmudge(px, w, h, radius, dabs, alphaLock, shape = shape)
+        replaySmudge(px, w, h, radius, dabs, alphaLock, shape = shape, native = native)
         restoreOutside(px, w, original, x0, y0, rw, rh, clip)
         return
     }
+    // The C++ engine (Creatiq GL builds) gives the same pixels, faster.
+    if (native && NativeEngine.replaySmudge(px, w, h, radius, FloatArray(dabs.size * 3) { i ->
+            val d = dabs[i / 3]; when (i % 3) { 0 -> d.x; 1 -> d.y; else -> d.strength } },
+            shape?.cover, shape?.side ?: 0, alphaLock)) return
     val keep = if (alphaLock) ByteArray(px.size) { (px[it] ushr 24).toByte() } else null
     premultiplyPixels(px)
     val smudger = Smudger(radius, shape)

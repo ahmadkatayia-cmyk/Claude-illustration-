@@ -127,6 +127,10 @@ internal fun MainActivity.showEditorActions() {
         },
     )
 
+    // Creatiq GL: check the C++ engine against Kotlin on this phone.
+    val engine = if (NativeEngine.enabled) listOf(MenuAction(ActionIcon.GAUGE, "Engine check", "C++") { runEngineCheck() })
+        else emptyList()
+
     val panel = column().apply {
         setPadding(dp(8), dp(10), dp(8), dp(8))
         background = galleryShape(0xf2191c21.toInt(), 18, 0xff2f363f.toInt())
@@ -187,7 +191,7 @@ internal fun MainActivity.showEditorActions() {
     group("File", file)
     group("Canvas", canvas)
     group("Layer", layer)
-    group("Testing", tests, muted = true)
+    group("Testing", engine + tests, muted = true)
 
     val screenW = resources.displayMetrics.widthPixels
     val width = minOf(screenW - dp(24), dp(290))
@@ -214,4 +218,50 @@ private fun MainActivity.explainTest(title: String, message: String, run: () -> 
         .setNegativeButton("Cancel", null)
         .setPositiveButton("Run test") { _, _ -> run() }
         .show()
+}
+
+/**
+ * The same smudge strokes through Kotlin and through C++ on a 4K test image: are the pixels identical,
+ * and how long does each take on this phone.
+ */
+private fun MainActivity.runEngineCheck() {
+    status.text = "Engine check running…"
+    Thread {
+        val report = try {
+            val w = 3840; val h = 2160
+            val rnd = java.util.Random(7)
+            val px = IntArray(w * h) { i ->
+                val x = i % w; val y = i / w
+                val a = if ((x / 300 + y / 240) % 3 == 0) 0 else if ((x / 160) % 2 == 0) 160 else 255
+                (a shl 24) or (((x * 3) and 255) shl 16) or (((y * 5) and 255) shl 8) or ((x + y) and 255)
+            }
+            val dabs = ArrayList<SmudgeDab>()
+            var x = 300f; var y = 300f
+            repeat(1500) {
+                x += rnd.nextFloat() * 9f - 2f; y += rnd.nextFloat() * 7f - 2.5f
+                dabs += SmudgeDab(x, y, .3f + rnd.nextFloat() * .6f)
+            }
+            val cover = FloatArray(64 * 64) { i -> ((i * 37) % 97) / 96f }
+            val lines = ArrayList<String>()
+            var allSame = true
+            for ((name, shape) in listOf("Round" to null, "Brush stamp" to SmudgeShape(64, cover))) {
+                val a = px.copyOf(); val b = px.copyOf()
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                replaySmudge(a, w, h, 48f, dabs, false, shape = shape, native = false)
+                val t1 = android.os.SystemClock.elapsedRealtime()
+                replaySmudge(b, w, h, 48f, dabs, false, shape = shape, native = true)
+                val t2 = android.os.SystemClock.elapsedRealtime()
+                var diff = 0
+                for (i in a.indices) if (a[i] != b[i]) diff++
+                if (diff != 0) allSame = false
+                lines += "$name: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (diff == 0) "identical" else "$diff pixels differ"}"
+            }
+            (if (allSame) "Same pixels from both engines.\n\n" else "The engines differ!\n\n") + lines.joinToString("\n")
+        } catch (e: Throwable) { "Engine check failed: ${e.javaClass.simpleName} ${e.message}" }
+        runOnUiThread {
+            status.text = "Engine check done"
+            AlertDialog.Builder(this).setTitle("Smudge · 4K · 1500 dabs").setMessage(report)
+                .setPositiveButton("OK", null).show()
+        }
+    }.start()
 }

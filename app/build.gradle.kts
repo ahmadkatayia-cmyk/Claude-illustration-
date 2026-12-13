@@ -10,8 +10,29 @@ android {
         applicationId = "com.creatiq.gallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 156
-        versionName = "0.81.2"
+        versionCode = 157
+        versionName = "0.82.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+    buildFeatures { buildConfig = true }
+    buildTypes {
+        getByName("debug") { buildConfigField("boolean", "NATIVE_ENGINE", "false") }
+        getByName("release") { buildConfigField("boolean", "NATIVE_ENGINE", "false") }
+        // Creatiq GL: the new engines, installed next to the stable app (its own package and projects).
+        create("gl") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".gl"
+            versionNameSuffix = "-gl"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "NATIVE_ENGINE", "true")
+        }
     }
     // Test builds from GitHub are all signed with this one key, so a new build installs over the
     // previous one (keeping projects). It is only for test builds: never use it for Google Play.

@@ -119,4 +119,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Transform Distort (0.80): third mode next to Freeform/Uniform; four corner handles move on their own (perspective via setPolyToPoly); Flip, 45°, Fit, Reset and drag-to-move work on the corners; stored in the file (signature 43525154).
 - Transform Warp (0.81): fourth mode; a 4×4 Bézier grid over the selection (16 points, drag elsewhere moves it all), preview and result with drawBitmapMesh; Apply bakes the layer to pixels like Liquify (one undo step).
 - Fix (0.81.1): the Warp preview was not drawn (the layer took the plain path unless the selection had moved); undo waits while warping.
+- Native engine start (0.82): Creatiq GL build type (applicationId …gallery.gl, "Creatiq GL", installs next to the stable app) with a C++ library via CMake/NDK; Smudge replay runs in C++ there, pixel-identical to Kotlin (checked on the JVM and in Actions › Engine check). Both APKs are published with each release.
 - Next: soft-edged Transform/Copy, Edit Shape for QuickShape, editable text, Arabic UI; Transform Distort and Warp.
