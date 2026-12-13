@@ -94,7 +94,8 @@ internal fun boundedReplayRegion(layer: SketchLayer, scale: Float, width: Int, h
                 (source.right + source.dx).toDouble(), (source.bottom + source.dy).toDouble())
             continue
         }
-        edit.corners?.let { q ->
+        val q = edit.corners
+        if (q != null) {
             val xs = (0 until 4).map { q[2 * it] * scale.toDouble() }
             val ys = (0 until 4).map { q[2 * it + 1] * scale.toDouble() }
             include(xs.min(), ys.min(), xs.max(), ys.max())
