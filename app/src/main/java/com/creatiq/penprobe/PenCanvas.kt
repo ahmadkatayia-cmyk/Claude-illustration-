@@ -2469,10 +2469,55 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return true
     }
 
+    /** Two or more fingers while selecting: pinch, pan and turn the canvas, or tap to undo and redo. */
+    private var selectionFingers = false
+
     private fun trackSelection(event: MotionEvent): Boolean {
         val w = docWidth.toInt()
         val h = docHeight.toInt()
         val index = event.actionIndex
+        val tap = trackTap(event)
+        if (selectionFingers) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> moveNavigation(event)
+                MotionEvent.ACTION_POINTER_DOWN -> if (firstFinger == -1) resetPair(event) else Unit
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val lifted = event.getPointerId(index)
+                    if (lifted == firstFinger || lifted == secondFinger) resetPair(event, index)
+                }
+                MotionEvent.ACTION_CANCEL -> { selectionFingers = false; endNavigation() }
+                MotionEvent.ACTION_UP -> {
+                    selectionFingers = false
+                    // A moved selection is shown from the layer as it is now: no undo under it.
+                    endNavigation(if (selection?.moved == true) null else tap)
+                    dropInvalidSelection()
+                    selectionChanged()
+                }
+            }
+            postInvalidateOnAnimation()
+            return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isFinger(event, index)) {
+            val first = if (selectionPointer == -1) -1 else event.findPointerIndex(selectionPointer)
+            // A palm next to the S Pen does not interrupt it; a second finger turns the touch into navigation.
+            if (first == -1 || isFinger(event, first)) {
+                if (selectionPointer != -1) {
+                    selection = selectionGestureStart
+                    marqueeDraft = null
+                    handleDrag = null
+                    lasso.clear()
+                    selectionPointer = -1
+                    drawingMarquee = false
+                    selectionGestureStart = null
+                }
+                selectionFingers = true
+                navigation = true
+                resetPair(event)
+                selectionChanged()
+                postInvalidateOnAnimation()
+                return true
+            }
+        }
         fun x(px: Float, py: Float) = viewport.documentX(px, py).coerceIn(0f, w.toFloat())
         fun y(px: Float, py: Float) = viewport.documentY(px, py).coerceIn(0f, h.toFloat())
         fun position(px: Float, py: Float, final: Boolean = false) {
@@ -3581,8 +3626,22 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         afterHistoryChange()
         return timing
     }
-    fun undo(): Boolean { if (smudgePending > 0) return false; cancelAdjust(); return historyStep { history.undo() } }
-    fun redo(): Boolean { if (smudgePending > 0) return false; cancelAdjust(); return historyStep { history.redo() } }
+    fun undo(): Boolean {
+        if (smudgePending > 0 || (selecting && selection?.moved == true)) return false
+        cancelAdjust()
+        return historyStep { history.undo() }.also { dropInvalidSelection() }
+    }
+    fun redo(): Boolean {
+        if (smudgePending > 0 || (selecting && selection?.moved == true)) return false
+        cancelAdjust()
+        return historyStep { history.redo() }.also { dropInvalidSelection() }
+    }
+
+    /** After undo or redo the canvas may have a different size: a selection that no longer fits goes. */
+    private fun dropInvalidSelection() {
+        val w = docWidth.toInt(); val h = docHeight.toInt()
+        if (selection?.valid(w, h) == false) { selection = null; selectionChanged() }
+    }
 
     // ---- Smudge: drag paint around on the active layer. Shown at once on screen; each stroke is then
     // redone on the full-size layer in the background and saved as one undo step. ----

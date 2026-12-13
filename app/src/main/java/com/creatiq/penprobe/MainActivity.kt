@@ -503,8 +503,9 @@ class MainActivity : Activity() {
             topMargin = dp(40)
         })
         rail.addView(opacitySlider, LinearLayout.LayoutParams(dp(34), dp(110)))
-        undo = railButton("↶", "Undo") { keepSelectionForPainting(); drawing.undo() }
-        redo = railButton("↷", "Redo") { keepSelectionForPainting(); drawing.redo() }
+        // Undo and redo leave the Selection panel open.
+        undo = railButton("↶", "Undo") { drawing.undo(); refreshButtons() }
+        redo = railButton("↷", "Redo") { drawing.redo(); refreshButtons() }
         workspace.addView(rail, FrameLayout.LayoutParams(-2, -2, Gravity.LEFT or Gravity.CENTER_VERTICAL).apply {
             leftMargin = dp(7)
         })
