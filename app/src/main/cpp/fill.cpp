@@ -1,6 +1,5 @@
 #include "fill.h"
 #include <cstdlib>
-#include <thread>
 #include <algorithm>
 
 namespace creatiq {
@@ -14,33 +13,22 @@ DropMap::DropMap(int w, int h, int start, uint32_t seed) : w_(w), h_(h) {
     buckets_[0].push_back(start);
 }
 
-void DropMap::prepareRows(const uint32_t* rows, int y0, int y1) {
-    size_t n = (size_t)(y1 - y0) * w_;
-    if (diff_.empty()) diff_.resize((size_t)w_ * h_);
-    uint8_t* out = diff_.data() + (size_t)y0 * w_;
-    const uint32_t* px = rows;
-    unsigned cores = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
-    auto part = [&](size_t from, size_t to) {
-        for (size_t q = from; q < to; q++) {
-            uint32_t c0 = px[q];
-            int a = (int)(c0 >> 24);
-            int d = std::abs(a - sa_);
-            int e = std::abs(channel(c0, 16, a) - sr_); if (e > d) d = e;
-            e = std::abs(channel(c0, 8, a) - sg_); if (e > d) d = e;
-            e = std::abs(channel(c0, 0, a) - sb_); if (e > d) d = e;
-            out[q] = (uint8_t)d;
-        }
+int DropMap::run(const uint32_t* px, int8_t* cost, int level, long budget) {
+    // A pixel's difference from the seed is worked out only when the fill reaches it, so a small
+    // area is ready as soon as it is explored (like the Kotlin map).
+    if (diff_.empty()) diff_.assign((size_t)w_ * h_, 255);
+    uint8_t* cache = diff_.data();
+    auto diffAt = [&](size_t q) -> int {
+        if (cache[q] != 255) return cache[q];
+        uint32_t c0 = px[q];
+        int a = (int)(c0 >> 24);
+        int d = std::abs(a - sa_);
+        int e = std::abs(channel(c0, 16, a) - sr_); if (e > d) d = e;
+        e = std::abs(channel(c0, 8, a) - sg_); if (e > d) d = e;
+        e = std::abs(channel(c0, 0, a) - sb_); if (e > d) d = e;
+        cache[q] = (uint8_t)d;
+        return d;
     };
-    if (cores == 1 || n < 65536) { part(0, n); return; }
-    std::vector<std::thread> threads;
-    for (unsigned t = 1; t < cores; t++) threads.emplace_back(part, n * t / cores, n * (t + 1) / cores);
-    part(0, n / cores);
-    for (auto& t : threads) t.join();
-}
-
-int DropMap::run(int8_t* cost, int level, long budget) {
-    if (diff_.empty()) return -3;
-    const uint8_t* diff = diff_.data();
     int last = level < 0 ? 0 : (level > 254 ? 254 : level);
     long work = 0;
     int bucket = done_ + 1;
@@ -48,7 +36,7 @@ int DropMap::run(int8_t* cost, int level, long budget) {
     // within b of the seed spreads as runs along rows (scanline); a neighbour above b gets its own
     // difference as its final cost and waits in that level. Same costs as the pixel-by-pixel queue.
     auto reach = [&](int q, int b, std::vector<int>& here) {
-        int d = diff[q];
+        int d = diffAt((size_t)q);
         if (d <= b) { cost[q] = (int8_t)b; here.push_back(q); }
         else { int c = d > 254 ? 254 : d; cost[q] = (int8_t)c; buckets_[c].push_back(q); }
     };
@@ -61,8 +49,8 @@ int DropMap::run(int8_t* cost, int level, long budget) {
             size_t row = (size_t)y * w_;
             // Grow the run left and right over pixels within this level.
             int l = x, r = x;
-            while (l > 0 && cost[row + l - 1] == -1 && diff[row + l - 1] <= bucket) { cost[row + l - 1] = (int8_t)bucket; l--; }
-            while (r < w_ - 1 && cost[row + r + 1] == -1 && diff[row + r + 1] <= bucket) { cost[row + r + 1] = (int8_t)bucket; r++; }
+            while (l > 0 && cost[row + l - 1] == -1 && diffAt(row + l - 1) <= bucket) { cost[row + l - 1] = (int8_t)bucket; l--; }
+            while (r < w_ - 1 && cost[row + r + 1] == -1 && diffAt(row + r + 1) <= bucket) { cost[row + r + 1] = (int8_t)bucket; r++; }
             if (l > 0 && cost[row + l - 1] == -1) reach((int)(row + l - 1), bucket, list);
             if (r < w_ - 1 && cost[row + r + 1] == -1) reach((int)(row + r + 1), bucket, list);
             for (int ny = y - 1; ny <= y + 1; ny += 2) {
@@ -70,11 +58,11 @@ int DropMap::run(int8_t* cost, int level, long budget) {
                 size_t nrow = (size_t)ny * w_;
                 for (int nx = l; nx <= r; nx++) {
                     if (cost[nrow + nx] != -1) continue;
-                    if (diff[nrow + nx] <= bucket) {
+                    if (diffAt(nrow + nx) <= bucket) {
                         // One seed per stretch: the run grown from it covers the rest of the stretch.
                         cost[nrow + nx] = (int8_t)bucket;
                         list.push_back((int)(nrow + nx));
-                        while (nx < r && cost[nrow + nx + 1] == -1 && diff[nrow + nx + 1] <= bucket) nx++;
+                        while (nx < r && cost[nrow + nx + 1] == -1 && diffAt(nrow + nx + 1) <= bucket) nx++;
                     } else reach((int)(nrow + nx), bucket, list);
                 }
             }

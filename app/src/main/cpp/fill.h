@@ -9,16 +9,13 @@ namespace creatiq {
 class DropMap {
 public:
     DropMap(int w, int h, int start, uint32_t seed);
-    // Each pixel's color difference from the seed for rows [y0, y1), on all cores. Call for every row
-    // before run (the pixels are only needed here).
-    void prepareRows(const uint32_t* rows, int y0, int y1);
     // Explore up to level. budget: pixels to visit before returning (<= 0: no limit).
     // Returns the level now final; when the budget ran out first, -100 minus that level.
-    int run(int8_t* cost, int level, long budget);
+    int run(const uint32_t* px, int8_t* cost, int level, long budget);
 private:
     int w_, h_, sa_, sr_, sg_, sb_, done_ = -1;
     std::vector<int> buckets_[255];
-    // Each pixel's color difference from the seed (0..255), worked out once on all cores.
+    // Each pixel's difference from the seed, filled in as the fill reaches it (255: not yet).
     std::vector<uint8_t> diff_;
 
 };

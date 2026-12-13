@@ -14,9 +14,9 @@ internal object NativeEngine {
                                          cover: FloatArray?, side: Int, alphaLock: Boolean): Boolean
 
     /** ColorDrop threshold map (see DropCosts): create, run level by level with a work budget, free. */
-    @JvmStatic external fun dropCreate(px: IntArray, w: Int, h: Int, start: Int, seed: Int): Long
+    @JvmStatic external fun dropCreate(w: Int, h: Int, start: Int, seed: Int): Long
     /** The level now final; when the budget ran out first, -100 minus that level. */
-    @JvmStatic external fun dropRun(handle: Long, cost: ByteArray, level: Int, budget: Long): Int
+    @JvmStatic external fun dropRun(handle: Long, px: IntArray, cost: ByteArray, level: Int, budget: Long): Int
     @JvmStatic external fun dropFree(handle: Long)
 
     @JvmStatic external fun applyColorDrop(px: IntArray, cost: ByteArray, w: Int, h: Int, level: Int, color: Int,

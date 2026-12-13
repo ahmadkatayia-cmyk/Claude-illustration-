@@ -265,11 +265,18 @@ private fun MainActivity.runEngineCheck() {
                 val a = if (line) 255 else if ((x / 400 + y / 320) % 4 == 0) ((x * y) % 200) else 0
                 (a shl 24) or (((x / 7) and 255) shl 16) or (((y / 5) and 255) shl 8) or ((x xor y) and 255)
             }
+            // What the artist waits for: the first preview, a small area at 30%.
             var t0 = clock()
-            val kc = DropCosts(art, w, h, 900, 700, native = false).also { it.runTo(254) }.cost
+            DropCosts(art, w, h, 900, 700, native = false).runTo(dropLevel(30))
             var t1 = clock()
-            val nc = DropCosts(art, w, h, 900, 700, native = true).also { it.runTo(254); it.finish() }.cost
+            DropCosts(art, w, h, 900, 700, native = true).also { it.runTo(dropLevel(30)); it.finish() }
             var t2 = clock()
+            lines += "ColorDrop first preview: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms"
+            t0 = clock()
+            val kc = DropCosts(art, w, h, 900, 700, native = false).also { it.runTo(254) }.cost
+            t1 = clock()
+            val nc = DropCosts(art, w, h, 900, 700, native = true).also { it.runTo(254); it.finish() }.cost
+            t2 = clock()
             val sameCost = kc.contentEquals(nc)
             if (!sameCost) allSame = false
             lines += "ColorDrop map: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (sameCost) "identical" else "differ"}"
