@@ -1998,7 +1998,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         adjust?.let { drawAdjusted(canvas, it, alpha, clipped); return }
         val hasLiveInk = pending != null && hasStrokeOverlay
         val activeMask = currentMask
-        val multi = hasLiveInk || selection?.moved == true || activeMask != null
+        val multi = hasLiveInk || selection?.moved == true || warp != null || activeMask != null
         if (!multi) {
             val paint = if (clipped) clipDisplayPaint else if (alpha < 255) activeOpacityPaint else filtered
             paint.alpha = alpha
@@ -4143,12 +4143,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return timing
     }
     fun undo(): Boolean {
-        if (smudgePending > 0 || (selecting && selection?.moved == true)) return false
+        if (smudgePending > 0 || warp != null || (selecting && selection?.moved == true)) return false
         cancelAdjust()
         return historyStep { history.undo() }.also { dropInvalidSelection() }
     }
     fun redo(): Boolean {
-        if (smudgePending > 0 || (selecting && selection?.moved == true)) return false
+        if (smudgePending > 0 || warp != null || (selecting && selection?.moved == true)) return false
         cancelAdjust()
         return historyStep { history.redo() }.also { dropInvalidSelection() }
     }
