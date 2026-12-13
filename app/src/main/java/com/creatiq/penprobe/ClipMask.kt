@@ -12,11 +12,16 @@ internal class ClipCoverage(val w: Int, val h: Int, private val stride: Int, pri
 }
 
 /** The selection drawn as an alpha mask, at [scale] and shifted by ([dx], [dy]). */
-internal fun clipBitmap(clip: SelectionMove, w: Int, h: Int, scale: Float = 1f, dx: Float = 0f, dy: Float = 0f): Bitmap? {
+/**
+ * [config] ALPHA_8 is for reading coverage. To draw as a mask (DST_IN) use ARGB_8888: an ALPHA_8 bitmap is
+ * drawn as coverage of the paint's opaque color, so DST_IN would keep everything.
+ */
+internal fun clipBitmap(clip: SelectionMove, w: Int, h: Int, scale: Float = 1f, dx: Float = 0f, dy: Float = 0f,
+                        config: Bitmap.Config = Bitmap.Config.ALPHA_8): Bitmap? {
     if (w <= 0 || h <= 0) return null
     val path = Path()
     if (!selectionPath(path, clip, scale, dx, dy)) return null
-    val b = try { Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8) } catch (_: OutOfMemoryError) { return null }
+    val b = try { Bitmap.createBitmap(w, h, config) } catch (_: OutOfMemoryError) { return null }
     Canvas(b).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         // Feathered: the edge fades over the feather radius (at this scale).
         if (clip.feather > 0f) maskFilter = android.graphics.BlurMaskFilter(clip.feather * scale, android.graphics.BlurMaskFilter.Blur.NORMAL)

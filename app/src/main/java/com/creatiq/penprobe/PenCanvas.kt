@@ -296,7 +296,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val key = listOf(soft, w, h, workScale, workBounds.left, workBounds.top)
         if (key != softMaskKey || softMask == null) {
             softMask?.recycle()
-            softMask = clipBitmap(soft, w, h, workScale, workBounds.left, workBounds.top)
+            softMask = clipBitmap(soft, w, h, workScale, workBounds.left, workBounds.top, Bitmap.Config.ARGB_8888)
             softMaskKey = key
         }
         return softMask
@@ -4136,7 +4136,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         adjust = AdjustSession(kind, state.active, state.layer, base)
         clipNow?.let { c ->
             adjust!!.clip = c
-            adjust!!.clipMask = clipBitmap(c, base.width, base.height, base.width / docWidth)
+            adjust!!.clipMask = clipBitmap(c, base.width, base.height, base.width / docWidth, config = Bitmap.Config.ARGB_8888)
         }
         if (kind == AdjustKind.LIQUIFY) startLiquify(adjust!!)
         if (kind == AdjustKind.CLONE) {

@@ -115,4 +115,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Save & Load selections (0.77): Save in the Selection panel, up to 12 per project as thumbnails (tap to load, hold to delete), stored in the file (signature 43525152).
 - Feather stage 1 (0.78): Feather slider in the Selection panel (0–250 px, blue soft preview); Fill, Clear, adjustments, Smudge and ColorDrop use the soft edge; stored in the file (signature 43525153). Brush/eraser strokes still clip hard (stage 2); Transform and Copy cut hard.
 - Feather stage 2 (0.79): brush and eraser strokes fade at a feathered edge, live (overlay masked by the soft edge) and in replay (layer SRC_IN over the blurred shape). The eraser now paints with its own library brush (it was always Classic).
+- Fix (0.79.1): projects with an eraser stroke made with a library brush failed to open (the reader still required Classic for erasers); feathered strokes leaked because ALPHA_8 masks draw as coverage of an opaque color, so DST_IN kept everything: masks drawn with DST_IN are ARGB now.
 - Next: Transform Distort and Warp; Transform Distort and Warp.

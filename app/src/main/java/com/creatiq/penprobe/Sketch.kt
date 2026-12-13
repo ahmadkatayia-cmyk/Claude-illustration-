@@ -971,7 +971,8 @@ internal object SketchCodec {
                     2 -> readClipShape(input, width.toInt(), height.toInt(), false, hasFeather).also { lastClip = it }
                     else -> throw IllegalArgumentException("clip")
                 }
-                require(recipe.valid() && (!erase || (tip == BrushTip.CLASSIC && recipe == BrushRecipe.BASE)))
+                // Erasers paint with their own brush since 0.79 (any tip and recipe).
+                require(recipe.valid())
                 require(tip != BrushTip.CLASSIC || recipe == BrushRecipe.BASE)
                 if ((signature == OPACITY || hasTips) && !erase) require(color ushr 24 > 0)
                 else require(color ushr 24 == 255)
