@@ -131,6 +131,13 @@ internal fun MainActivity.showEditorActions() {
                 replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
             }
         },
+        MenuAction(ActionIcon.GAUGE, "Layer render check", "full size") {
+            explainTest("Layer render check",
+                "A speed test for checking the app, not a drawing tool.\n\n" +
+                "It draws the active layer at full canvas size twice: the old way (one core) and the new way " +
+                "(row bands on all cores), then compares the pixels and the times.\n\n" +
+                "Your drawing is not changed. Don't touch the screen while it runs.") { runLayerRenderCheck() }
+        },
     )
 
     // Creatiq GL: check the C++ engine against Kotlin on this phone.
@@ -219,6 +226,40 @@ internal fun MainActivity.showEditorActions() {
 }
 
 /** Test tools say what they do first, so a curious tap does not replace the artwork. */
+/** The active layer at full size, drawn whole and in bands: same pixels? how much faster? */
+private fun MainActivity.runLayerRenderCheck() {
+    val layer = drawing.layerState.layer
+    val w = drawing.documentWidth.toInt()
+    val h = drawing.documentHeight.toInt()
+    if (w <= 0 || h <= 0) return
+    status.text = "Layer render check running…"
+    drawing.bakingPaused = true
+    Thread {
+        val report = try {
+            val clock = { android.os.SystemClock.elapsedRealtime() }
+            val t0 = clock()
+            val whole = renderLayerFull(layer, w, h, bands = 1)
+            val t1 = clock()
+            val banded = renderLayerFull(layer, w, h)
+            val t2 = clock()
+            val diff = differentPixels(whole, banded)
+            whole.recycle(); banded.recycle()
+            val cores = Runtime.getRuntime().availableProcessors()
+            "${layer.name} · ${w}×$h · ${layer.strokes.size} strokes · " +
+                "${layer.strokes.sumOf { it.points.size }} points" + (if (layer.image != null) " · picture" else "") +
+                "\n\nWhole (old): ${t1 - t0} ms\nBands (new): ${t2 - t1} ms · $cores cores\n\n" +
+                if (diff == 0) "Same pixels." else "$diff pixels differ!"
+        } catch (e: OutOfMemoryError) { "Not enough memory for the check" }
+        catch (e: Throwable) { "Check failed: ${e.javaClass.simpleName} ${e.message}" }
+        runOnUiThread {
+            drawing.bakingPaused = false
+            status.text = "Layer render check done"
+            AlertDialog.Builder(this).setTitle("Layer render check").setMessage(report)
+                .setPositiveButton("OK", null).show()
+        }
+    }.start()
+}
+
 private fun MainActivity.explainTest(title: String, message: String, run: () -> Unit) {
     AlertDialog.Builder(this).setTitle(title).setMessage(message)
         .setNegativeButton("Cancel", null)

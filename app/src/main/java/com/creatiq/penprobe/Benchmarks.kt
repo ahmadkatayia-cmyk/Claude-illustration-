@@ -268,6 +268,7 @@ internal fun MainActivity.showLayerDiagnostics() {
         if (picked == labels.size - 1) {
             val exits = CrashLog.exitReasons(this)
             val report = (exits?.let { "How the last runs ended (from Android):\n$it\n\n" } ?: "") +
+                (UiWatchdog.read(filesDir)?.let { "Last time the screen froze (2 s or more):\n$it\n\n" } ?: "") +
                 (CrashLog.read(filesDir)?.let { "Last uncaught error:\n$it" } ?: "No uncaught error recorded.")
             AlertDialog.Builder(this).setTitle("Last crash report").setMessage(report)
                 .setPositiveButton("Done", null).show()

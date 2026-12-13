@@ -67,10 +67,75 @@ internal object CrashLog {
                     else -> "reason ${r.reason}"
                 }
                 "${time.format(Date(r.timestamp))} · $why · memory ${r.pss / 1024} MB (resident ${r.rss / 1024} MB)" +
-                    (r.description?.takeIf { it.isNotBlank() }?.let { "\n   $it" } ?: "")
+                    (r.description?.takeIf { it.isNotBlank() }?.let { "\n   $it" } ?: "") +
+                    (if (r.reason == android.app.ApplicationExitInfo.REASON_ANR) anrMainThread(r)?.let {
+                        "\n   What the app was doing (main thread):\n$it" } ?: "" else "")
             }
         }.getOrNull()
     }
+}
+
+/**
+ * The main thread's stack from Android's ANR trace: the app's own lines first, so the screenshot
+ * shows which part of Creatiq kept the screen from answering.
+ */
+@android.annotation.TargetApi(Build.VERSION_CODES.R)
+private fun anrMainThread(r: android.app.ApplicationExitInfo): String? = runCatching {
+    val text = r.traceInputStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: return@runCatching null
+    val lines = text.lines()
+    val start = lines.indexOfFirst { it.startsWith("\"main\"") }
+    if (start < 0) return@runCatching null
+    val block = lines.drop(start).takeWhile { it.isNotBlank() }
+    stackSummary(block.first(), block.drop(1).map { it.trim() })
+}.getOrNull()
+
+/** A short stack: the state line, then up to 12 frames, Creatiq's frames kept even if deep. */
+internal fun stackSummary(head: String, frames: List<String>): String {
+    val calls = frames.filter { it.startsWith("at ") || it.startsWith("native:") || it.startsWith("- ") }
+    val ours = calls.filter { "creatiq" in it }
+    val shown = (calls.take(6) + ours.take(10)).distinct().take(16)
+    return "   " + head.take(120) + "\n" + shown.joinToString("\n") { "     " + it.removePrefix("at ").take(110) }
+}
+
+/**
+ * Watches the main thread: when it does not answer for [STALL_MS], its stack is written down
+ * (once per freeze, with how long it lasted), so a freeze that ends in "not responding" can be traced.
+ */
+internal object UiWatchdog {
+    private const val FILE = "last-freeze.txt"
+    private const val STALL_MS = 2_000L
+    @Volatile private var started = false
+
+    fun start(dir: File) {
+        if (started) return
+        started = true
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val mainThread = android.os.Looper.getMainLooper().thread
+        val answered = java.util.concurrent.atomic.AtomicLong(0)
+        val ping = Runnable { answered.set(android.os.SystemClock.uptimeMillis()) }
+        Thread({
+            val clock = { android.os.SystemClock.uptimeMillis() }
+            while (true) {
+                val sent = clock()
+                main.post(ping)
+                Thread.sleep(STALL_MS)
+                if (answered.get() >= sent) continue
+                // Frozen: note where, then keep the record updated with the length until it answers.
+                val trace = mainThread.stackTrace.map { "at $it" }
+                val time = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+                fun write(ms: Long, over: Boolean) = runCatching {
+                    File(dir, FILE).writeText("$time · screen froze ${if (over) "" else "at least "}$ms ms · App ${BuildConfigInfo.version}\n" +
+                        stackSummary("The app was in:", trace))
+                }
+                write(clock() - sent, false)
+                while (answered.get() < sent && clock() - sent < 60_000) Thread.sleep(250)
+                val end = answered.get()
+                write((if (end >= sent) end else clock()) - sent, end >= sent)
+            }
+        }, "creatiq-watchdog").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+    }
+
+    fun read(dir: File): String? = runCatching { File(dir, FILE).takeIf { it.exists() }?.readText() }.getOrNull()
 }
 
 internal object BuildConfigInfo {

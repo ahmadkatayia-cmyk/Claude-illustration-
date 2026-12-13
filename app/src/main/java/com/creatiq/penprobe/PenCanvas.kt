@@ -5138,10 +5138,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             var renderMs = 0L; var effectMs = 0L; var pngMs = 0L
             val image = try {
                 val layerPixels = if (cached != null) Bitmap.createBitmap(cached.pixels, w, h, Bitmap.Config.ARGB_8888)
-                else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
-                    drawVectorLayer(Canvas(it), a.source.copy(mask = null), StrokeInk(), 1f, 0f, 0f,
-                        isolated = it, documentWidth = w, documentHeight = h)
-                }
+                else renderLayerFull(a.source, w, h)
                 renderMs = SystemClock.uptimeMillis() - started
                 val original = if (pencilMask != null || clipShape != null) IntArray(w * h).also { layerPixels.getPixels(it, 0, w, 0, 0, w, h) } else null
                 var result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {

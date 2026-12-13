@@ -21,21 +21,10 @@ private val mergeLayerPool by lazy {
 
 /** One layer at full size: its picture, strokes and mask. */
 private fun drawMergeLayer(layer: SketchLayer, w: Int, h: Int): Bitmap {
-    val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    // Photo and strokes in row bands on all cores; then the mask on the whole layer.
+    val target = renderLayerFull(layer, w, h)
     try {
-        val c = Canvas(target)
-        layer.image?.let { image ->
-            val photo = image.decode(1)
-            if (photo != null) {
-                c.drawBitmap(photo, null, RectF(0f, 0f, image.width.toFloat(), image.height.toFloat()),
-                    Paint(Paint.FILTER_BITMAP_FLAG))
-                photo.recycle()
-            }
-        }
-        val ink = StrokeInk()
-        drawVectorLayer(c, layer.copy(image = null, mask = null), ink, 1f, 0f, 0f,
-            isolated = target, documentWidth = w, documentHeight = h)
-        if (!layer.mask.isNullOrEmpty()) applySavedMask(c, layer, ink, 1f, 0, maskCoveragePaint())
+        if (!layer.mask.isNullOrEmpty()) applySavedMask(Canvas(target), layer, StrokeInk(), 1f, 0, maskCoveragePaint())
         return target
     } catch (e: Throwable) {
         target.recycle()
@@ -56,9 +45,10 @@ internal fun renderMerged(layers: List<SketchLayer>, docW: Float, docH: Float, w
         renderClippedProject(Sketch(docW, docH, layers), bitmap, 1f, null, Color.TRANSPARENT)
         return MergedPixels(bitmap, 0, (System.nanoTime() - start) / 1_000_000, 1)
     }
-    val perLayer = w.toLong() * h * 4
-    val workers = ((Runtime.getRuntime().maxMemory() / 2) / perLayer).toInt()
-        .coerceIn(1, (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4))
+    // Each layer already uses every core (row bands), so one is drawn while the next waits ready:
+    // at most three full-size layers besides the result. Layer pixels live outside the Java heap,
+    // so the old "as many as the heap allows" count could ask for more than the device had.
+    val workers = 1
     val inked = layers.indices.filter { layers[it].drawsInk() }.toSet()
     val futures = arrayOfNulls<Future<Bitmap>>(layers.size)
     var waitNs = 0L

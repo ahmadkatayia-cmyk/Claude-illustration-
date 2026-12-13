@@ -204,6 +204,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         BuildConfigInfo.version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
         CrashLog.install(filesDir)
+        UiWatchdog.start(filesDir)
         pendingBrushFile = savedInstanceState?.getByteArray("pendingBrushFile")
         store = ProjectStore(filesDir)
         val preferences = getSharedPreferences("creatiq-tools", MODE_PRIVATE)
