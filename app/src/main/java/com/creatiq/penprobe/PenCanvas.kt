@@ -879,6 +879,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private class DropSession(val index: Int, val source: SketchLayer, val color: Int, val alphaLock: Boolean,
                               val w: Int, val h: Int, val seedX: Int, val seedY: Int) {
         @Volatile var cancelled = false
+        /** The kept selection the fill stays inside (soft-edged when feathered). */
+        var clip: SelectionMove? = null
         var pixels: IntArray? = null
         var cost: ByteArray? = null
         var preview: Bitmap? = null
@@ -1051,6 +1053,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             it.image === refLayer.image && it.pixels.size == w * h }
         session.usedReference = refLayer != null
         val dropClip = clipNow
+        session.clip = dropClip
         drop = session
         dropBakeWasPaused = bakingPaused
         bakingPaused = true
@@ -1135,7 +1138,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             var pngMs = 0L
             var raster: Bitmap? = null
             val image = try {
+                val soft = session.clip?.takeIf { it.feather > 0f }
+                val before = if (soft != null) pixels.copyOf() else null
                 applyColorDrop(pixels, cost, session.w, session.h, dropLevel(percent), session.color, session.alphaLock)
+                if (soft != null && before != null) restoreOutside(pixels, session.w, before, 0, 0, session.w, session.h, soft)
                 val pngStart = SystemClock.uptimeMillis()
                 val tiled = LayerImage.fromPixels(pixels, session.w, session.h, session.source.image)
                 pngMs = SystemClock.uptimeMillis() - pngStart
@@ -2047,8 +2053,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun drawMarquee(canvas: Canvas) {
         val combining = drawingMarquee && (selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT)
-        if (selection != null) drawSelectionOutline(canvas, selection)
-        else if (!selecting) clipNow?.let { drawSelectionOutline(canvas, it) }
+        val shown = selection
+        if (shown != null) { drawFeather(canvas, shown); drawSelectionOutline(canvas, shown) }
+        else if (!selecting) clipNow?.let { drawFeather(canvas, it); drawSelectionOutline(canvas, it) }
         if (drawingMarquee && (marqueeDraft != null || lasso.size >= 2)) {
             drawSelectionOutline(canvas, marqueeDraft, when {
                 !combining -> 0xff1455c7.toInt()
@@ -2276,7 +2283,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val t = floor(bounds.top).toInt().coerceIn(next.top, next.bottom)
         val r = ceil(bounds.right).toInt().coerceIn(next.left, next.right)
         val b = ceil(bounds.bottom).toInt().coerceIn(next.top, next.bottom)
-        selection = if (l < r && t < b) next.copy(left = l, top = t, right = r, bottom = b) else null
+        selection = if (l < r && t < b) next.copy(left = l, top = t, right = r, bottom = b, feather = old.feather) else null
     }
 
     fun cancelSelection() {
@@ -2323,6 +2330,30 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     /** Clear the selected area (keep selecting). */
+    /** Soften the selection's edge (canvas pixels). Not for a moved selection. */
+    fun setSelectionFeather(radius: Float): Boolean {
+        val m = selection ?: return false
+        if (!selecting || m.moved) return false
+        selection = m.copy(feather = radius.coerceIn(0f, MAX_FEATHER))
+        invalidate()
+        return true
+    }
+
+    private val featherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x553d8bff }
+    private val featherPath = Path()
+    private var featherRadius = -1f
+
+    /** A soft blue wash showing how far a feathered selection reaches. */
+    private fun drawFeather(canvas: Canvas, m: SelectionMove) {
+        if (m.feather <= 0f || m.moved) return
+        if (!selectionPath(featherPath, m)) return
+        if (featherRadius != m.feather) {
+            featherRadius = m.feather
+            featherPaint.maskFilter = BlurMaskFilter(m.feather, BlurMaskFilter.Blur.NORMAL)
+        }
+        canvas.drawPath(featherPath, featherPaint)
+    }
+
     /** Selections saved with the project (Selection › Save), newest last. Not part of undo. */
     var savedSelections: List<SelectionMove> = emptyList()
         private set
@@ -2392,7 +2423,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     val path = Path()
                     if (!selectionPath(path, m)) null else {
                         Canvas(bitmap).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            if (clear) xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                            if (m.feather > 0f) maskFilter = BlurMaskFilter(m.feather, BlurMaskFilter.Blur.NORMAL)
+                            // DST_OUT keeps the soft edge partly (CLEAR would not).
+                            if (clear) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
                             else {
                                 this.color = color or 0xff000000.toInt()
                                 if (layer.alphaLock) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)

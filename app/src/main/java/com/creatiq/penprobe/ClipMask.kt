@@ -17,7 +17,10 @@ internal fun clipBitmap(clip: SelectionMove, w: Int, h: Int, scale: Float = 1f, 
     val path = Path()
     if (!selectionPath(path, clip, scale, dx, dy)) return null
     val b = try { Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8) } catch (_: OutOfMemoryError) { return null }
-    Canvas(b).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG))
+    Canvas(b).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Feathered: the edge fades over the feather radius (at this scale).
+        if (clip.feather > 0f) maskFilter = android.graphics.BlurMaskFilter(clip.feather * scale, android.graphics.BlurMaskFilter.Blur.NORMAL)
+    })
     return b
 }
 
@@ -63,7 +66,9 @@ internal fun restoreOutside(px: IntArray, w: Int, original: IntArray, x0: Int, y
 internal fun blockOutside(cost: ByteArray, clip: SelectionMove, w: Int, h: Int) {
     val cover = clipCoverage(clip, w, h) ?: return
     val blocked = (DROP_UNREACHED - 1).toByte()
+    // A soft edge fills wherever the selection reaches at all, then is blended by its coverage.
+    val limit = if (clip.feather > 0f) 1 else 128
     for (y in 0 until h) for (x in 0 until w) {
-        if (cover.at(x, y) < 128) cost[y * w + x] = blocked
+        if (cover.at(x, y) < limit) cost[y * w + x] = blocked
     }
 }

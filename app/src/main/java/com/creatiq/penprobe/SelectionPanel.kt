@@ -89,8 +89,53 @@ internal fun MainActivity.showSelectionPanel() {
     }
     panel.addView(grid, LinearLayout.LayoutParams(-1, -2))
 
+    // Feather: a slider that softens the selection's edge (shown under the grid while open).
+    val featherBox = column().apply { visibility = View.GONE; setPadding(dp(4), dp(4), dp(4), 0) }
+    val featherHead = row()
+    featherHead.addView(label("Feather").apply { textSize = 13f; setTextColor(0xffa9b1bc.toInt()) },
+        LinearLayout.LayoutParams(0, -2, 1f))
+    val featherValue = label("0 px").apply { textSize = 13f; setTextColor(android.graphics.Color.WHITE) }
+    featherHead.addView(featherValue)
+    featherBox.addView(featherHead)
+    // Squared so small radii get most of the slider.
+    fun featherOf(progress: Int) = (progress / 100f).let { it * it } * MAX_FEATHER
+    fun progressOf(radius: Float) = (kotlin.math.sqrt(radius / MAX_FEATHER) * 100f).toInt()
+    val featherBar = android.widget.SeekBar(this).apply {
+        max = 100
+        contentDescription = "Feather"
+        thumb = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(android.graphics.Color.WHITE)
+            setStroke(dp(2), 0xff1b2027.toInt())
+            setSize(dp(20), dp(20))
+        }
+        setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(b: android.widget.SeekBar) = Unit
+            override fun onStopTrackingTouch(b: android.widget.SeekBar) = Unit
+            override fun onProgressChanged(b: android.widget.SeekBar, v: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val radius = featherOf(v)
+                featherValue.text = "${radius.toInt()} px"
+                if (!drawing.setSelectionFeather(radius)) status.text = "Select an area first (not moved), then feather it"
+            }
+        })
+    }
+    featherBox.addView(featherBar, LinearLayout.LayoutParams(-1, dp(32)))
+    panel.addView(featherBox, LinearLayout.LayoutParams(-1, -2))
+
     // Saved selections: Save on the left, then a thumbnail per saved one. Tap to load, hold to delete.
     val savedRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0) }
+    val featherButton = galleryButton("◌ Feather") {
+        featherBox.visibility = if (featherBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        val radius = drawing.selectionDraft()?.feather ?: 0f
+        featherBar.progress = progressOf(radius)
+        featherValue.text = "${radius.toInt()} px"
+        selectionPanelRefresh?.invoke()
+    }.apply {
+        textSize = 13f
+        setPadding(dp(12), 0, dp(12), 0)
+    }
+    savedRow.addView(featherButton, LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(6) })
     val save = galleryButton("＋ Save") {
         status.text = when {
             drawing.selectionDraft() == null -> "Select an area first, then save it"
@@ -167,6 +212,16 @@ internal fun MainActivity.showSelectionPanel() {
         for (b in listOf(invert, transform, copy, fill, clear)) b.isEnabled = has
         save.isEnabled = has && drawing.selectionDraft()?.moved != true
         save.alpha = if (save.isEnabled) 1f else .45f
+        featherButton.isEnabled = save.isEnabled
+        featherButton.alpha = save.alpha
+        val open = featherBox.visibility == View.VISIBLE
+        featherButton.background = if (open) galleryShape(0xff2b3a48.toInt(), 14, 0xff54c7eb.toInt())
+            else gallerySurface(0xff232a33.toInt(), 14)
+        if (!save.isEnabled && open) featherBox.visibility = View.GONE
+        // Follow the selection (a loaded one brings its own feather).
+        if (open && !featherBar.isPressed) drawing.selectionDraft()?.let {
+            featherBar.progress = progressOf(it.feather); featherValue.text = "${it.feather.toInt()} px"
+        }
         fillSaved()
         bottom.visibility = if (transformPanel != null) View.GONE else View.VISIBLE
     }

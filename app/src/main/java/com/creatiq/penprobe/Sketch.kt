@@ -635,7 +635,11 @@ internal object SketchCodec {
     /** Saved selections follow the layers. */
     private const val SAVED_SELECTIONS = 0x43525152
 
-    private fun writeClipShape(out: DataOutputStream, m: SelectionMove) {
+    /** Clip and saved selections carry a feather radius. */
+    private const val FEATHER = 0x43525153
+
+    private fun writeClipShape(out: DataOutputStream, m: SelectionMove, withFeather: Boolean = false) {
+        if (withFeather) out.writeFloat(m.feather)
         out.writeInt(m.left); out.writeInt(m.top); out.writeInt(m.right); out.writeInt(m.bottom)
         out.writeShort(m.outline.size)
         for (p in m.outline) { out.writeShort(p.x); out.writeShort(p.y) }
@@ -643,7 +647,9 @@ internal object SketchCodec {
         for ((subtract, shape) in m.parts) { out.writeBoolean(subtract); writeClipShape(out, shape) }
     }
 
-    private fun readClipShape(input: DataInputStream, w: Int, h: Int, nested: Boolean): SelectionMove {
+    private fun readClipShape(input: DataInputStream, w: Int, h: Int, nested: Boolean, withFeather: Boolean = false): SelectionMove {
+        val feather = if (withFeather) input.readFloat() else 0f
+        require(feather in 0f..MAX_FEATHER)
         val l = input.readInt(); val t = input.readInt(); val r = input.readInt(); val b = input.readInt()
         val n = input.readUnsignedShort()
         require(n == 0 || n in 3..MAX_LASSO_POINTS)
@@ -651,14 +657,14 @@ internal object SketchCodec {
         val partCount = input.readUnsignedByte()
         require(partCount == 0 || (!nested && partCount in 2..MAX_SELECTION_PARTS))
         val parts = List(partCount) { SelectionPart(input.readBoolean(), readClipShape(input, w, h, true)) }
-        val m = SelectionMove(l, t, r, b, outline = outline, parts = parts)
+        val m = SelectionMove(l, t, r, b, outline = outline, parts = parts, feather = feather)
         require(m.valid(w, h) && !m.moved)
         return m
     }
 
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..SAVED_SELECTIONS)
+        require(signature == LEGACY || signature in LAYERED..FEATHER)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -681,7 +687,9 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasSaved = sketch.savedSelections.isNotEmpty()
+        val hasFeather = sketch.savedSelections.any { it.feather > 0f } ||
+            sketch.layers.any { l -> l.strokes.any { (it.clip?.feather ?: 0f) > 0f } }
+        val hasSaved = hasFeather || sketch.savedSelections.isNotEmpty()
         require(sketch.savedSelections.size <= MAX_SAVED_SELECTIONS)
         val hasStrokeClip = hasSaved || sketch.layers.any { l -> l.strokes.any { it.clip != null } }
         val hasStretch = hasStrokeClip || sketch.layers.any { l -> l.strokes.any { it.selection?.stretched == true } }
@@ -703,6 +711,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasFeather -> FEATHER
             hasSaved -> SAVED_SELECTIONS
             hasStrokeClip -> STROKE_CLIP
             hasStretch -> SELECTION_STRETCH
@@ -790,7 +799,7 @@ internal object SketchCodec {
                     when {
                         clip == null -> out.writeByte(0)
                         clip == lastClip -> out.writeByte(1)
-                        else -> { out.writeByte(2); writeClipShape(out, clip); lastClip = clip }
+                        else -> { out.writeByte(2); writeClipShape(out, clip, hasFeather); lastClip = clip }
                     }
                 }
                 out.writeInt(stroke.points.size)
@@ -855,13 +864,13 @@ internal object SketchCodec {
         }
         if (hasSaved) {
             out.writeByte(sketch.savedSelections.size)
-            for (m in sketch.savedSelections) writeClipShape(out, m)
+            for (m in sketch.savedSelections) writeClipShape(out, m, hasFeather)
         }
     }
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH && signature != STROKE_CLIP && signature != SAVED_SELECTIONS) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH && signature != STROKE_CLIP && signature != SAVED_SELECTIONS && signature != FEATHER) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -873,7 +882,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasSaved = signature == SAVED_SELECTIONS
+        val hasFeather = signature == FEATHER
+        val hasSaved = signature == SAVED_SELECTIONS || hasFeather
         val hasStrokeClip = signature == STROKE_CLIP || hasSaved
         val hasStretch = signature == SELECTION_STRETCH || hasStrokeClip
         var lastClip: SelectionMove? = null
@@ -900,7 +910,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH, STROKE_CLIP, SAVED_SELECTIONS -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH, STROKE_CLIP, SAVED_SELECTIONS, FEATHER -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -958,7 +968,7 @@ internal object SketchCodec {
                 val clip = if (!hasStrokeClip) null else when (input.readUnsignedByte()) {
                     0 -> null
                     1 -> requireNotNull(lastClip)
-                    2 -> readClipShape(input, width.toInt(), height.toInt(), false).also { lastClip = it }
+                    2 -> readClipShape(input, width.toInt(), height.toInt(), false, hasFeather).also { lastClip = it }
                     else -> throw IllegalArgumentException("clip")
                 }
                 require(recipe.valid() && (!erase || (tip == BrushTip.CLASSIC && recipe == BrushRecipe.BASE)))
@@ -1078,7 +1088,7 @@ internal object SketchCodec {
         val saved = if (!hasSaved) emptyList() else {
             val n = input.readUnsignedByte()
             require(n <= MAX_SAVED_SELECTIONS)
-            List(n) { readClipShape(input, width.toInt(), height.toInt(), false) }
+            List(n) { readClipShape(input, width.toInt(), height.toInt(), false, hasFeather) }
         }
         require(input.read() == -1)
         return Sketch(width, height, layers, active, saved)

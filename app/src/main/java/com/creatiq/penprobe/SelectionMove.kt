@@ -16,6 +16,8 @@ internal const val MIN_AXIS_SCALE = 0.05f
 internal const val MAX_AXIS_SCALE = 8f
 internal const val MIN_TRANSFORM_PERCENT = 25
 internal const val MAX_TRANSFORM_PERCENT = 300
+/** Softest selection edge, in canvas pixels. */
+internal const val MAX_FEATHER = 250f
 internal enum class SelectionShape { RECTANGLE, LASSO, ELLIPSE, AUTOMATIC }
 internal enum class SelectionMode(val label: String) { REPLACE("New"), ADD("Add"), SUBTRACT("Subtract"), MOVE("Move") }
 internal data class SelectionPoint(val x: Int, val y: Int)
@@ -28,7 +30,9 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
                                   val factor: Float = 1f, val degrees: Float = 0f,
                                   val parts: List<SelectionPart> = emptyList(),
                                   /** Extra per-axis scale on top of [factor]; negative flips. */
-                                  val sx: Float = 1f, val sy: Float = 1f) {
+                                  val sx: Float = 1f, val sy: Float = 1f,
+                                  /** Soft edge (blur radius in canvas pixels) for painting, fills and adjustments. */
+                                  val feather: Float = 0f) {
     /** Scale along the selection's own x and y (after [factor]); negative means flipped. */
     val scaleX get() = factor * sx
     val scaleY get() = factor * sy
@@ -70,7 +74,7 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
         factor in (MIN_TRANSFORM_PERCENT / 100f)..(MAX_TRANSFORM_PERCENT / 100f) &&
         degrees in -180f..180f && (!transformed || canTransform) &&
         sx.isFinite() && sy.isFinite() && kotlin.math.abs(scaleX) in MIN_AXIS_SCALE..MAX_AXIS_SCALE &&
-        kotlin.math.abs(scaleY) in MIN_AXIS_SCALE..MAX_AXIS_SCALE &&
+        kotlin.math.abs(scaleY) in MIN_AXIS_SCALE..MAX_AXIS_SCALE && feather in 0f..MAX_FEATHER &&
         (!isLasso || polygon(outline)?.let {
             it.left == left && it.top == top && it.right == right && it.bottom == bottom
         } == true) && validParts(w, h)

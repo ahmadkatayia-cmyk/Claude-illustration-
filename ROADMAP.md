@@ -113,4 +113,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Selecting draws shapes only (0.76.1): handles and dragging the selection appear only with Transform open.
 - Selection panel (0.76.2): Done replaced by Deselect (panel stays open; the toolbar Selection button closes it); coming from Selection, Brush/Eraser/Smudge just become active instead of opening the library, and only the tool in use shows active.
 - Save & Load selections (0.77): Save in the Selection panel, up to 12 per project as thumbnails (tap to load, hold to delete), stored in the file (signature 43525152).
-- Next: Feather; Transform Distort and Warp.
+- Feather stage 1 (0.78): Feather slider in the Selection panel (0–250 px, blue soft preview); Fill, Clear, adjustments, Smudge and ColorDrop use the soft edge; stored in the file (signature 43525153). Brush/eraser strokes still clip hard (stage 2); Transform and Copy cut hard.
+- Next: Feather stage 2 (strokes); Transform Distort and Warp.
