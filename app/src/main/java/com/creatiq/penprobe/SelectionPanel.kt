@@ -314,3 +314,26 @@ internal class SelectionThumb(context: android.content.Context, private val move
         canvas.drawPath(path, fill)
     }
 }
+
+/** Edit Shape (after a QuickShape) and Done (while its handles show): a pill over the canvas. */
+internal fun MainActivity.showShapeChip(state: Int) {
+    if (state == 0) { shapeChip?.visibility = android.view.View.GONE; return }
+    val chip = shapeChip ?: galleryButton("Edit Shape") {
+        if (drawing.shapeEditingNow) { drawing.finishShapeEdit(); status.text = "Shape done" }
+        else if (drawing.editLastShape()) status.text = "Edit Shape · drag the points · tap elsewhere when done"
+        else status.text = "Draw a new shape to edit it"
+    }.apply {
+        textSize = 13f
+        setPadding(dp(16), 0, dp(16), 0)
+        elevation = dp(6).toFloat()
+        editorWorkspace.addView(this, android.widget.FrameLayout.LayoutParams(-2, dp(34),
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(52) })
+        shapeChip = this
+    }
+    chip.visibility = android.view.View.VISIBLE
+    chip.text = if (state == 2) "✓ Done" else "Edit Shape"
+    chip.contentDescription = if (state == 2) "Finish editing the shape" else "Edit the last shape"
+    chip.background = if (state == 2) gallerySurface(0xff54c7eb.toInt(), 18)
+        else galleryShape(0xe6161a20.toInt(), 18, 0xff3d8bff.toInt())
+    chip.setTextColor(if (state == 2) 0xff0d1116.toInt() else android.graphics.Color.WHITE)
+}

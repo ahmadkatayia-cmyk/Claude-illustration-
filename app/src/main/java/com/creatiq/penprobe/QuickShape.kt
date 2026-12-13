@@ -308,3 +308,98 @@ private fun fitEllipse(rx: FloatArray, ry: FloatArray, count: Int): Pair<FittedS
     }
     return FittedShape(if (circle) ShapeKind.CIRCLE else ShapeKind.ELLIPSE, xy) to (error / count).toFloat()
 }
+
+// ---- Edit Shape: handles on a snapped shape, moved one by one. ----
+
+/**
+ * The handles of a shape whose drawn points are [pts] (x, y…): a line's two ends, every corner of a
+ * polygon or polyline, an arc's start, middle and end, an ellipse's four axis ends (opposite pairs).
+ */
+internal fun shapeNodes(kind: ShapeKind, pts: FloatArray): FloatArray {
+    val n = pts.size / 2
+    return when (kind) {
+        ShapeKind.LINE -> floatArrayOf(pts[0], pts[1], pts[2 * n - 2], pts[2 * n - 1])
+        ShapeKind.POLYLINE -> pts.copyOf()
+        ShapeKind.POLYGON -> pts.copyOf(2 * (n - 1)) // the last point repeats the first
+        ShapeKind.ARC -> floatArrayOf(pts[0], pts[1], pts[2 * (n / 2)], pts[2 * (n / 2) + 1], pts[2 * n - 2], pts[2 * n - 1])
+        ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> {
+            // Points go evenly round the ellipse, so the one a quarter of the way on is its conjugate axis.
+            val count = n - 1
+            var cx = 0f; var cy = 0f
+            for (k in 0 until count) { cx += pts[2 * k]; cy += pts[2 * k + 1] }
+            cx /= count; cy /= count
+            // P(t) = c + A cos t + B sin t with t even steps: B from the point a quarter of the way on.
+            val q = (count / 4).coerceAtLeast(1)
+            val theta = 2.0 * PI * q / count
+            val ax = pts[0] - cx; val ay = pts[1] - cy
+            val sn = sin(theta).toFloat().let { if (abs(it) < 1e-3f) 1f else it }
+            val cs = cos(theta).toFloat()
+            val bx = (pts[2 * q] - cx - ax * cs) / sn; val by = (pts[2 * q + 1] - cy - ay * cs) / sn
+            floatArrayOf(cx + ax, cy + ay, cx + bx, cy + by, cx - ax, cy - ay, cx - bx, cy - by)
+        }
+    }
+}
+
+/** Handle [i] moved to (x, y). An ellipse keeps its centre: the opposite handle mirrors the move. */
+internal fun moveShapeNode(kind: ShapeKind, nodes: FloatArray, i: Int, x: Float, y: Float): FloatArray {
+    val out = nodes.copyOf()
+    if ((kind == ShapeKind.ELLIPSE || kind == ShapeKind.CIRCLE) && nodes.size == 8) {
+        val cx = (nodes[0] + nodes[4]) / 2f
+        val cy = (nodes[1] + nodes[5]) / 2f
+        val o = (i + 2) % 4
+        out[2 * i] = x; out[2 * i + 1] = y
+        out[2 * o] = 2 * cx - x; out[2 * o + 1] = 2 * cy - y
+    } else { out[2 * i] = x; out[2 * i + 1] = y }
+    return out
+}
+
+/** The shape drawn from its handles (an edited circle becomes an ellipse). */
+internal fun shapeFromNodes(kind: ShapeKind, nodes: FloatArray): FittedShape? {
+    val n = nodes.size / 2
+    return when (kind) {
+        ShapeKind.LINE, ShapeKind.POLYLINE -> if (n >= 2) FittedShape(kind, nodes.copyOf()) else null
+        ShapeKind.POLYGON -> if (n >= 3) FittedShape(kind, nodes.copyOf(nodes.size + 2).also {
+            it[nodes.size] = nodes[0]; it[nodes.size + 1] = nodes[1] }) else null
+        ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> {
+            if (n != 4) return null
+            val cx = (nodes[0] + nodes[4]) / 2f; val cy = (nodes[1] + nodes[5]) / 2f
+            val ax = nodes[0] - cx; val ay = nodes[1] - cy
+            val bx = nodes[2] - cx; val by = nodes[3] - cy
+            val around = 2f * PI.toFloat() * sqrt((ax * ax + ay * ay + bx * bx + by * by) / 2f)
+            val steps = (around / 6f).toInt().coerceIn(32, 400)
+            val xy = FloatArray((steps + 1) * 2)
+            for (k in 0..steps) {
+                val t = 2.0 * PI * k / steps
+                val c = cos(t).toFloat(); val s = sin(t).toFloat()
+                xy[2 * k] = cx + ax * c + bx * s
+                xy[2 * k + 1] = cy + ay * c + by * s
+            }
+            FittedShape(ShapeKind.ELLIPSE, xy)
+        }
+        ShapeKind.ARC -> {
+            if (n != 3) return null
+            val x0 = nodes[0]; val y0 = nodes[1]; val xm = nodes[2]; val ym = nodes[3]; val x1 = nodes[4]; val y1 = nodes[5]
+            // The circle through the three handles; nearly in a line, it is drawn straight.
+            val d = 2f * (x0 * (ym - y1) + xm * (y1 - y0) + x1 * (y0 - ym))
+            val span = max(hypot(x1 - x0, y1 - y0), 1f)
+            if (abs(d) < span * .02f) return FittedShape(ShapeKind.ARC, floatArrayOf(x0, y0, xm, ym, x1, y1))
+            val s0 = x0 * x0 + y0 * y0; val sm = xm * xm + ym * ym; val s1 = x1 * x1 + y1 * y1
+            val cx = (s0 * (ym - y1) + sm * (y1 - y0) + s1 * (y0 - ym)) / d
+            val cy = (s0 * (x1 - xm) + sm * (x0 - x1) + s1 * (xm - x0)) / d
+            val r = hypot(x0 - cx, y0 - cy)
+            val a0 = atan2(y0 - cy, x0 - cx).toDouble()
+            fun around(a: Double) = ((a - a0) % (2 * PI) + 2 * PI) % (2 * PI)
+            val d1 = around(atan2(y1 - cy, x1 - cx).toDouble())
+            val dm = around(atan2(ym - cy, xm - cx).toDouble())
+            val sweep = if (dm <= d1) d1 else d1 - 2 * PI
+            val steps = (abs(sweep) * r / 6.0).toInt().coerceIn(8, 400)
+            val xy = FloatArray((steps + 1) * 2)
+            for (k in 0..steps) {
+                val t = a0 + sweep * k / steps
+                xy[2 * k] = (cx + r * cos(t)).toFloat()
+                xy[2 * k + 1] = (cy + r * sin(t)).toFloat()
+            }
+            FittedShape(ShapeKind.ARC, xy)
+        }
+    }
+}

@@ -527,6 +527,123 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var shapeTurn = 0f
     private var shapeRadius = 1f
     private var shapeForce = 1f
+    private var shapeDrawnKind = ShapeKind.LINE
+
+    // ---- Edit Shape: after a QuickShape, its handles can be moved one by one. ----
+    private class ShapeRecord(val kind: ShapeKind, val nodes: FloatArray, val radius: Float, val force: Float,
+                              val layer: Int, val stroke: Stroke)
+    /** The last snapped shape, while it is still the newest stroke of its layer. */
+    private var lastShape: ShapeRecord? = null
+    private var shapeEditing = false
+    private var shapeUndoInternal = false
+    val shapeEditingNow get() = shapeEditing
+    private var editKind = ShapeKind.LINE
+    private var editNodes: FloatArray? = null
+    private var editNode = -1
+    private var editStart: FloatArray? = null
+    private var editDownX = 0f
+    private var editDownY = 0f
+    /** 0: nothing to edit, 1: the last shape can be edited, 2: editing. */
+    var shapeEditChanged: (Int) -> Unit = {}
+    private fun shapeEditState(state: Int) = shapeEditChanged(state)
+
+    /** Edit Shape: take the last QuickShape back and show its handles. */
+    fun editLastShape(): Boolean {
+        val r = lastShape ?: return false
+        val state = history.state
+        if (pending != null || selecting || adjust != null || merging || smudgePending > 0 || warp != null ||
+            state.active != r.layer || state.layers.getOrNull(r.layer)?.strokes?.lastOrNull() !== r.stroke) {
+            lastShape = null; shapeEditState(0); return false
+        }
+        shapeUndoInternal = true
+        val undone = try { undo() } finally { shapeUndoInternal = false }
+        if (!undone || history.state.layers[r.layer].strokes.lastOrNull() === r.stroke) return false
+        settleActivePixels()
+        val buffer = current ?: return false
+        strokeIsMask = false
+        strokeErase = false
+        strokeTip = r.stroke.tip
+        strokeRecipe = r.stroke.recipe
+        strokeColor = r.stroke.color
+        strokeAlphaLocked = history.state.layer.alphaLock
+        strokeSoft = clipNow?.takeIf { it.feather > 0f }
+        strokeMirrors = emptyList()
+        stylus = false
+        active = -1
+        resetShape()
+        val live = liveStroke ?: Buffer(buffer.bitmap.width, buffer.bitmap.height).also { liveStroke = it }
+        live.bitmap.eraseColor(Color.TRANSPARENT)
+        shapeOverlay = true
+        pending = ArrayList()
+        shapeLocked = true
+        shapeRadius = r.radius; shapeForce = r.force
+        shapeScale = 1f; shapeTurn = 0f; shapePivotX = 0f; shapePivotY = 0f
+        editKind = if (r.kind == ShapeKind.CIRCLE) ShapeKind.ELLIPSE else r.kind
+        editNodes = r.nodes.copyOf()
+        shapeEditing = true
+        lastShape = null
+        applyEditNodes()
+        shapeEditState(2)
+        return true
+    }
+
+    private fun applyEditNodes() {
+        val nodes = editNodes ?: return
+        shapeBase = shapeFromNodes(editKind, nodes) ?: return
+        renderShape()
+    }
+
+    /** Done editing: the shape becomes a stroke again (one undo step). */
+    fun finishShapeEdit() {
+        if (!shapeEditing) return
+        finishStroke()
+        invalidate()
+    }
+
+    private fun trackShapeEdit(event: MotionEvent): Boolean {
+        val nodes = editNodes ?: return true
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val px = event.getX(index); val py = event.getY(index)
+                var best = -1; var bestD = (28f * density).let { it * it }
+                for (i in 0 until nodes.size / 2) {
+                    val dx = viewport.screenX(nodes[2 * i], nodes[2 * i + 1]) - px
+                    val dy = viewport.screenY(nodes[2 * i], nodes[2 * i + 1]) - py
+                    if (dx * dx + dy * dy <= bestD) { bestD = dx * dx + dy * dy; best = i }
+                }
+                // Touching away from the handles finishes the edit.
+                if (best < 0) { finishShapeEdit(); return true }
+                editNode = best
+                editStart = nodes.copyOf()
+                editDownX = viewport.documentX(px, py); editDownY = viewport.documentY(px, py)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val start = editStart ?: return true
+                if (editNode < 0) return true
+                val i = event.findPointerIndex(event.getPointerId(0))
+                val x = viewport.documentX(event.getX(i), event.getY(i)) - editDownX + start[2 * editNode]
+                val y = viewport.documentY(event.getX(i), event.getY(i)) - editDownY + start[2 * editNode + 1]
+                editNodes = moveShapeNode(editKind, start, editNode, x.coerceIn(0f, docWidth), y.coerceIn(0f, docHeight))
+                applyEditNodes()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { editNode = -1; editStart = null; invalidate() }
+        }
+        return true
+    }
+
+    private fun drawShapeNodes(canvas: Canvas) {
+        val nodes = editNodes ?: return
+        handlePaint.style = Paint.Style.FILL
+        for (i in 0 until nodes.size / 2) {
+            val x = viewport.screenX(nodes[2 * i], nodes[2 * i + 1]); val y = viewport.screenY(nodes[2 * i], nodes[2 * i + 1])
+            handlePaint.color = handleBlue
+            canvas.drawCircle(x, y, 9f * density, handlePaint)
+            handlePaint.color = if (i == editNode) 0xffbdd6ff.toInt() else Color.WHITE
+            canvas.drawCircle(x, y, 6.5f * density, handlePaint)
+        }
+    }
+
     /** A finger held down beside the pen: perfect shape and 15° steps. */
     private var perfectFinger = -1
     private var shapeHoldX = 0f
@@ -2059,6 +2176,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun drawTransformHandles(canvas: Canvas) {
+        if (shapeEditing) { drawShapeNodes(canvas); return }
         warp?.let { drawWarpHandles(canvas, it); return }
         val frame = screenHandles() ?: return
         handlePaint.style = Paint.Style.STROKE
@@ -4159,11 +4277,23 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return timing
     }
     fun undo(): Boolean {
+        // Undo while editing a shape takes the shape away (Redo brings back the shape as it was).
+        if (shapeEditing) {
+            shapeEditing = false
+            editNodes = null
+            liveStroke?.bitmap?.eraseColor(Color.TRANSPARENT)
+            cancelPending()
+            shapeEditState(0)
+            return true
+        }
+        if (lastShape != null && !shapeUndoInternal) { lastShape = null; shapeEditState(0) }
         if (smudgePending > 0 || warp != null || (selecting && selection?.moved == true)) return false
         cancelAdjust()
         return historyStep { history.undo() }.also { dropInvalidSelection() }
     }
     fun redo(): Boolean {
+        if (shapeEditing) return false
+        if (lastShape != null) { lastShape = null; shapeEditState(0) }
         if (smudgePending > 0 || warp != null || (selecting && selection?.moved == true)) return false
         cancelAdjust()
         return historyStep { history.redo() }.also { dropInvalidSelection() }
@@ -5224,6 +5354,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             live.bitmap.eraseColor(Color.TRANSPARENT)
         }
         pending = ArrayList()
+        if (lastShape != null) { lastShape = null; shapeEditState(0) }
         strokeMirrors = if (strokeIsMask) emptyList() else symmetry.mirrors(docWidth, docHeight)
         shapeLocked = false
         shapeHoldX = x
@@ -5277,6 +5408,13 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun finishStrokeInner() {
+        val wasEditing = shapeEditing
+        shapeEditing = false
+        editNodes = null
+        if (wasEditing) shapeEditState(0)
+        // Only a brush QuickShape without mirror images can be edited afterwards.
+        val snapped = shapeLocked && shapeBase != null && !strokeErase && !strokeIsMask && strokeMirrors.isEmpty()
+        val snappedKind = shapeDrawnKind
         if (pending != null && stylus) penLatency.strokeDone()
         predictor.reset()
         // Only a real stroke writes to the live pixels; begin() has already settled any read-back then.
@@ -5309,6 +5447,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 currentImage = history.state.layer.image
                 rendered = ClipBands.from(history.state)
                 afterHistoryChange()
+                if (snapped && stroke.size >= 2) {
+                    val xy = FloatArray(stroke.size * 2) { if (it % 2 == 0) stroke[it / 2].x else stroke[it / 2].y }
+                    lastShape = ShapeRecord(snappedKind, shapeNodes(snappedKind, xy), shapeRadius, shapeForce,
+                        history.state.active, main)
+                    shapeEditState(1)
+                } else if (wasEditing) shapeEditState(0)
             } else {
                 if (!hasStrokeOverlay) repairMiddle(history.state.layer, pendingBounds(stroke))
                 invalidate()
@@ -5443,6 +5587,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (locked || loadingLayers || layerOpacityDraft != null) return true
         if (selecting) return trackSelection(event)
         if (textDraft != null) return dragText(event)
+        if (shapeEditing) return trackShapeEdit(event)
         val action = event.actionMasked
         val index = event.actionIndex
         if (picking) {
@@ -5728,6 +5873,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val stroke = pending ?: return
         val perfect = perfectFinger != -1
         val base = if (perfect) shapePerfect ?: base0 else base0
+        shapeDrawnKind = base.kind
         val step = (Math.PI / 12).toFloat()
         val turn = if (perfect && base.kind != ShapeKind.LINE) kotlin.math.round(shapeTurn / step) * step else shapeTurn
         val c = kotlin.math.cos(turn)
