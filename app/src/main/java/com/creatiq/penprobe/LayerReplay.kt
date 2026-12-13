@@ -22,6 +22,7 @@ import android.os.Build
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
 import java.io.ByteArrayOutputStream
+import android.graphics.BlurMaskFilter
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
@@ -230,6 +231,12 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
     // Strokes painted inside a selection: the same selection is usually shared by many in a row.
     var clipShape: SelectionMove? = null
     val clipPath = Path()
+    // Feathered: the stroke is drawn in a layer, kept only where the soft edge reaches (SRC_IN over the blurred shape).
+    var softShape: SelectionMove? = null
+    val softPath = Path()
+    val softEdge by lazy(LazyThreadSafetyMode.NONE) { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK } }
+    val softIn by lazy(LazyThreadSafetyMode.NONE) { Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN) } }
+    val softOut by lazy(LazyThreadSafetyMode.NONE) { Paint() }
     for (stroke in layer.strokes) {
         if (shouldCancel?.invoke() == true) throw CancellationException()
         val edit = stroke.selection
@@ -253,7 +260,8 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
         val b = top + bbox.bottom * scale + 1f
         if (r <= clip.left || b <= clip.top || l >= clip.right || t >= clip.bottom) continue
         val limit = stroke.clip
-        val clipped = if (limit != null) {
+        val soft = limit?.takeIf { it.feather > 0f }
+        val clipped = if (limit != null && soft == null) {
             if (limit !== clipShape) {
                 clipShape = limit
                 if (!selectionPath(clipPath, limit, scale, left, top)) clipPath.rewind()
@@ -261,7 +269,28 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
             canvas.save().also { canvas.clipPath(clipPath) }
         } else -1
         val alpha = if (stroke.erase) 255 else stroke.color ushr 24
-        val group = when {
+        val boxL = maxOf(l, clip.left.toFloat())
+        val boxT = maxOf(t, clip.top.toFloat())
+        val boxR = minOf(r, clip.right.toFloat())
+        val boxB = minOf(b, clip.bottom.toFloat())
+        val softLayer = if (soft != null) {
+            if (soft !== softShape) {
+                softShape = soft
+                if (!selectionPath(softPath, soft, scale, left, top)) softPath.rewind()
+                softEdge.maskFilter = BlurMaskFilter(soft.feather * scale, BlurMaskFilter.Blur.NORMAL)
+            }
+            softOut.xfermode = when {
+                stroke.erase -> PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                stroke.alphaLocked -> CLIP_BLEND
+                else -> null
+            }
+            softOut.alpha = alpha
+            val outer = canvas.saveLayer(boxL, boxT, boxR, boxB, softOut)
+            canvas.drawPath(softPath, softEdge)
+            canvas.saveLayer(boxL, boxT, boxR, boxB, softIn)
+            outer
+        } else -1
+        val group = if (soft != null) -1 else when {
             stroke.alphaLocked -> {
                 brush.alphaLockPaint.alpha = alpha
                 canvas.saveLayer(maxOf(l, clip.left.toFloat()), maxOf(t, clip.top.toFloat()),
@@ -271,7 +300,8 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
                 minOf(r, clip.right.toFloat()), minOf(b, clip.bottom.toFloat()), alpha)
             else -> -1
         }
-        brush.bind(stroke.color, stroke.erase, stroke.tip, scale, left, top, stroke.recipe)
+        if (soft != null && stroke.erase) brush.bind(Color.BLACK, false, stroke.tip, scale, left, top, stroke.recipe)
+        else brush.bind(stroke.color, stroke.erase, stroke.tip, scale, left, top, stroke.recipe)
         var last = stroke.points.first()
         brush.dab(canvas, stroke.tip, left + last.x * scale, top + last.y * scale, last.radius * scale, last.force,
             last.x, last.y)
@@ -287,6 +317,7 @@ internal fun drawVectorLayer(canvas: Canvas, layer: SketchLayer, brush: StrokeIn
             last = dot
         }
         if (group != -1) canvas.restoreToCount(group)
+        if (softLayer != -1) canvas.restoreToCount(softLayer)
         if (clipped != -1) canvas.restoreToCount(clipped)
     }
     brush.paint.xfermode = null

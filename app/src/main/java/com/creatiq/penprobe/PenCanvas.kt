@@ -282,7 +282,46 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         private set
     private var strokeIsMask = false
     private var strokeAlphaLocked = false
-    private val hasStrokeOverlay get() = !strokeIsMask && !strokeErase && (strokeAlpha < 255 || strokeAlphaLocked || shapeOverlay)
+    private val hasStrokeOverlay get() = !strokeIsMask &&
+        (strokeSoft != null || (!strokeErase && (strokeAlpha < 255 || strokeAlphaLocked || shapeOverlay)))
+    /** The feathered selection the current stroke stays inside (null: none, or a hard edge). */
+    private var strokeSoft: SelectionMove? = null
+    private var softMask: Bitmap? = null
+    private var softMaskKey: Any? = null
+    private val softMaskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+    private val softLivePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    /** The soft edge at the work buffer's size, made once per selection and buffer. */
+    private fun softMaskFor(soft: SelectionMove, w: Int, h: Int): Bitmap? {
+        val key = listOf(soft, w, h, workScale, workBounds.left, workBounds.top)
+        if (key != softMaskKey || softMask == null) {
+            softMask?.recycle()
+            softMask = clipBitmap(soft, w, h, workScale, workBounds.left, workBounds.top)
+            softMaskKey = key
+        }
+        return softMask
+    }
+
+    /** How the masked overlay joins the layer: erasing cuts, alpha lock keeps to the paint, else paints over. */
+    private fun softLive(): Paint = softLivePaint.apply {
+        xfermode = when {
+            strokeErase -> PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            strokeAlphaLocked -> CLIP_BLEND
+            else -> null
+        }
+        alpha = if (strokeErase) 255 else strokeAlpha
+    }
+
+    /** Draw the live overlay through the soft edge onto [canvas] (the screen, or the layer at the end). */
+    private fun drawSoftOverlay(canvas: Canvas, dst: RectF?) {
+        val live = liveStroke?.bitmap ?: return
+        val soft = strokeSoft ?: return
+        val mask = softMaskFor(soft, live.width, live.height) ?: return
+        val layer = if (dst != null) canvas.saveLayer(dst, softLive()) else canvas.saveLayer(null, softLive())
+        if (dst != null) canvas.drawBitmap(live, null, dst, null) else canvas.drawBitmap(live, 0f, 0f, null)
+        if (dst != null) canvas.drawBitmap(mask, null, dst, softMaskPaint) else canvas.drawBitmap(mask, 0f, 0f, softMaskPaint)
+        canvas.restoreToCount(layer)
+    }
     private val lockedLivePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = CLIP_BLEND }
     private val maskBrush = StrokeInk()
     private val maskApplyPaint = maskCoveragePaint()
@@ -1970,10 +2009,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val group = if (clipped) {
             clipDisplayPaint.alpha = alpha
             canvas.saveLayer(documentBounds, clipDisplayPaint)
-        } else if (alpha < 255 || activeMask != null || (hasLiveInk && strokeAlphaLocked))
+        } else if (alpha < 255 || activeMask != null || (hasLiveInk && (strokeAlphaLocked || strokeSoft != null)))
             canvas.saveLayerAlpha(documentBounds, alpha) else -1
         (activeStandIn ?: current?.bitmap)?.let { drawActiveLayer(canvas, it) }
-        if (hasLiveInk) {
+        if (hasLiveInk && strokeSoft != null) drawSoftOverlay(canvas, displayBounds)
+        else if (hasLiveInk) {
             val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
             paint.alpha = strokeAlpha
             liveStroke?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, paint) }
@@ -4895,8 +4935,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         strokeIsMask = shade != null
         strokeAlphaLocked = !strokeIsMask && state.layer.alphaLock
         strokeErase = !strokeIsMask && erasing
-        strokeTip = if (strokeErase || strokeIsMask) BrushTip.CLASSIC else selectedTip
-        strokeRecipe = if (strokeErase || strokeIsMask) BrushRecipe.BASE else selectedRecipe
+        // The eraser paints with its own brush shape (picked in the library), like the brush.
+        strokeTip = if (strokeIsMask) BrushTip.CLASSIC else selectedTip
+        strokeRecipe = if (strokeIsMask) BrushRecipe.BASE else selectedRecipe
+        // Inside a feathered selection the stroke is drawn on the overlay and masked by the soft edge.
+        strokeSoft = if (strokeIsMask) null else clipNow?.takeIf { it.feather > 0f }
         strokeColor = shade?.coverageColor ?: brushSettings.colorFor(color, strokeErase)
         resetShape()
         if (hasStrokeOverlay) {
@@ -4984,7 +5027,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val main = Stroke(stroke, strokeColor, strokeErase, strokeTip, recipe = strokeRecipe, clip = clipNow)
             val all = listOf(main) + strokeMirrors.map { m -> main.copy(points = stroke.map(m)) }
             if (history.addStrokes(all)) {
-                if (hasStrokeOverlay) {
+                if (hasStrokeOverlay && strokeSoft != null) current?.canvas?.let { drawSoftOverlay(it, null) }
+                else if (hasStrokeOverlay) {
                     val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
                     paint.alpha = strokeAlpha
                     liveStroke?.let { current?.canvas?.drawBitmap(it.bitmap, 0f, 0f, paint) }
@@ -5319,10 +5363,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             else if (hasStrokeOverlay) liveStroke else current
         val c = destination?.canvas ?: return
         val ink = if (strokeIsMask) maskBrush else ink
-        ink.bind(strokeColor, strokeErase, strokeTip, workScale, workBounds.left, workBounds.top, strokeRecipe)
+        val soft = strokeSoft != null
+        ink.bind(if (soft && strokeErase) Color.BLACK else strokeColor, strokeErase && !soft, strokeTip, workScale,
+            workBounds.left, workBounds.top, strokeRecipe)
         c.save()
         clipWork(c)
-        val limit = if (strokeIsMask) null else clipNow
+        val limit = if (strokeIsMask || soft) null else clipNow
         if (limit != null) {
             if (limit !== livePathFor || livePathScale != workScale) {
                 livePathFor = limit
