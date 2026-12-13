@@ -32,6 +32,14 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 4. ✅ ColorDrop fill (0.39): drag the color onto the canvas, hold and slide for the threshold (live GPU preview, map built in steps), Continue filling, 1 px edge under lines. Note 9, 4K/48 layers: fill 1200 → 231 ms after the fast PNG writer and raster seeding (0.39.1). Reference layer (0.40) ✅.
 5. ✅ Pen pressure curve (0.41, Reset in 0.41.1): four draggable points, monotone curve, Soft/Linear/Firm presets, live test pad with a pen pressure marker.
 
+## Tablet findings (Redmi Pad 2 Pro, 2550×3300, 23 layers) — 0.87.0
+- Gaussian Blur Apply 8241 ms: layer render 8015, effect 102, png 107. The wait is the full-size stroke replay, not the filter.
+- Merge 10 layers 12114 ms: layers 11902 (waiting 11723), 4 at once.
+- The close was an ANR (input timed out 5 s), not low memory (509 MB).
+- 0.87.0: full-size layer render in row bands on all cores (adjust Apply, merge); merge keeps 2 layers in flight instead of 5;
+  UI freeze watchdog + ANR main-thread stack in Last crash report; Actions → Layer render check (whole vs bands, pixels + ms).
+- Next: read the freeze stack to fix the ANR; if bands are identical and fast, use them for baking and export too.
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
