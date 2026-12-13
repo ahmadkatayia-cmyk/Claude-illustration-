@@ -17,7 +17,12 @@ internal fun dropLevel(percent: Int): Int = percent.coerceIn(0, 100) * 250 / 100
  * threshold up to that level, so the preview can show before the whole canvas is explored.
  */
 internal class DropCosts(private val px: IntArray, private val w: Int, private val h: Int, sx: Int, sy: Int,
-                         native: Boolean = NativeEngine.enabled) {
+                         /**
+                          * The C++ map is faster for the whole canvas, but the artist waits for the first
+                          * preview, which Kotlin already gives in a few ms, and the C++ steps pin the arrays
+                          * (felt slower on the phone). So drawing uses Kotlin; Engine check compares both.
+                          */
+                         native: Boolean = false) {
     val cost = ByteArray(w * h).also { java.util.Arrays.fill(it, DROP_UNREACHED.toByte()) }
     /** Every threshold up to this level is final. -1 before any work. */
     @Volatile var doneLevel = -1
