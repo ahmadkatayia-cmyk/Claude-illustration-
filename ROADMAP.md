@@ -111,4 +111,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Shared brush library (0.75): Eraser and Smudge each pick their own brush from the same library (tap the tool again to open it), remembered across sessions; Smudge uses the brush stamp shape (round for Classic brushes).
 - Automatic selection (0.76): tap an area, slide left/right to change the threshold live; the area (from the layer, or the reference layer) is traced into an outline with holes as subtracted parts, sampled at up to 2048 px, so every selection action works on it.
 - Selecting draws shapes only (0.76.1): handles and dragging the selection appear only with Transform open.
+- Selection panel (0.76.2): Done replaced by Deselect (panel stays open; the toolbar Selection button closes it); coming from Selection, Brush/Eraser/Smudge just become active instead of opening the library, and only the tool in use shows active.
 - Next: Save & Load selections, then Feather; Transform Distort and Warp.

@@ -699,6 +699,8 @@ class MainActivity : Activity() {
         if (action != EditorTool.COLOR) colorPanel?.close()
         // Another tool while writing: the text is added as it is (Cancel is the ✕).
         if (action != EditorTool.COLOR && action != EditorTool.SIZE_OPACITY) textPanelClose?.invoke(true)
+        // Coming from Selection, Brush/Eraser/Smudge just become active again; a second tap opens the library.
+        val fromSelection = drawing.selecting
         when (action) {
             EditorTool.BRUSH, EditorTool.ERASER, EditorTool.SMUDGE, EditorTool.ADJUSTMENTS -> keepSelectionForPainting()
             else -> {}
@@ -717,10 +719,10 @@ class MainActivity : Activity() {
             // Brush, Smudge and Eraser: the first tap picks the tool (with its own brush), a second tap opens the library.
             EditorTool.BRUSH -> when {
                 drawing.maskShade != null && !drawing.smudging && !drawing.erasing -> leaveEditorMask()
-                drawing.smudging || drawing.erasing -> switchBrushTool(BrushTool.PAINT)
+                drawing.smudging || drawing.erasing || fromSelection -> switchBrushTool(BrushTool.PAINT)
                 else -> selectBrushTip()
             }
-            EditorTool.ERASER -> if (drawing.erasing) selectBrushTip() else switchBrushTool(BrushTool.ERASE)
+            EditorTool.ERASER -> if (drawing.erasing && !fromSelection) selectBrushTip() else switchBrushTool(BrushTool.ERASE)
             EditorTool.SELECTION -> if (drawing.selecting) finishSelection() else beginSelection()
             // Tap Transform again to apply. With nothing selected it takes the whole layer's artwork.
             EditorTool.TRANSFORM -> when {
@@ -737,7 +739,7 @@ class MainActivity : Activity() {
             }
             EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
             // Size and opacity (= strength) come from the sliders.
-            EditorTool.SMUDGE -> if (drawing.smudging) selectBrushTip() else switchBrushTool(BrushTool.SMUDGE)
+            EditorTool.SMUDGE -> if (drawing.smudging && !fromSelection) selectBrushTip() else switchBrushTool(BrushTool.SMUDGE)
         }
     }
 
@@ -955,11 +957,12 @@ class MainActivity : Activity() {
             val selected = when (tool) {
                 EditorTool.LAYERS -> layerOverlay != null
                 EditorTool.ADJUSTMENTS -> adjustDock != null
-                EditorTool.SMUDGE -> drawing.smudging && adjustDock == null
-                EditorTool.BRUSH -> !erase && adjustDock == null && !drawing.smudging
-                EditorTool.ERASER -> erase && adjustDock == null && !drawing.smudging
-                EditorTool.SELECTION -> drawing.selecting && !drawing.canMoveSelection
-                EditorTool.TRANSFORM -> drawing.selecting && drawing.canMoveSelection
+                // While selecting, the painting tools are not in use: only Selection (or Transform) shows active.
+                EditorTool.SMUDGE -> drawing.smudging && adjustDock == null && !drawing.selecting
+                EditorTool.BRUSH -> !erase && adjustDock == null && !drawing.smudging && !drawing.selecting
+                EditorTool.ERASER -> erase && adjustDock == null && !drawing.smudging && !drawing.selecting
+                EditorTool.SELECTION -> drawing.selecting && transformPanel == null
+                EditorTool.TRANSFORM -> transformPanel != null
                 else -> false
             }
             if (icon.isSelected != selected) { icon.isSelected = selected; icon.invalidate() }

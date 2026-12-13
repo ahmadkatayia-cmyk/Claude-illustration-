@@ -78,7 +78,12 @@ internal fun MainActivity.showSelectionPanel() {
     }
     val fill = cell(second, "◼", "Fill") { paint(false) }
     val clear = cell(second, "⌫", "Clear") { paint(true) }
-    cell(second, "✓", "Done") { finishSelection() }.apply {
+    // Deselect clears the selection and keeps the panel; the Selection button in the toolbar closes it.
+    cell(second, "✕", "Deselect") {
+        drawing.deselectArea()
+        status.text = "Selection cleared · tap Selection in the toolbar to close"
+        selectionPanelRefresh?.invoke()
+    }.apply {
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(0xff54c7eb.toInt())
     }
