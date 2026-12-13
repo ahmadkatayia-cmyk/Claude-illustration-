@@ -223,15 +223,23 @@ internal fun MainActivity.showLayers() {
         background = galleryShape(0xff1d3550.toInt(), 14, 0xff5aa9ff.toInt())
         visibility = View.GONE
     }
-    val selectionCount = label("").apply { setTypeface(typeface, android.graphics.Typeface.BOLD) }
+    // Compact, so Group · Merge · Delete · ✕ fit on narrow screens; the count gives way first.
+    val selectionCount = label("").apply {
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        textSize = 13f
+        setSingleLine(true)
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
     selectionBar.addView(selectionCount, LinearLayout.LayoutParams(0, -2, 1f))
-    body.addView(selectionBar, 1, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(6) })
+    body.addView(selectionBar, 1, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
     fun barButton(text: String, tint: Int, run: () -> Unit) {
         selectionBar.addView(galleryButton(text) { run() }.apply {
-            textSize = 13f
-            setPadding(dp(10), 0, dp(10), 0)
-            background = gallerySurface(tint, 10)
-        }, LinearLayout.LayoutParams(-2, dp(36)).apply { leftMargin = dp(4) })
+            textSize = 12f
+            minWidth = 0; minimumWidth = 0
+            setPadding(dp(8), 0, dp(8), 0)
+            background = gallerySurface(tint, 9)
+            if (text == "✕") contentDescription = "Cancel selection"
+        }, LinearLayout.LayoutParams(if (text == "✕") dp(32) else -2, dp(32)).apply { leftMargin = dp(3) })
     }
     barButton("Group", 0xff087bf2.toInt()) {
         val chosen = selectedIndices()
@@ -276,6 +284,7 @@ internal fun MainActivity.showLayers() {
         val n = selectedIndices().size
         selectionBar.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
         selectionCount.text = "$n selected"
+        selectionCount.contentDescription = "$n layers selected"
     }
 
     // ---- Drag and drop: touch and hold a layer or folder, slide it, let go. ----
