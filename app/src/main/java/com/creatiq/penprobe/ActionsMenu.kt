@@ -1,6 +1,7 @@
 package com.creatiq.penprobe
 
 import android.app.AlertDialog
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -287,7 +288,35 @@ private fun MainActivity.runEngineCheck() {
             val sameMask = ma.contentEquals(mb)
             if (!sameMask) allSame = false
             lines += "Automatic: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (sameMask) "identical" else "differ"}"
-            (if (allSame) "Same pixels from both engines.\n\n" else "The engines differ!\n\n") + lines.joinToString("\n")
+            // Blur preview (the first OpenGL step): a screen-size copy, CPU (as today) vs GPU.
+            val pw = 2048; val ph = 1152
+            val preview = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888).also { bm ->
+                bm.setPixels(IntArray(pw * ph) { i -> art[(i / pw) * 15 / 8 * w + (i % pw) * 15 / 8] }, 0, pw, 0, 0, pw, ph)
+            }
+            for (sigma in listOf(6f, 20f, 60f)) {
+                t0 = clock()
+                val factor = (sigma / 3f).toInt().coerceIn(1, 8)
+                val small = Bitmap.createScaledBitmap(preview, pw / factor, ph / factor, true)
+                val spx = IntArray(small.width * small.height)
+                small.getPixels(spx, 0, small.width, 0, 0, small.width, small.height)
+                gaussianBlur(spx, small.width, small.height, sigma / factor)
+                small.setPixels(spx, 0, small.width, 0, 0, small.width, small.height)
+                val cpu = Bitmap.createScaledBitmap(small, pw, ph, true)
+                t1 = clock()
+                val gpu = GpuFilters.blur(preview, sigma)
+                t2 = clock()
+                if (gpu == null) { lines += "Blur σ${sigma.toInt()}: ${GpuFilters.problem ?: "GPU could not run"}"; continue }
+                // A different (smoother) Gaussian than the CPU box blurs: report how far apart they are.
+                val a = IntArray(pw * ph); val b = IntArray(pw * ph)
+                cpu.getPixels(a, 0, pw, 0, 0, pw, ph); gpu.getPixels(b, 0, pw, 0, 0, pw, ph)
+                var sum = 0L
+                for (i in a.indices) for (shift in intArrayOf(0, 8, 16, 24)) sum += kotlin.math.abs(((a[i] shr shift) and 255) - ((b[i] shr shift) and 255))
+                lines += String.format(java.util.Locale.US, "Blur σ%d (2048×1152): CPU %d ms · GPU %d ms · avg diff %.1f/255",
+                    sigma.toInt(), t1 - t0, t2 - t1, sum / (a.size * 4.0))
+                small.recycle(); cpu.recycle(); gpu.recycle()
+            }
+            preview.recycle()
+            (if (allSame) "Same pixels from both engines (C++ parts).\n\n" else "The engines differ!\n\n") + lines.joinToString("\n")
         } catch (e: Throwable) { "Engine check failed: ${e.javaClass.simpleName} ${e.message}" }
         runOnUiThread {
             status.text = "Engine check done"
