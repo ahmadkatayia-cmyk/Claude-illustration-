@@ -300,7 +300,19 @@ private fun MainActivity.runEngineCheck() {
             val preview = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888).also { bm ->
                 bm.setPixels(IntArray(pw * ph) { i -> art[(i / pw) * 15 / 8 * w + (i % pw) * 15 / 8] }, 0, pw, 0, 0, pw, ph)
             }
+            // Each compared with an exact blur of the full preview (premultiplied, as it shows on screen).
+            fun premulDiff(x: IntArray, y: IntArray): Double {
+                var sum = 0L
+                for (i in x.indices) {
+                    val ax = x[i] ushr 24; val ay = y[i] ushr 24
+                    sum += kotlin.math.abs(ax - ay)
+                    for (shift in intArrayOf(0, 8, 16)) sum += kotlin.math.abs(((x[i] shr shift) and 255) * ax / 255 - ((y[i] shr shift) and 255) * ay / 255)
+                }
+                return sum / (x.size * 4.0)
+            }
+            val base = IntArray(pw * ph).also { preview.getPixels(it, 0, pw, 0, 0, pw, ph) }
             for (sigma in listOf(6f, 20f, 60f)) {
+                val exact = base.copyOf().also { gaussianBlur(it, pw, ph, sigma) }
                 t0 = clock()
                 val factor = (sigma / 3f).toInt().coerceIn(1, 8)
                 val small = Bitmap.createScaledBitmap(preview, pw / factor, ph / factor, true)
@@ -312,22 +324,21 @@ private fun MainActivity.runEngineCheck() {
                 t1 = clock()
                 val gpu = GpuFilters.blur(preview, sigma)
                 t2 = clock()
+                val c = IntArray(pw * ph).also { cpu.getPixels(it, 0, pw, 0, 0, pw, ph) }
+                small.recycle(); cpu.recycle()
                 if (gpu == null) { lines += "Blur σ${sigma.toInt()}: ${GpuFilters.problem ?: "GPU could not run"}"; continue }
-                // A different (smoother) Gaussian than the CPU box blurs: report how far apart they are.
-                val a = IntArray(pw * ph); val b = IntArray(pw * ph)
-                cpu.getPixels(a, 0, pw, 0, 0, pw, ph); gpu.getPixels(b, 0, pw, 0, 0, pw, ph)
-                var sum = 0L
-                for (i in a.indices) for (shift in intArrayOf(0, 8, 16, 24)) sum += kotlin.math.abs(((a[i] shr shift) and 255) - ((b[i] shr shift) and 255))
-                lines += String.format(java.util.Locale.US, "Blur σ%d (2048×1152): CPU %d ms · GPU %d ms · avg diff %.1f/255",
-                    sigma.toInt(), t1 - t0, t2 - t1, sum / (a.size * 4.0))
-                small.recycle(); cpu.recycle(); gpu.recycle()
+                val g = IntArray(pw * ph).also { gpu.getPixels(it, 0, pw, 0, 0, pw, ph) }
+                gpu.recycle()
+                lines += String.format(java.util.Locale.US, "Blur σ%d: CPU %d ms (off by %.1f) · GPU %d ms (off by %.1f)",
+                    sigma.toInt(), t1 - t0, premulDiff(c, exact), t2 - t1, premulDiff(g, exact))
             }
             preview.recycle()
             (if (allSame) "Same pixels from both engines (C++ parts).\n\n" else "The engines differ!\n\n") + lines.joinToString("\n")
         } catch (e: Throwable) { "Engine check failed: ${e.javaClass.simpleName} ${e.message}" }
         runOnUiThread {
             status.text = "Engine check done"
-            AlertDialog.Builder(this).setTitle("Engine check · 4K").setMessage(report)
+            AlertDialog.Builder(this).setTitle("Engine check · 4K").setMessage(report +
+                "\n\nBlur: 2048×1152 preview; \"off by\" = average difference from an exact blur, out of 255.")
                 .setPositiveButton("OK", null).show()
         }
     }.start()

@@ -28,6 +28,7 @@ internal object GpuFilters {
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var blurProgram = 0
     private var copyProgram = 0
+    private var downProgram = 0
     private var maxTexture = 0
     /** Why the GPU could not be used, if it could not. */
     @Volatile var problem: String? = null
@@ -64,7 +65,8 @@ internal object GpuFilters {
         maxTexture = max[0]
         copyProgram = program(COPY)
         blurProgram = program(BLUR)
-        if (copyProgram == 0 || blurProgram == 0) return fail(problem ?: "shaders")
+        downProgram = program(DOWN)
+        if (copyProgram == 0 || blurProgram == 0 || downProgram == 0) return fail(problem ?: "shaders")
         return true
     }
 
@@ -86,6 +88,19 @@ internal object GpuFilters {
         precision highp float;
         in vec2 uv; uniform sampler2D tex; out vec4 color;
         void main() { color = texture(tex, uv); }"""
+    private const val DOWN = """#version 300 es
+        precision highp float;
+        in vec2 uv; uniform sampler2D tex; uniform vec2 srcTexel; uniform int factor;
+        out vec4 color;
+        void main() {
+            // Shrink by averaging every source pixel of the block (no skipped pixels, no shimmer).
+            vec4 sum = vec4(0.0);
+            float c = float(factor - 1) * 0.5;
+            for (int j = 0; j < factor; j++)
+                for (int i = 0; i < factor; i++)
+                    sum += texture(tex, uv + (vec2(float(i), float(j)) - c) * srcTexel);
+            color = sum / float(factor * factor);
+        }"""
     private const val BLUR = """#version 300 es
         precision highp float;
         in vec2 uv; uniform sampler2D tex; uniform vec2 texel; uniform float sigma; uniform int radius;
@@ -175,7 +190,11 @@ internal object GpuFilters {
         val f = IntArray(1); GLES30.glGenFramebuffers(1, f, 0)
         val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0); GLES30.glBindVertexArray(vao[0])
         try {
-            pass(copyProgram, src, a, f[0], sw, sh)
+            if (factor > 1) {
+                val texel = GLES30.glGetUniformLocation(downProgram, "srcTexel")
+                val fac = GLES30.glGetUniformLocation(downProgram, "factor")
+                pass(downProgram, src, a, f[0], sw, sh) { GLES30.glUniform2f(texel, 1f / w, 1f / h); GLES30.glUniform1i(fac, factor) }
+            } else pass(copyProgram, src, a, f[0], sw, sh)
             val step = GLES30.glGetUniformLocation(blurProgram, "texel")
             val sig = GLES30.glGetUniformLocation(blurProgram, "sigma")
             val rad = GLES30.glGetUniformLocation(blurProgram, "radius")
