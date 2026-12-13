@@ -237,18 +237,31 @@ private fun MainActivity.runLayerRenderCheck() {
     Thread {
         val report = try {
             val clock = { android.os.SystemClock.elapsedRealtime() }
-            val t0 = clock()
-            val whole = renderLayerFull(layer, w, h, bands = 1)
-            val t1 = clock()
-            val banded = renderLayerFull(layer, w, h)
-            val t2 = clock()
-            val diff = differentPixels(whole, banded)
-            whole.recycle(); banded.recycle()
+            val rows = bandRows(h)
+            fun describe(d: PixelDiff) = if (d.count == 0) "same pixels" else
+                "${d.count} pixels differ · largest ${d.maxChannel}/255 · ${d.nearEdges} near band edges · rows ${d.firstRow}–${d.lastRow}"
+            fun pair(l: SketchLayer): Triple<Long, Long, PixelDiff> {
+                val t0 = clock()
+                val whole = renderLayerFull(l, w, h, bands = 1)
+                val t1 = clock()
+                val banded = renderLayerFull(l, w, h)
+                val t2 = clock()
+                try { return Triple(t1 - t0, t2 - t1, comparePixels(whole, banded, rows)) }
+                finally { whole.recycle(); banded.recycle() }
+            }
+            val (oldMs, newMs, all) = pair(layer)
+            val parts = if (all.count == 0) "" else buildString {
+                if (layer.image != null) append("\nPicture only: ").append(describe(pair(layer.copy(strokes = emptyList())).third))
+                if (layer.strokes.isNotEmpty() && layer.image != null)
+                    append("\nStrokes only: ").append(describe(pair(layer.copy(image = null)).third))
+                val tips = layer.strokes.map { it.tip.name }.distinct().take(4)
+                if (tips.isNotEmpty()) append("\nBrush tips: ").append(tips.joinToString())
+            }
             val cores = Runtime.getRuntime().availableProcessors()
             "${layer.name} · ${w}×$h · ${layer.strokes.size} strokes · " +
                 "${layer.strokes.sumOf { it.points.size }} points" + (if (layer.image != null) " · picture" else "") +
-                "\n\nWhole (old): ${t1 - t0} ms\nBands (new): ${t2 - t1} ms · $cores cores\n\n" +
-                if (diff == 0) "Same pixels." else "$diff pixels differ!"
+                "\n\nWhole (old): $oldMs ms\nBands (new): $newMs ms · $cores cores · bands of $rows rows\n\n" +
+                (if (all.count == 0) "Same pixels." else "Whole layer: " + describe(all)) + parts
         } catch (e: OutOfMemoryError) { "Not enough memory for the check" }
         catch (e: Throwable) { "Check failed: ${e.javaClass.simpleName} ${e.message}" }
         runOnUiThread {

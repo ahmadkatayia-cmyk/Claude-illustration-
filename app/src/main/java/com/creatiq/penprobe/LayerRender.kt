@@ -59,16 +59,37 @@ internal fun renderLayerFull(layer: SketchLayer, w: Int, h: Int, bands: Int = ba
     return target
 }
 
-/** Number of pixels that differ between two same-size bitmaps (for the render check). */
-internal fun differentPixels(a: Bitmap, b: Bitmap): Int {
+/** Row height of each band [renderLayerFull] uses for a [h]-row canvas. */
+internal fun bandRows(h: Int, bands: Int = bandCount()): Int {
+    val tile = LayerImage.TILE
+    return ((h + bands - 1) / bands + tile - 1) / tile * tile
+}
+
+/** How two same-size bitmaps differ: pixel count, largest channel difference, and pixels near band edges. */
+internal class PixelDiff(val count: Int, val maxChannel: Int, val nearEdges: Int, val firstRow: Int, val lastRow: Int)
+
+internal fun comparePixels(a: Bitmap, b: Bitmap, bandRows: Int): PixelDiff {
     val w = a.width
     val pa = IntArray(w)
     val pb = IntArray(w)
-    var diff = 0
+    var count = 0; var max = 0; var near = 0; var first = -1; var last = -1
     for (y in 0 until a.height) {
         a.getPixels(pa, 0, w, 0, y, w, 1)
         b.getPixels(pb, 0, w, 0, y, w, 1)
-        for (x in 0 until w) if (pa[x] != pb[x]) diff++
+        val m = y % bandRows
+        val edge = m < 4 || m >= bandRows - 4
+        for (x in 0 until w) {
+            val p = pa[x]; val q = pb[x]
+            if (p == q) continue
+            count++
+            if (edge) near++
+            if (first < 0) first = y
+            last = y
+            for (s in 0..24 step 8) {
+                val d = kotlin.math.abs(((p ushr s) and 255) - ((q ushr s) and 255))
+                if (d > max) max = d
+            }
+        }
     }
-    return diff
+    return PixelDiff(count, max, near, first, last)
 }
