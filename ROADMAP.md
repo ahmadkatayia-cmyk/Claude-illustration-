@@ -127,4 +127,6 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Fix (0.84.2): ColorDrop C++ felt slower because 0.83.1 worked out every pixel's difference before the first preview (Kotlin does only the explored area): differences are now cached as the fill reaches them, arrays pinned in short steps. 4K x86: first preview (30%) 3 ms, full map 75 ms. Engine check shows the first-preview time.
 - ColorDrop map back on Kotlin while drawing (0.84.3): phone 0.84.2 first preview Kotlin 4 ms vs C++ 8 ms, and ColorDrop still felt slower in GL; the C++ fill (73 → 17 ms) stays. Lesson: measure what the artist waits for.
 - GPU blur (0.84.4): shrinking averages each block (no skipped pixels); Engine check compares CPU preview and GPU against an exact full-size blur, premultiplied (0.84.1 showed avg diff ~25 with unpremultiplied near-transparent pixels counted).
-- Next: soft-edged Transform/Copy, Edit Shape for QuickShape, editable text, Arabic UI; Transform Distort and Warp.
+- GPU blur result (0.84.4, phone): CPU and GPU about equal speed, GPU a little less exact: not wired; GL pays off only when the canvas itself is drawn with GL.
+- Editable text (0.85): text layers keep their text and style (TextSpec, signature 43525155); "Edit text" in Actions and the layer menu reopens the text tool with the old text hidden; editable while the picture is still the one made from the text (drawing on it or transforming it makes it a picture). The layer list shows "Text".
+- Next: Arabic UI, Edit Shape for QuickShape, soft-edged Transform/Copy.

@@ -107,11 +107,36 @@ internal data class SketchLayer(
     /** ColorDrop on any other layer follows this layer's lines. At most one layer is the reference. */
     val reference: Boolean = false,
     /** The folder this layer is in, or null. A group's layers are always next to each other. */
-    val group: LayerGroup? = null
+    val group: LayerGroup? = null,
+    /** Text it was made from; editable while the layer still shows exactly that text ([editableText]). */
+    val text: TextSpec? = null
 ) {
     /** Drawn: the layer and its group are both visible. */
     val shown get() = visible && group?.visible != false
+    /** The text can be edited: the layer's picture is still the one made from it, with nothing drawn on top. */
+    val editableText get() = text?.takeIf { image != null && it.madeImage === image && strokes.isEmpty() && mask == null }
 }
+
+/**
+ * An editable text layer's text and style. Fonts are the built-in families by index; sizes are fractions
+ * of the canvas height and the position is the text's centre in canvas pixels.
+ */
+internal data class TextSpec(
+    val text: String, val font: Int = 0, val bold: Boolean = false, val italic: Boolean = false,
+    val sizeFraction: Float = .06f, val align: Int = 1, val tracking: Float = 0f, val leading: Float = 1f,
+    val underline: Boolean = false, val outline: Boolean = false, val caps: Boolean = false, val opacity: Float = 1f,
+    val color: Int = 0xff000000.toInt(), val cx: Float = 0f, val cy: Float = 0f,
+    /** The picture this text was rendered into (identity). */
+    val madeImage: LayerImage? = null
+) {
+    fun valid(w: Float, h: Float) = text.isNotBlank() && text.length <= MAX_TEXT_LENGTH && font in 0 until TEXT_FONT_COUNT &&
+        sizeFraction in .01f..MAX_TEXT_SIZE && align in 0..2 && tracking in -.1f..0.5f && leading in .5f..2.5f &&
+        opacity in 0f..1f && color ushr 24 == 255 && cx in 0f..w && cy in 0f..h
+}
+
+internal const val MAX_TEXT_LENGTH = 2000
+internal const val TEXT_FONT_COUNT = 10
+internal const val MAX_TEXT_SIZE = .3f
 /** A layer folder. Every member layer holds the same value, so the group exists while it has layers. */
 internal data class LayerGroup(val id: Int, val name: String, val visible: Boolean = true,
                                 val opacity: Int = 100,
@@ -213,11 +238,18 @@ internal class LayerHistory {
     /** The same pixels in a new form (a single PNG re-stored as tiles), in the drawing and every undo step. */
     fun replaceImageEverywhere(old: LayerImage, new: LayerImage) {
         fun fix(s: LayerState) = if (s.layers.none { it.image === old }) s
-            else s.copy(layers = s.layers.map { if (it.image === old) it.copy(image = new) else it })
+            else s.copy(layers = s.layers.map {
+                if (it.image !== old) it
+                else it.copy(image = new, text = it.text?.let { t -> if (t.madeImage === old) t.copy(madeImage = new) else t })
+            })
         state = fix(state)
         for (i in before.indices) before[i] = fix(before[i])
         for (i in after.indices) after[i] = fix(after[i])
     }
+
+    /** Edited text: the layer's picture and text are replaced (one undo step). */
+    fun replaceText(index: Int, image: LayerImage, spec: TextSpec): Boolean =
+        edit(index) { it.copy(image = image, strokes = emptyList(), text = spec.copy(madeImage = image)) }
 
     /** ColorDrop result: the layer's pixels become [image] (its strokes are already in it). An undo step. */
     fun fillLayer(index: Int, image: LayerImage, strokes: List<Stroke> = emptyList()): Boolean =
@@ -253,13 +285,13 @@ internal class LayerHistory {
     }
 
     /** A new picture layer above the active one (text, imports), named from [wanted] and kept unique. */
-    fun addPictureLayer(wanted: String, image: LayerImage): Boolean {
+    fun addPictureLayer(wanted: String, image: LayerImage, text: TextSpec? = null): Boolean {
         if (state.layers.size >= layerLimit) return false
         if (state.layers.sumOf { it.image?.bytes ?: 0L } + image.bytes > MAX_IMAGE_BYTES) return false
         val stem = wanted.replace('\n', ' ').trim().ifEmpty { "Text" }.take(MAX_LAYER_NAME - 3).trim()
         val name = (sequenceOf(stem) + (2..MAX_LAYERS).asSequence().map { "$stem $it" })
             .first { validLayerName(it) && nameAvailable(it) }
-        return insertAbove(SketchLayer(name = name, image = image))
+        return insertAbove(SketchLayer(name = name, image = image, text = text?.copy(madeImage = image)))
     }
 
     fun canRename(name: String): Boolean = validLayerName(name) && nameAvailable(name, state.active)
@@ -641,6 +673,9 @@ internal object SketchCodec {
     /** Selection moves may be distorted onto four free corners. */
     private const val DISTORT = 0x43525154
 
+    /** Text layers keep their text, to be edited again. */
+    private const val TEXT_LAYERS = 0x43525155
+
     private fun writeClipShape(out: DataOutputStream, m: SelectionMove, withFeather: Boolean = false) {
         if (withFeather) out.writeFloat(m.feather)
         out.writeInt(m.left); out.writeInt(m.top); out.writeInt(m.right); out.writeInt(m.bottom)
@@ -667,7 +702,7 @@ internal object SketchCodec {
 
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..DISTORT)
+        require(signature == LEGACY || signature in LAYERED..TEXT_LAYERS)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -690,7 +725,8 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasDistort = sketch.layers.any { l -> l.strokes.any { it.selection?.corners != null } }
+        val hasText = sketch.layers.any { it.editableText?.valid(sketch.width, sketch.height) == true }
+        val hasDistort = hasText || sketch.layers.any { l -> l.strokes.any { it.selection?.corners != null } }
         val hasFeather = hasDistort || sketch.savedSelections.any { it.feather > 0f } ||
             sketch.layers.any { l -> l.strokes.any { (it.clip?.feather ?: 0f) > 0f } }
         val hasSaved = hasFeather || sketch.savedSelections.isNotEmpty()
@@ -715,6 +751,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasText -> TEXT_LAYERS
             hasDistort -> DISTORT
             hasFeather -> FEATHER
             hasSaved -> SAVED_SELECTIONS
@@ -871,6 +908,16 @@ internal object SketchCodec {
                 out.writeBoolean(mask != null)
                 if (mask != null) writeStrokes(mask)
             }
+            if (hasText) {
+                val t = layer.editableText?.takeIf { it.valid(sketch.width, sketch.height) }
+                out.writeBoolean(t != null)
+                if (t != null) {
+                    out.writeUTF(t.text); out.writeByte(t.font); out.writeBoolean(t.bold); out.writeBoolean(t.italic)
+                    out.writeFloat(t.sizeFraction); out.writeByte(t.align); out.writeFloat(t.tracking); out.writeFloat(t.leading)
+                    out.writeBoolean(t.underline); out.writeBoolean(t.outline); out.writeBoolean(t.caps)
+                    out.writeFloat(t.opacity); out.writeInt(t.color); out.writeFloat(t.cx); out.writeFloat(t.cy)
+                }
+            }
         }
         if (hasSaved) {
             out.writeByte(sketch.savedSelections.size)
@@ -880,7 +927,7 @@ internal object SketchCodec {
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH && signature != STROKE_CLIP && signature != SAVED_SELECTIONS && signature != FEATHER && signature != DISTORT) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH && signature != STROKE_CLIP && signature != SAVED_SELECTIONS && signature != FEATHER && signature != DISTORT && signature != TEXT_LAYERS) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -892,7 +939,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasDistort = signature == DISTORT
+        val hasText = signature == TEXT_LAYERS
+        val hasDistort = signature == DISTORT || hasText
         val hasFeather = signature == FEATHER || hasDistort
         val hasSaved = signature == SAVED_SELECTIONS || hasFeather
         val hasStrokeClip = signature == STROKE_CLIP || hasSaved
@@ -921,7 +969,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH, STROKE_CLIP, SAVED_SELECTIONS, FEATHER, DISTORT -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH, STROKE_CLIP, SAVED_SELECTIONS, FEATHER, DISTORT, TEXT_LAYERS -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -1083,7 +1131,14 @@ internal object SketchCodec {
                 val strokes = readStrokes(color)
                 val mask = if (hasMask && input.readBoolean())
                     readStrokes().also { require(it.all(Stroke::validMaskStroke)) } else null
-                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image, blend, reference, group)
+                val text = if (hasText && input.readBoolean()) {
+                    TextSpec(input.readUTF(), input.readUnsignedByte(), input.readBoolean(), input.readBoolean(),
+                        input.readFloat(), input.readUnsignedByte(), input.readFloat(), input.readFloat(),
+                        input.readBoolean(), input.readBoolean(), input.readBoolean(),
+                        input.readFloat(), input.readInt(), input.readFloat(), input.readFloat(), madeImage = image)
+                        .also { require(it.valid(width, height) && image != null && strokes.isEmpty() && mask == null) }
+                } else null
+                SketchLayer(name, visible, strokes, opacity, clipped, mask, alphaLock, image, blend, reference, group, text)
             }.also { layers ->
                 // Each folder is one run of layers, and a clipped layer shares its base's folder.
                 val seen = HashSet<Int>()

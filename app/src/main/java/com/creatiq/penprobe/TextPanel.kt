@@ -44,17 +44,36 @@ private val lastText = TextChoices()
 private fun TextChoices.typeface(): Typeface =
     Typeface.create(textFonts[font].second, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
 
+private val alignments = listOf(Layout.Alignment.ALIGN_NORMAL, Layout.Alignment.ALIGN_CENTER, Layout.Alignment.ALIGN_OPPOSITE)
+
+/** What is stored on the layer, to edit the text again later. */
+private fun TextChoices.spec(text: String, color: Int, cx: Float, cy: Float) = TextSpec(
+    text, font, bold, italic, style.sizeFraction, alignments.indexOf(style.align).coerceAtLeast(0), style.tracking,
+    style.leading, style.underline, style.outline, style.caps, style.opacity, color or 0xff000000.toInt(), cx, cy)
+
+private fun TextSpec.choices() = TextChoices(font.coerceIn(0, textFonts.size - 1), bold, italic, TextStyle(
+    sizeFraction = sizeFraction, align = alignments[align], tracking = tracking, leading = leading,
+    underline = underline, outline = outline, caps = caps, opacity = opacity))
+
 /**
  * Add text: write on the canvas itself. A bar at the top holds the text field and tabs (Keyboard, Font,
  * Style, Design); the text shows live on the canvas in the brush color and is dragged into place.
  */
-internal fun MainActivity.showTextTool() {
+internal fun MainActivity.showTextTool(edit: Int = -1) {
     if (textPanel != null) return
     if (drawing.selecting) drawing.cancelSelection()
-    val choices = lastText
-    val draft = TextDraft("", choices.style.copy(typeface = choices.typeface()), drawing.documentWidth / 2f,
-        drawing.documentHeight / 2f) { activeInk.argb }
+    // Editing: the layer's own text and style come back; its picture is hidden while the draft shows.
+    val editing = drawing.layerState.layers.getOrNull(edit)?.editableText
+    if (edit >= 0 && editing == null) { status.text = "This layer's text can no longer be edited"; return }
+    if (editing != null && drawing.layerState.active != edit) { drawing.selectLayer(edit); refreshButtons() }
+    val choices = editing?.choices() ?: lastText
+    val startInk = activeInk.argb
+    // The text keeps its color unless a new one is picked while editing.
+    val color = { if (editing != null && activeInk.argb == startInk) editing.color else activeInk.argb }
+    val draft = TextDraft(editing?.text ?: "", choices.style.copy(typeface = choices.typeface()),
+        editing?.cx ?: (drawing.documentWidth / 2f), editing?.cy ?: (drawing.documentHeight / 2f), color)
     drawing.textDraft = draft
+    if (editing != null) drawing.editingTextLayer = edit
     val oldInputMode = window.attributes.softInputMode
     // The bar is at the top, so the keyboard never needs to push the screen up.
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
@@ -82,6 +101,8 @@ internal fun MainActivity.showTextTool() {
         maxLines = 3
         background = galleryShape(0xff262c34.toInt(), 14)
         setPadding(dp(12), dp(8), dp(12), dp(8))
+        if (editing != null) { setText(editing.text); setSelection(editing.text.length) }
+        filters = arrayOf(android.text.InputFilter.LengthFilter(MAX_TEXT_LENGTH))
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
@@ -96,15 +117,18 @@ internal fun MainActivity.showTextTool() {
         textPanelClose = null
         if (commit && draft.text.isNotBlank()) {
             draft.text = draft.text.trimEnd()
-            status.text = "Adding text…"
-            drawing.addTextLayer(draft) { message ->
+            status.text = if (editing != null) "Changing text…" else "Adding text…"
+            val spec = choices.spec(draft.text.take(MAX_TEXT_LENGTH), draft.color(),
+                draft.cx.coerceIn(0f, drawing.documentWidth), draft.cy.coerceIn(0f, drawing.documentHeight))
+            drawing.addTextLayer(draft, spec, if (editing != null) edit else -1) { message ->
                 drawing.textDraft = null
                 status.text = message
                 refreshButtons()
             }
         } else {
             drawing.textDraft = null
-            status.text = if (commit) "No text to add" else "Text cancelled"
+            drawing.editingTextLayer = -1
+            status.text = if (commit) "No text to add" else if (editing != null) "Text unchanged" else "Text cancelled"
         }
         refreshButtons()
     }

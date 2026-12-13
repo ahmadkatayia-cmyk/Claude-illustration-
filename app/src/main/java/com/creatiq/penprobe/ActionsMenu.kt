@@ -97,6 +97,11 @@ internal fun MainActivity.showEditorActions() {
     val canvas = listOf(
         MenuAction(ActionIcon.FIT, "Fit canvas") { drawing.fitCanvas(); status.text = "Canvas fitted to screen" },
         MenuAction(ActionIcon.TEXT, "Add text…") { showTextTool() },
+    ) + (drawing.layerState.layer.editableText?.let {
+        listOf(MenuAction(ActionIcon.TEXT, "Edit text", it.text.lineSequence().first().take(14)) {
+            showTextTool(edit = drawing.layerState.active)
+        })
+    } ?: emptyList()) + listOf(
         MenuAction(ActionIcon.SYMMETRY, "Symmetry", drawing.symmetry.label) { chooseSymmetry() },
         MenuAction(ActionIcon.SHAPE, "QuickShape", if (drawing.quickShape) "On" else "Off") { showQuickShapeSettings() },
         MenuAction(ActionIcon.SETTINGS, "Brush & eraser settings") { showBrushSettings() },

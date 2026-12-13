@@ -775,6 +775,7 @@ internal fun MainActivity.showLayers() {
         val index = state.active
         revealed?.close()
         val items = mutableListOf<Pair<String, () -> Unit>>()
+        if (layer.editableText != null) items += "Edit text" to { closeLayersPanel(); showTextTool(edit = index) }
         items += "Rename" to { showLayerRename { redraw() } }
         items += "Opacity · ${layer.opacity}%" to { closeLayersPanel(); beginLayerOpacity() }
         items += "Blend mode · ${layer.blend.label}" to { blendOptions() }
@@ -942,6 +943,7 @@ internal fun MainActivity.showLayers() {
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 })
                 val flags = listOfNotNull(
+                    "Text".takeIf { layer.editableText != null },
                     "Mask".takeIf { layer.mask != null },
                     "Alpha Lock".takeIf { layer.alphaLock },
                     "Reference".takeIf { layer.reference },

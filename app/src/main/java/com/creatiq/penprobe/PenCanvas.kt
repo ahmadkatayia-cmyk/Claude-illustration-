@@ -1998,7 +1998,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         adjust?.let { drawAdjusted(canvas, it, alpha, clipped); return }
         val hasLiveInk = pending != null && hasStrokeOverlay
         val activeMask = currentMask
-        val multi = hasLiveInk || selection?.moved == true || warp != null || activeMask != null
+        val hidingText = editingTextLayer == history.state.active
+        val multi = hasLiveInk || selection?.moved == true || warp != null || hidingText || activeMask != null
         if (!multi) {
             val paint = if (clipped) clipDisplayPaint else if (alpha < 255) activeOpacityPaint else filtered
             paint.alpha = alpha
@@ -2011,7 +2012,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             canvas.saveLayer(documentBounds, clipDisplayPaint)
         } else if (alpha < 255 || activeMask != null || (hasLiveInk && (strokeAlphaLocked || strokeSoft != null)))
             canvas.saveLayerAlpha(documentBounds, alpha) else -1
-        (activeStandIn ?: current?.bitmap)?.let { drawActiveLayer(canvas, it) }
+        if (!hidingText) (activeStandIn ?: current?.bitmap)?.let { drawActiveLayer(canvas, it) }
         if (hasLiveInk && strokeSoft != null) drawSoftOverlay(canvas, displayBounds)
         else if (hasLiveInk) {
             val paint = if (strokeAlphaLocked) lockedLivePaint else livePaint
@@ -3979,7 +3980,15 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
      * Text as a new picture layer: [text] laid out (with Arabic and mixed-direction shaping) at
      * [sizeFraction] of the canvas height, centred, in [color]. Move or scale it with Transform.
      */
-    fun addTextLayer(draft: TextDraft, done: (String) -> Unit) {
+    /** While a text layer is edited its old picture is hidden; the draft shows the new text in its place. */
+    var editingTextLayer = -1
+        set(value) { field = value; invalidate() }
+
+    /**
+     * Render [draft] and either add it as a new text layer or, with [edit] (a layer index), replace that
+     * layer's text. The layer keeps [spec], so it can be edited again.
+     */
+    fun addTextLayer(draft: TextDraft, spec: TextSpec, edit: Int = -1, done: (String) -> Unit) {
         val text = draft.text
         val style = draft.style
         val color = draft.color()
@@ -3987,7 +3996,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val cy = draft.cy
         if (merging || smudgePending > 0 || adjust != null || docWidth == 0f) return done("Busy, try again in a moment")
         finishStroke()
-        if (history.state.layers.size >= history.layerLimit) return done("Layer limit reached")
+        if (edit < 0 && history.state.layers.size >= history.layerLimit) return done("Layer limit reached")
         val w = docWidth.toInt()
         val h = docHeight.toInt()
         val rasterW = current?.bitmap?.width ?: 0
@@ -4014,11 +4023,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 merging = false
                 if (image == null) { raster?.recycle(); return@post done("Not enough memory for the text") }
                 val strokes = emptyList<Stroke>()
-                val ok = historyStep {
-                    history.addPictureLayer(text, image).also { added -> if (added) raster?.let { seedFillRaster(strokes, image, it) } }
+                val ok = if (edit >= 0) change {
+                    history.replaceText(edit, image, spec).also { made -> if (made) raster?.let { seedFillRaster(strokes, image, it) } }
+                } else historyStep {
+                    history.addPictureLayer(text, image, spec).also { added -> if (added) raster?.let { seedFillRaster(strokes, image, it) } }
                 }
                 raster?.recycle()
-                done(if (ok) "Text added as a new layer · move or scale it with Transform" else "Could not add the text layer")
+                editingTextLayer = -1
+                done(when {
+                    !ok -> "Could not ${if (edit >= 0) "change" else "add"} the text layer"
+                    edit >= 0 -> "Text changed · edit it again from Actions or the layer menu"
+                    else -> "Text added as a new layer · edit it from Actions or the layer menu"
+                })
             }
         }
     }
