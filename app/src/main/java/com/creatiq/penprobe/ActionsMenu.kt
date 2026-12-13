@@ -1,0 +1,213 @@
+package com.creatiq.penprobe
+
+import android.app.AlertDialog
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
+
+/** Line icons for the Actions menu, drawn on a 24-unit grid. */
+internal enum class ActionIcon { SAVE, EXPORT, IMPORT, PHOTO, FIT, TEXT, SYMMETRY, SHAPE, SETTINGS, CLEAR, GAUGE, BRUSH_TEST }
+
+internal class ActionIconDrawable(private val icon: ActionIcon, private val color: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        this.color = this@ActionIconDrawable.color
+    }
+    private val path = Path()
+    private val oval = RectF()
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val k = minOf(b.width(), b.height()) / 24f
+        canvas.save()
+        canvas.translate(b.left + (b.width() - 24 * k) / 2, b.top + (b.height() - 24 * k) / 2)
+        canvas.scale(k, k)
+        paint.strokeWidth = 1.8f
+        paint.style = Paint.Style.STROKE
+        path.rewind()
+        fun line(vararg p: Float) { path.moveTo(p[0], p[1]); var i = 2; while (i < p.size) { path.lineTo(p[i], p[i + 1]); i += 2 } }
+        when (icon) {
+            ActionIcon.SAVE -> { line(12f, 3f, 12f, 14f); line(7.5f, 9.5f, 12f, 14f, 16.5f, 9.5f); line(4f, 15f, 4f, 20f, 20f, 20f, 20f, 15f) }
+            ActionIcon.EXPORT -> { line(12f, 15f, 12f, 3.5f); line(7.5f, 8f, 12f, 3.5f, 16.5f, 8f); line(4f, 14f, 4f, 20f, 20f, 20f, 20f, 14f) }
+            ActionIcon.IMPORT -> { line(3f, 6.5f, 3f, 19f, 21f, 19f, 21f, 8.5f, 11.5f, 8.5f, 9.5f, 5f, 3f, 5f, 3f, 6.5f); line(12f, 11f, 12f, 16.5f); line(9.5f, 14f, 12f, 16.5f, 14.5f, 14f) }
+            ActionIcon.PHOTO -> {
+                oval.set(3f, 4.5f, 21f, 19.5f); path.addRoundRect(oval, 2.5f, 2.5f, Path.Direction.CW)
+                line(3.5f, 17f, 9f, 11.5f, 13f, 15.5f, 15.5f, 13f, 20.5f, 18f)
+                path.addCircle(16f, 8.8f, 1.7f, Path.Direction.CW)
+            }
+            ActionIcon.FIT -> { line(4f, 9f, 4f, 4f, 9f, 4f); line(15f, 4f, 20f, 4f, 20f, 9f); line(20f, 15f, 20f, 20f, 15f, 20f); line(9f, 20f, 4f, 20f, 4f, 15f) }
+            ActionIcon.TEXT -> { line(5f, 7f, 5f, 4.5f, 19f, 4.5f, 19f, 7f); line(12f, 4.5f, 12f, 19.5f); line(9f, 19.5f, 15f, 19.5f) }
+            ActionIcon.SYMMETRY -> {
+                line(10f, 6f, 3.5f, 18f, 10f, 18f, 10f, 6f); line(14f, 6f, 20.5f, 18f, 14f, 18f, 14f, 6f)
+                line(12f, 2.5f, 12f, 3.8f); line(12f, 20.2f, 12f, 21.5f)
+            }
+            ActionIcon.SHAPE -> { path.addCircle(8.5f, 9f, 5f, Path.Direction.CW); path.addRect(13f, 13f, 20.5f, 20.5f, Path.Direction.CW); line(3.5f, 20.5f, 10f, 14f) }
+            ActionIcon.SETTINGS -> {
+                line(4f, 7f, 20f, 7f); line(4f, 12f, 20f, 12f); line(4f, 17f, 20f, 17f)
+                canvas.drawPath(path, paint); path.rewind()
+                paint.style = Paint.Style.FILL
+                path.addCircle(9f, 7f, 2.3f, Path.Direction.CW); path.addCircle(15f, 12f, 2.3f, Path.Direction.CW)
+                path.addCircle(7f, 17f, 2.3f, Path.Direction.CW)
+            }
+            ActionIcon.CLEAR -> { line(4f, 6.5f, 20f, 6.5f); line(9.5f, 6.5f, 9.5f, 4f, 14.5f, 4f, 14.5f, 6.5f); line(6f, 6.5f, 7f, 20f, 17f, 20f, 18f, 6.5f); line(10f, 10.5f, 10f, 16f); line(14f, 10.5f, 14f, 16f) }
+            ActionIcon.GAUGE -> {
+                oval.set(3f, 5f, 21f, 23f); path.addArc(oval, 180f, 180f)
+                line(3f, 14f, 21f, 14f); line(12f, 14f, 16f, 8.5f)
+            }
+            ActionIcon.BRUSH_TEST -> { line(14f, 4f, 20f, 10f, 11f, 19f, 5f, 13f, 14f, 4f); line(5f, 13f, 3.5f, 20.5f, 11f, 19f) }
+        }
+        canvas.drawPath(path, paint)
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/** One row of the Actions menu. */
+private class MenuAction(val icon: ActionIcon, val title: String, val value: String? = null,
+                         val danger: Boolean = false, val run: () -> Unit)
+
+/** Actions: a dark panel in the app's style, grouped, with icons. Test tools explain themselves before running. */
+internal fun MainActivity.showEditorActions() {
+    lateinit var popup: PopupWindow
+    val file = listOf(
+        MenuAction(ActionIcon.SAVE, "Save to Gallery") { saveSketch() },
+        MenuAction(ActionIcon.EXPORT, "Export…") { chooseExport() },
+        MenuAction(ActionIcon.IMPORT, "Import Creatiq project") { pickGalleryFile(false) },
+        MenuAction(ActionIcon.PHOTO, "New canvas from photo") { pickGalleryFile(true) },
+    )
+    val canvas = listOf(
+        MenuAction(ActionIcon.FIT, "Fit canvas") { drawing.fitCanvas(); status.text = "Canvas fitted to screen" },
+        MenuAction(ActionIcon.TEXT, "Add text…") { showTextTool() },
+        MenuAction(ActionIcon.SYMMETRY, "Symmetry", drawing.symmetry.label) { chooseSymmetry() },
+        MenuAction(ActionIcon.SHAPE, "QuickShape", if (drawing.quickShape) "On" else "Off") { showQuickShapeSettings() },
+        MenuAction(ActionIcon.SETTINGS, "Brush & eraser settings") { showBrushSettings() },
+    )
+    val layer = if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) listOf(
+        MenuAction(ActionIcon.CLEAR, "Clear active layer…", danger = true) {
+            AlertDialog.Builder(this).setTitle("Clear this layer?")
+                .setMessage("The other layers stay as they are. You can undo this change.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear") { _, _ -> drawing.clearDrawing() }.show()
+        }) else emptyList()
+    val tests = listOf(
+        MenuAction(ActionIcon.GAUGE, "Stress benchmark", "4K") {
+            explainTest("Stress benchmark",
+                "A speed test for checking the app, not a drawing tool.\n\n" +
+                "It creates a 4K test project with many layers, then selects, hides and shows every layer " +
+                "and measures how long each step takes.\n\n" +
+                "It replaces the canvas that is open now. Save your work first. Don't touch the screen while it runs.") {
+                confirmStressBenchmark()
+            }
+        },
+        MenuAction(ActionIcon.BRUSH_TEST, "Brush benchmark", "4K") {
+            explainTest("Brush benchmark",
+                "A speed test for checking the app, not a drawing tool.\n\n" +
+                "It draws test strokes with the brushes on a 4K canvas by itself and measures how fast they are drawn.\n\n" +
+                "It replaces the canvas that is open now. Save your work first. Don't touch the screen while it runs.") {
+                replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
+            }
+        },
+    )
+
+    val panel = column().apply {
+        setPadding(dp(12), dp(14), dp(12), dp(12))
+        background = galleryShape(0xf2191c21.toInt(), 22, 0xff2f363f.toInt())
+    }
+    panel.addView(label("Actions").apply {
+        textSize = 22f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(Color.WHITE)
+        setPadding(dp(8), 0, 0, dp(10))
+    })
+    fun header(text: String) = label(text.uppercase()).apply {
+        textSize = 11.5f
+        letterSpacing = .08f
+        setTextColor(0xff7d8794.toInt())
+        setPadding(dp(10), dp(12), 0, dp(6))
+    }
+    fun actionRow(action: MenuAction, muted: Boolean) = row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(50)
+        setPadding(dp(12), 0, dp(12), 0)
+        background = gallerySurface(Color.TRANSPARENT, 12)
+        contentDescription = action.title + (action.value?.let { ", $it" } ?: "")
+        val tint = when {
+            action.danger -> 0xffff6b6b.toInt()
+            muted -> 0xff9aa3ae.toInt()
+            else -> 0xffdde3ea.toInt()
+        }
+        addView(ImageView(this@showEditorActions).apply {
+            setImageDrawable(ActionIconDrawable(action.icon, if (action.danger) tint else if (muted) tint else 0xff54c7eb.toInt()))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(14) })
+        addView(label(action.title).apply {
+            textSize = 16f
+            setTextColor(tint)
+            setSingleLine(true)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        action.value?.let {
+            addView(label(it).apply {
+                textSize = 12f
+                setTextColor(0xffcfd5dc.toInt())
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = galleryShape(0xff2c333c.toInt(), 10)
+            })
+        }
+        setOnClickListener { popup.dismiss(); action.run() }
+    }
+    fun group(title: String, actions: List<MenuAction>, muted: Boolean = false) {
+        if (actions.isEmpty()) return
+        panel.addView(header(title))
+        val box = column().apply { background = galleryShape(if (muted) 0xff1d2127.toInt() else 0xff242a32.toInt(), 14) }
+        actions.forEachIndexed { i, a ->
+            if (i > 0) box.addView(View(this).apply { setBackgroundColor(0xff313842.toInt()) },
+                LinearLayout.LayoutParams(-1, 1).apply { leftMargin = dp(48) })
+            box.addView(actionRow(a, muted))
+        }
+        panel.addView(box)
+    }
+    group("File", file)
+    group("Canvas", canvas)
+    group("Layer", layer)
+    group("Testing", tests, muted = true)
+
+    val screenW = resources.displayMetrics.widthPixels
+    val width = minOf(screenW - dp(24), dp(380))
+    val scroll = ScrollView(this).apply { addView(panel); isVerticalScrollBarEnabled = false }
+    popup = PopupWindow(scroll, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        elevation = dp(14).toFloat()
+        setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        isOutsideTouchable = true
+    }
+    val anchor = editorStrip[EditorTool.ACTIONS]
+    val at = IntArray(2).also { anchor.getLocationInWindow(it) }
+    // Under the Actions icon, kept on screen.
+    val x = (at[0] + anchor.width / 2 - width / 2).coerceIn(dp(12), screenW - width - dp(12))
+    popup.showAtLocation(anchor, Gravity.TOP or Gravity.START, x, at[1] + anchor.height + dp(6))
+}
+
+/** Test tools say what they do first, so a curious tap does not replace the artwork. */
+private fun MainActivity.explainTest(title: String, message: String, run: () -> Unit) {
+    AlertDialog.Builder(this).setTitle(title).setMessage(message)
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Run test") { _, _ -> run() }
+        .show()
+}

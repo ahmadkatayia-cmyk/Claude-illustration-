@@ -93,34 +93,6 @@ internal fun MainActivity.chooseSelectionShape(forTransform: Boolean = false) {
         }.setNegativeButton("Cancel", null).show()
 }
 
-internal fun MainActivity.showEditorActions() {
-    val actions = mutableListOf<Pair<String, () -> Unit>>()
-    actions += "Save to Gallery" to { saveSketch() }
-    actions += "Import Creatiq project" to { pickGalleryFile(false) }
-    actions += "New canvas from photo" to { pickGalleryFile(true) }
-    actions += "Export…" to { chooseExport() }
-    actions += "Fit canvas" to { drawing.fitCanvas(); status.text = "Canvas fitted to screen" }
-    actions += "Stress benchmark (4K)…" to { confirmStressBenchmark() }
-    actions += "Brush benchmark (4K)…" to {
-        replaceDraft("Replace the current canvas?") { runBrushBenchmark() }
-    }
-    actions += "Add text…" to { showTextTool() }
-    actions += "Symmetry: ${drawing.symmetry.label}…" to { chooseSymmetry() }
-    actions += "QuickShape: " + (if (drawing.quickShape) "On" else "Off") + "…" to { showQuickShapeSettings() }
-    actions += "Brush & eraser settings" to { showBrushSettings() }
-    if (drawing.hasInk && drawing.maskShade == null && !drawing.layerState.layer.alphaLock) {
-        actions += "Clear active layer…" to {
-            AlertDialog.Builder(this).setTitle("Clear this layer?")
-                .setMessage("The other layers stay as they are. You can undo this change.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clear") { _, _ -> drawing.clearDrawing() }.show()
-        }
-    }
-    AlertDialog.Builder(this).setTitle("Actions").setItems(actions.map { it.first }.toTypedArray()) { _, index ->
-        actions[index].second()
-    }.setNegativeButton("Close", null).show()
-}
-
 internal fun MainActivity.showQuickShapeSettings() {
     val section = column().apply { setPadding(dp(20), dp(8), dp(20), dp(4)) }
     val toggle = android.widget.Switch(this).apply {
