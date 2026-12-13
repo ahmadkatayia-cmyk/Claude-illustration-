@@ -127,8 +127,12 @@ internal data class Sketch(
     val width: Float,
     val height: Float,
     val layers: List<SketchLayer> = listOf(SketchLayer()),
-    val active: Int = 0
+    val active: Int = 0,
+    /** Selections the artist saved to load again (Selection › Save). */
+    val savedSelections: List<SelectionMove> = emptyList()
 )
+
+internal const val MAX_SAVED_SELECTIONS = 12
 
 /** Closing a clean saved document does not rewrite it or change its gallery order. */
 internal fun needsGalleryExitSave(savedId: String?, dirty: Boolean, persistedActive: Int?, active: Int) =
@@ -628,6 +632,9 @@ internal object SketchCodec {
     /** Strokes may be limited to a selection. */
     private const val STROKE_CLIP = 0x43525151
 
+    /** Saved selections follow the layers. */
+    private const val SAVED_SELECTIONS = 0x43525152
+
     private fun writeClipShape(out: DataOutputStream, m: SelectionMove) {
         out.writeInt(m.left); out.writeInt(m.top); out.writeInt(m.right); out.writeInt(m.bottom)
         out.writeShort(m.outline.size)
@@ -651,7 +658,7 @@ internal object SketchCodec {
 
     fun readSize(input: DataInputStream): Pair<Int, Int> {
         val signature = input.readInt()
-        require(signature == LEGACY || signature in LAYERED..STROKE_CLIP)
+        require(signature == LEGACY || signature in LAYERED..SAVED_SELECTIONS)
         val width = input.readFloat()
         val height = input.readFloat()
         require(width in 1f..8192f && height in 1f..8192f)
@@ -674,7 +681,9 @@ internal object SketchCodec {
         val hasMoves = sketch.layers.any { l -> l.strokes.any { it.selection != null } }
         val hasCompound = sketch.layers.any { l -> l.strokes.any { it.selection?.parts?.isNotEmpty() == true } }
         val hasCopy = sketch.layers.any { l -> l.strokes.any(Stroke::retainSelection) }
-        val hasStrokeClip = sketch.layers.any { l -> l.strokes.any { it.clip != null } }
+        val hasSaved = sketch.savedSelections.isNotEmpty()
+        require(sketch.savedSelections.size <= MAX_SAVED_SELECTIONS)
+        val hasStrokeClip = hasSaved || sketch.layers.any { l -> l.strokes.any { it.clip != null } }
         val hasStretch = hasStrokeClip || sketch.layers.any { l -> l.strokes.any { it.selection?.stretched == true } }
         val hasTiled = hasStretch || sketch.layers.any { it.image?.tiled == true }
         val hasCustom = hasTiled || sketch.layers.any { l -> l.strokes.any { it.recipe.custom != null } || l.mask?.any { it.recipe.custom != null } == true }
@@ -694,6 +703,7 @@ internal object SketchCodec {
         val hasLasso = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.isLasso == true } }
         val hasTransform = hasMoves && sketch.layers.any { l -> l.strokes.any { it.selection?.transformed == true } }
         out.writeInt(when {
+            hasSaved -> SAVED_SELECTIONS
             hasStrokeClip -> STROKE_CLIP
             hasStretch -> SELECTION_STRETCH
             hasTiled -> TILED_IMAGES
@@ -843,11 +853,15 @@ internal object SketchCodec {
                 if (mask != null) writeStrokes(mask)
             }
         }
+        if (hasSaved) {
+            out.writeByte(sketch.savedSelections.size)
+            for (m in sketch.savedSelections) writeClipShape(out, m)
+        }
     }
 
     fun read(input: DataInputStream): Sketch {
         val signature = input.readInt()
-        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH && signature != STROKE_CLIP) {
+        if (signature != LEGACY && signature != LAYERED && signature != COLORED && signature != OPACITY && signature != TIPS && signature != MOVES && signature != LASSO && signature != TRANSFORM && signature != RECIPES && signature != LAYER_ALPHA && signature != LAYER_NAMES && signature != CLIPPING && signature != MASKS && signature != ALPHA_LOCK && signature != COMPOUND_SELECTION && signature != SELECTION_COPY && signature != PHOTO_LAYER && signature != BLEND_MODES && signature != REFERENCE_LAYER && signature != LAYER_GROUPS && signature != GROUP_STYLE && signature != CUSTOM_BRUSHES && signature != TILED_IMAGES && signature != SELECTION_STRETCH && signature != STROKE_CLIP && signature != SAVED_SELECTIONS) {
             val isImage = signature == 0x89504e47.toInt() ||
                 signature ushr 8 == 0x00ffd8ff || signature == 0x47494638 || signature == 0x52494646
             throw SketchTypeException(isImage)
@@ -859,7 +873,8 @@ internal object SketchCodec {
         var remainingPoints = MAX_POINTS
         var remainingStrokes = MAX_ACTIONS
         var remainingMoves = MAX_MOVES
-        val hasStrokeClip = signature == STROKE_CLIP
+        val hasSaved = signature == SAVED_SELECTIONS
+        val hasStrokeClip = signature == STROKE_CLIP || hasSaved
         val hasStretch = signature == SELECTION_STRETCH || hasStrokeClip
         var lastClip: SelectionMove? = null
         val hasTiled = signature == TILED_IMAGES || hasStretch
@@ -885,7 +900,7 @@ internal object SketchCodec {
                 if (hasMoves) {
                     val tag = input.readUnsignedByte()
                     val highestKind = when (signature) {
-                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH, STROKE_CLIP -> 7
+                        SELECTION_COPY, PHOTO_LAYER, BLEND_MODES, REFERENCE_LAYER, LAYER_GROUPS, GROUP_STYLE, CUSTOM_BRUSHES, TILED_IMAGES, SELECTION_STRETCH, STROKE_CLIP, SAVED_SELECTIONS -> 7
                         COMPOUND_SELECTION -> 6
                         ALPHA_LOCK -> 5
                         TRANSFORM, RECIPES, LAYER_ALPHA, LAYER_NAMES, CLIPPING, MASKS -> 4
@@ -1060,8 +1075,13 @@ internal object SketchCodec {
                 } })
             }
         }
+        val saved = if (!hasSaved) emptyList() else {
+            val n = input.readUnsignedByte()
+            require(n <= MAX_SAVED_SELECTIONS)
+            List(n) { readClipShape(input, width.toInt(), height.toInt(), false) }
+        }
         require(input.read() == -1)
-        return Sketch(width, height, layers, active)
+        return Sketch(width, height, layers, active, saved)
     }
 }
 

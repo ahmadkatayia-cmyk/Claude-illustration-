@@ -112,4 +112,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Automatic selection (0.76): tap an area, slide left/right to change the threshold live; the area (from the layer, or the reference layer) is traced into an outline with holes as subtracted parts, sampled at up to 2048 px, so every selection action works on it.
 - Selecting draws shapes only (0.76.1): handles and dragging the selection appear only with Transform open.
 - Selection panel (0.76.2): Done replaced by Deselect (panel stays open; the toolbar Selection button closes it); coming from Selection, Brush/Eraser/Smudge just become active instead of opening the library, and only the tool in use shows active.
-- Next: Save & Load selections, then Feather; Transform Distort and Warp.
+- Save & Load selections (0.77): Save in the Selection panel, up to 12 per project as thumbnails (tap to load, hold to delete), stored in the file (signature 43525152).
+- Next: Feather; Transform Distort and Warp.

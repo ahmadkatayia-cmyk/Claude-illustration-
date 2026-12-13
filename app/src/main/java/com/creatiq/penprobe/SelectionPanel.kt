@@ -88,6 +88,64 @@ internal fun MainActivity.showSelectionPanel() {
         setTextColor(0xff54c7eb.toInt())
     }
     panel.addView(grid, LinearLayout.LayoutParams(-1, -2))
+
+    // Saved selections: Save on the left, then a thumbnail per saved one. Tap to load, hold to delete.
+    val savedRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0) }
+    val save = galleryButton("＋ Save") {
+        status.text = when {
+            drawing.selectionDraft() == null -> "Select an area first, then save it"
+            drawing.selectionDraft()?.moved == true -> "Finish the move first, then save"
+            drawing.savedSelections.size >= MAX_SAVED_SELECTIONS -> "$MAX_SAVED_SELECTIONS selections saved: delete one first (touch and hold)"
+            drawing.saveSelection() -> "Selection saved with this project"
+            else -> "Could not save this selection"
+        }
+        selectionPanelRefresh?.invoke()
+    }.apply {
+        textSize = 13f
+        setPadding(dp(12), 0, dp(12), 0)
+        background = gallerySurface(0xff232a33.toInt(), 14)
+        setTextColor(0xff54c7eb.toInt())
+    }
+    savedRow.addView(save, LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(6) })
+    val thumbs = row()
+    val emptyHint = label("Saved selections appear here").apply {
+        textSize = 11.5f
+        setTextColor(0xff6f7985.toInt())
+    }
+    savedRow.addView(android.widget.HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(thumbs)
+    }, LinearLayout.LayoutParams(0, -2, 1f))
+    savedRow.addView(emptyHint)
+    panel.addView(savedRow, LinearLayout.LayoutParams(-1, -2))
+    var shownSaved: List<SelectionMove>? = null
+    fun fillSaved() {
+        val list = drawing.savedSelections
+        if (list === shownSaved) return
+        shownSaved = list
+        thumbs.removeAllViews()
+        emptyHint.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        list.forEachIndexed { i, m ->
+            thumbs.addView(SelectionThumb(this, m, drawing.documentWidth, drawing.documentHeight).apply {
+                contentDescription = "Saved selection ${i + 1}"
+                background = gallerySurface(0xff232a33.toInt(), 12)
+                setOnClickListener {
+                    status.text = if (drawing.loadSelection(i)) "Saved selection ${i + 1} loaded" else "Could not load this selection"
+                    selectionPanelRefresh?.invoke()
+                }
+                setOnLongClickListener {
+                    android.app.AlertDialog.Builder(this@showSelectionPanel).setTitle("Delete saved selection ${i + 1}?")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            drawing.deleteSavedSelection(i)
+                            status.text = "Saved selection deleted"
+                            selectionPanelRefresh?.invoke()
+                        }.show()
+                    true
+                }
+            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(6) })
+        }
+    }
     val bottom = FrameLayout(this)
     bottom.addView(panel, FrameLayout.LayoutParams(-1, -2))
     editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
@@ -107,6 +165,9 @@ internal fun MainActivity.showSelectionPanel() {
         mark(remove, drawing.selectionMode == SelectionMode.SUBTRACT)
         val has = drawing.canMoveSelection
         for (b in listOf(invert, transform, copy, fill, clear)) b.isEnabled = has
+        save.isEnabled = has && drawing.selectionDraft()?.moved != true
+        save.alpha = if (save.isEnabled) 1f else .45f
+        fillSaved()
         bottom.visibility = if (transformPanel != null) View.GONE else View.VISIBLE
     }
     selectionPanelRefresh?.invoke()
@@ -167,4 +228,34 @@ internal fun MainActivity.refreshClipChip() {
             android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(10) })
         clipChip = pill
     } else chip.visibility = android.view.View.VISIBLE
+}
+
+/** A saved selection drawn small: its shape in white on the panel, scaled to the canvas. */
+internal class SelectionThumb(context: android.content.Context, private val move: SelectionMove,
+                              private val docW: Float, private val docH: Float) : View(context) {
+    private val path = android.graphics.Path()
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xffdde3ea.toInt() }
+    private val frame = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        color = 0xff4a5462.toInt()
+    }
+    private var builtFor = -1
+
+    init { isClickable = true; isFocusable = true }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        if (docW < 1f || docH < 1f) return
+        val pad = 6f * resources.displayMetrics.density
+        val k = minOf((width - 2 * pad) / docW, (height - 2 * pad) / docH)
+        val ox = (width - docW * k) / 2f
+        val oy = (height - docH * k) / 2f
+        if (builtFor != width) {
+            builtFor = width
+            if (!selectionPath(path, move, k, ox, oy)) path.rewind()
+        }
+        frame.strokeWidth = resources.displayMetrics.density
+        canvas.drawRect(ox, oy, ox + docW * k, oy + docH * k, frame)
+        canvas.drawPath(path, fill)
+    }
 }

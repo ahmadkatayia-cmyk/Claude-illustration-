@@ -2323,6 +2323,39 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     /** Clear the selected area (keep selecting). */
+    /** Selections saved with the project (Selection › Save), newest last. Not part of undo. */
+    var savedSelections: List<SelectionMove> = emptyList()
+        private set
+
+    /** Save the current selection; false when there is none, it is moved, or the list is full. */
+    fun saveSelection(): Boolean {
+        val m = selection ?: return false
+        if (!selecting || m.moved || savedSelections.size >= MAX_SAVED_SELECTIONS) return false
+        if (savedSelections.any { it == m }) return true
+        savedSelections = savedSelections + m
+        historyChanged()
+        return true
+    }
+
+    /** Load a saved selection as the current one (replacing it), in selection mode. */
+    fun loadSelection(index: Int): Boolean {
+        val m = savedSelections.getOrNull(index) ?: return false
+        if (!m.valid(docWidth.toInt(), docHeight.toInt())) return false
+        if (!selecting && !startSelection(selectionShape)) return false
+        if (selectionPointer != -1) return false
+        selection = m
+        selectionMode = SelectionMode.REPLACE
+        selectionChanged()
+        invalidate()
+        return true
+    }
+
+    fun deleteSavedSelection(index: Int) {
+        if (index !in savedSelections.indices) return
+        savedSelections = savedSelections.filterIndexed { i, _ -> i != index }
+        historyChanged()
+    }
+
     fun deselectArea() {
         if (!selecting) return
         selection = null
@@ -3398,7 +3431,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     fun snapshot(): Sketch? {
         finishStroke()
         if (docWidth == 0f) return null
-        return Sketch(docWidth, docHeight, history.state.layers, history.state.active)
+        return Sketch(docWidth, docHeight, history.state.layers, history.state.active, savedSelections)
     }
 
     /** End the editor session without retaining the open project behind Gallery. */
@@ -3424,6 +3457,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         maskShade = null
         layerOpacityDraft = null
         history.replace(Sketch(1f, 1f))
+        savedSelections = emptyList()
         docWidth = 0f
         docHeight = 0f
         documentBounds.setEmpty()
@@ -3486,6 +3520,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         docWidth = sketch.width
         docHeight = sketch.height
         history.replace(retained ?: sketch)
+        savedSelections = sketch.savedSelections.filter { it.valid(sketch.width.toInt(), sketch.height.toInt()) }
         stopNavigation()
         viewport.document(docWidth, docHeight, width.toFloat(), height.toFloat())
         ensureBuffers()
