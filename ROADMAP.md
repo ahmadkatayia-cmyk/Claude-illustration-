@@ -107,4 +107,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Canvas moves freely (0.71.2): it was held centered when smaller than the screen and its edges could not pass the screen edge; now any edge or corner can be brought to the middle, a quarter stays visible.
 - Actions menu (0.72): dark grouped panel (File, Canvas, Layer, Testing) with line icons and value chips; the two benchmarks explain what they do and ask before running.
 - Text tool (0.73): written live on the canvas and dragged into place; top bar with Keyboard · Font · Style (B, I, U, Outline, All caps, alignment) · Design (size, letter spacing, line spacing, opacity); last choices are kept for the session.
+- Toolbar (0.74): the color swatch is pinned at the end while the other tools scroll, so dragging it out for ColorDrop never scrolls the bar; the square under the size/opacity sliders is an eyedropper (tap, then touch the canvas).
 - Next: stage 2 pixel selections (Automatic, Feather, Save & Load); Transform Distort and Warp.

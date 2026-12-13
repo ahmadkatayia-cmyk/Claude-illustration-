@@ -241,6 +241,7 @@ class MainActivity : Activity() {
         }
         drawing.fillStatus = { message -> status.text = message }
         drawing.fillModeChanged = { on -> fillChip?.visibility = if (on) View.VISIBLE else View.GONE }
+        drawing.pickArmedChanged = { railColor.armed = it }
         drawing.colorPicked = { argb ->
             val picked = ArtistColor.from(argb)
             if (picked.argb != activeInk.argb) {
@@ -472,7 +473,15 @@ class MainActivity : Activity() {
         editor.setBackgroundColor(0xff202020.toInt())
         editorStrip = EditorStrip(this, ::onEditorTool)
         colorDragSource(editorStrip[EditorTool.COLOR])
-        editor.addView(editorStrip, LinearLayout.LayoutParams(-1, dp(56)))
+        // Tools scroll; the color swatch is pinned at the end so it can always be dragged out for ColorDrop.
+        val toolbar = LinearLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
+        toolbar.addView(editorStrip, LinearLayout.LayoutParams(0, -1, 1f))
+        toolbar.addView(editorStrip.colorIcon, LinearLayout.LayoutParams(dp(54), dp(55)).apply { rightMargin = dp(2) })
+        editor.addView(toolbar, LinearLayout.LayoutParams(-1, dp(56)))
         val workspace = FrameLayout(this).also { editorWorkspace = it }
         workspace.addView(drawing, FrameLayout.LayoutParams(-1, -1))
         editor.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -484,8 +493,14 @@ class MainActivity : Activity() {
         }
         sizeSlider = VerticalToolSlider(this, "Brush size")
         opacitySlider = VerticalToolSlider(this, "Brush opacity")
-        railColor = EditorIcon(this, null, null, "Color", square = true).apply {
-            setOnClickListener { chooseColor() }
+        // Procreate-style: the square under the sliders is an eyedropper. Tap it, then touch the canvas.
+        railColor = EditorIcon(this, null, null, "Eyedropper", square = true).apply {
+            dropper = true
+            setOnClickListener {
+                val on = !drawing.pickArmed
+                drawing.pickArmed = on
+                status.text = if (on) "Touch the canvas to pick a color" else "Eyedropper off"
+            }
         }
         rail.addView(sizeSlider, LinearLayout.LayoutParams(dp(34), dp(110)))
         rail.addView(railColor, LinearLayout.LayoutParams(dp(34), dp(36)))
@@ -843,7 +858,7 @@ class MainActivity : Activity() {
         val swatch = editorColor()
         editorStrip[EditorTool.COLOR].contentDescription = label
         editorStrip[EditorTool.COLOR].swatch = swatch
-        railColor.contentDescription = label
+        railColor.contentDescription = "Eyedropper · $label"
         railColor.swatch = swatch
     }
 

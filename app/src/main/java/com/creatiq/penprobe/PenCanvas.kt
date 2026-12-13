@@ -1283,6 +1283,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     // ---- Eyedropper: touch and hold (or hold the S Pen button) to pick the color under the pen. ----
     var colorPicked: (argb: Int) -> Unit = {}
+    /** The eyedropper button was tapped: the next touch on the canvas picks a color. */
+    var pickArmed = false
+        set(value) { if (field != value) { field = value; pickArmedChanged(value) } }
+    var pickArmedChanged: (Boolean) -> Unit = {}
     private var picking = false
     private var pickX = 0f
     private var pickY = 0f
@@ -4974,6 +4978,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 MotionEvent.ACTION_CANCEL -> endPicking(commit = false)
             }
             return true
+        }
+        if (pickArmed && action == MotionEvent.ACTION_DOWN) {
+            pickArmed = false
+            if (maskShade == null && !fillMode && adjust == null) {
+                holdX = event.getX(index); holdY = event.getY(index)
+                startPicking()
+                if (picking) return true
+            }
         }
         when (action) {
             MotionEvent.ACTION_DOWN -> if (maskShade == null && !fillMode && adjust == null) {

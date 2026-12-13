@@ -56,7 +56,8 @@ internal class EditorStrip(context: Context, onTool: (EditorTool) -> Unit) : Hor
         for (tool in EditorTool.entries) {
             val icon = EditorIcon(context, tool.asset, sheet, tool.label)
             icon.setOnClickListener { onTool(tool) }
-            row.addView(icon, LinearLayout.LayoutParams(dp(50), dp(55)))
+            // Color stays put outside the scrolling row (see [colorIcon]), so dragging it never scrolls the bar.
+            if (tool != EditorTool.COLOR) row.addView(icon, LinearLayout.LayoutParams(dp(50), dp(55)))
             icons[tool] = icon
         }
         addView(row, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
@@ -89,6 +90,8 @@ internal class EditorStrip(context: Context, onTool: (EditorTool) -> Unit) : Hor
     }
 
     operator fun get(tool: EditorTool) = checkNotNull(icons[tool])
+    /** The color swatch, placed by the activity at the fixed end of the toolbar. */
+    val colorIcon get() = get(EditorTool.COLOR)
     private fun dp(value: Int) = (resources.displayMetrics.density * value + .5f).toInt()
 }
 
@@ -101,6 +104,13 @@ internal class EditorIcon(context: Context, private val source: Rect?, private v
     private val d get() = resources.displayMetrics.density
     var swatch = 0xff176dff.toInt()
         set(value) { if (field != value) { field = value; invalidate() } }
+    /** Draw an eyedropper on the swatch: this button picks a color from the canvas. */
+    var dropper = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    /** The picker is waiting for a touch on the canvas. */
+    var armed = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    private val glyph = Path()
 
     init {
         isClickable = true
@@ -125,9 +135,29 @@ internal class EditorIcon(context: Context, private val source: Rect?, private v
             else canvas.drawCircle(x, y, radius - d, paint)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = d
-            paint.color = 0xffbdc7d1.toInt()
+            paint.color = if (armed) 0xff54c7eb.toInt() else 0xffbdc7d1.toInt()
+            if (armed) paint.strokeWidth = 2.5f * d
             if (square) canvas.drawRoundRect(box, 6f * d, 6f * d, paint)
             else canvas.drawCircle(x, y, radius - d, paint)
+            if (dropper) {
+                // An eyedropper, white or black, whichever reads on the swatch.
+                val light = (Color.red(swatch) * 299 + Color.green(swatch) * 587 + Color.blue(swatch) * 114) / 1000 > 150
+                val k = size / 24f
+                glyph.rewind()
+                glyph.moveTo(14.5f, 6.5f); glyph.lineTo(17.5f, 9.5f)
+                glyph.moveTo(16f, 8f); glyph.lineTo(7.5f, 16.5f); glyph.lineTo(6.5f, 19f); glyph.lineTo(5f, 17.5f)
+                glyph.lineTo(7.5f, 16.5f)
+                glyph.moveTo(15.5f, 5.5f); glyph.lineTo(17f, 4f); glyph.lineTo(20f, 7f); glyph.lineTo(18.5f, 8.5f)
+                canvas.save()
+                canvas.translate(x - 12f * k, y - 12f * k)
+                canvas.scale(k, k)
+                paint.strokeWidth = 1.9f
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.color = if (light) 0xff15181c.toInt() else Color.WHITE
+                canvas.drawPath(glyph, paint)
+                canvas.restore()
+            }
         } else if (sheet != null) {
             val factor = (size * .86f) / maxOf(source.width(), source.height())
             val halfW = source.width() * factor / 2f
