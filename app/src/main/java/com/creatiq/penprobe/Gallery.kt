@@ -337,29 +337,75 @@ internal fun MainActivity.chooseCanvasSize(anchor: View) {
     popup.showAsDropDown(anchor, -(panelWidth - anchor.width), dp(6))
 }
 
+/**
+ * Custom canvas size. As one side is typed, the other shows the most it can be (the engine allows
+ * 8192 px a side and MAX_IMAGE_PIXELS in all), so a size is never refused without a reason.
+ */
 internal fun MainActivity.showCustomCanvas() {
-    val body = column().apply { setPadding(dp(20), dp(8), dp(20), dp(8)) }
+    val maxSide = 8192
+    val body = column().apply { setPadding(dp(20), dp(8), dp(20), dp(4)) }
+    val fields = row().apply { gravity = Gravity.CENTER_VERTICAL }
     fun field(hintText: String) = EditText(this).apply {
         hint = hintText
         inputType = InputType.TYPE_CLASS_NUMBER
         filters = arrayOf(InputFilter.LengthFilter(4))
-        body.addView(this)
+        setSingleLine(true)
     }
-    val width = field("Width (px)")
-    val height = field("Height (px)")
-    val dialog = AlertDialog.Builder(this).setTitle("Custom Size").setView(body)
-        .setNegativeButton("Cancel", null).setPositiveButton("Create", null).show()
-    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-        val w = width.text.toString().toIntOrNull() ?: 0
-        val h = height.text.toString().toIntOrNull() ?: 0
-        when {
-            w !in 16..8192 -> width.error = "Enter 16–8192 px"
-            h !in 16..8192 -> height.error = "Enter 16–8192 px"
-            w.toLong() * h > MAX_IMAGE_PIXELS ->
-                height.error = "At most ${MAX_IMAGE_PIXELS / 1_000_000} million pixels (for example 4000 × 3000)"
-            else -> { dialog.dismiss(); startCanvas(w, h) }
+    val width = field("Width")
+    val height = field("Height")
+    fun limitFor(other: Int?): Int =
+        if (other == null || other <= 0) maxSide else minOf(maxSide.toLong(), MAX_IMAGE_PIXELS / other).toInt()
+    fun hint() = label("").apply { textSize = 12f; setTextColor(0xff8c96a3.toInt()) }
+    val widthHint = hint()
+    val heightHint = hint()
+    val widthColumn = column().apply { addView(width); addView(widthHint) }
+    val heightColumn = column().apply { addView(height); addView(heightHint) }
+    fields.addView(widthColumn, LinearLayout.LayoutParams(0, -2, 1f))
+    val swap = galleryButton("⇄") {
+        val w = width.text.toString()
+        width.setText(height.text.toString())
+        height.setText(w)
+    }.apply { textSize = 22f; contentDescription = "Swap width and height" }
+    fields.addView(swap, LinearLayout.LayoutParams(dp(48), dp(48)))
+    fields.addView(heightColumn, LinearLayout.LayoutParams(0, -2, 1f))
+    body.addView(fields)
+    val summary = label("").apply { textSize = 12f; setTextColor(0xff8c96a3.toInt()); setPadding(0, dp(8), 0, 0) }
+    body.addView(summary)
+    val dialog = AlertDialog.Builder(this).setTitle("Custom canvas").setView(body)
+        .setNegativeButton("Cancel", null).setPositiveButton("Create", null).create()
+    fun refresh() {
+        val w = width.text.toString().toIntOrNull()
+        val h = height.text.toString().toIntOrNull()
+        val wMax = limitFor(h)
+        val hMax = limitFor(w)
+        val wBad = w != null && (w < 16 || w > wMax)
+        val hBad = h != null && (h < 16 || h > hMax)
+        widthHint.text = "Max $wMax px"
+        heightHint.text = "Max $hMax px"
+        widthHint.setTextColor(if (wBad) 0xffff6b6b.toInt() else 0xff8c96a3.toInt())
+        heightHint.setTextColor(if (hBad) 0xffff6b6b.toInt() else 0xff8c96a3.toInt())
+        summary.text = when {
+            w == null || h == null -> "Up to $maxSide px a side and ${MAX_IMAGE_PIXELS / 1_000_000} million pixels in all."
+            wBad || hBad -> if ((w < 16) || (h < 16)) "At least 16 px a side." else "Too large: lower one side."
+            else -> String.format(Locale.US, "%d × %d px · %.1f million pixels", w, h, w.toLong() * h / 1_000_000.0)
         }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = w != null && h != null && !wBad && !hBad
     }
+    val watcher = object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: android.text.Editable?) = refresh()
+    }
+    width.addTextChangedListener(watcher)
+    height.addTextChangedListener(watcher)
+    dialog.show()
+    refresh()
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val w = width.text.toString().toIntOrNull() ?: return@setOnClickListener
+        val h = height.text.toString().toIntOrNull() ?: return@setOnClickListener
+        if (w in 16..limitFor(h) && h in 16..limitFor(w)) { dialog.dismiss(); startCanvas(w, h) }
+    }
+    width.requestFocus()
 }
 
 internal fun MainActivity.startCanvas(width: Int, height: Int) {
