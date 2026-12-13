@@ -2052,6 +2052,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val m = selection ?: return null
         if (!transforming || !selecting || drawingMarquee || !m.canTransform ||
             selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) return null
+        if (transformDistort || m.distorted) return SelectionHandles.distort(m, viewport)
         return SelectionHandles.build(m, viewport, width, height, density, handleDrag?.side ?: 0, withEdges = transformFreeform)
     }
 
@@ -2066,7 +2067,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 val b = frame.corners[(i + 1) % frame.corners.size]
                 canvas.drawLine(a.x, a.y, b.x, b.y, handlePaint)
             }
-            canvas.drawLine(frame.arm.x, frame.arm.y, frame.rotation.x, frame.rotation.y, handlePaint)
+            if (!frame.distort) canvas.drawLine(frame.arm.x, frame.arm.y, frame.rotation.x, frame.rotation.y, handlePaint)
         }
         handlePaint.style = Paint.Style.FILL
         val cornerEdge = 5.5f * density
@@ -2085,6 +2086,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 0xffbdd6ff.toInt() else Color.WHITE
             canvas.drawCircle(edge.x, edge.y, 4.3f * density, handlePaint)
         }
+        if (frame.distort) return
         handlePaint.color = handleBlue
         canvas.drawCircle(frame.rotation.x, frame.rotation.y, 7.2f * density, handlePaint)
         handlePaint.color = if (handleDrag?.kind == HandleKind.ROTATE) 0xffbdd6ff.toInt() else Color.WHITE
@@ -2128,10 +2130,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val dy = if (transforming) 0 else m?.dy ?: 0
         if (m == null) outlinePath(marqueePath, lasso, scale, closed = false)
         else if (!previewPath(marqueePath, m, scale, dx * scale, dy * scale)) return
+        val distort = m?.let { distortMatrix(it, scale) }
+        if (distort != null) marqueePath.transform(distort)
         canvas.save()
         canvas.scale(1f / scale, 1f / scale)
-        if (m != null && transforming) applySelectionTransform(canvas, m, scale, m.dx * scale, m.dy * scale)
-        val span = if (transforming) kotlin.math.sqrt(kotlin.math.abs(m!!.scaleX * m.scaleY)).coerceAtLeast(.05f) else 1f
+        if (m != null && transforming && distort == null) applySelectionTransform(canvas, m, scale, m.dx * scale, m.dy * scale)
+        val span = if (transforming && distort == null) kotlin.math.sqrt(kotlin.math.abs(m!!.scaleX * m.scaleY)).coerceAtLeast(.05f) else 1f
         marquee.strokeWidth = 2.5f * density / span
         marquee.color = Color.WHITE
         marquee.pathEffect = null
@@ -2520,16 +2524,57 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return true
     }
 
-    fun flipSelection(horizontal: Boolean) =
-        transformSelectionBy { if (horizontal) it.copy(sx = -it.sx) else it.copy(sy = -it.sy) }
+    /** Transform tool: corners move one by one (perspective). */
+    var transformDistort = false
+        set(value) {
+            field = value
+            // Entering Distort turns the current placement into four free corners.
+            if (value) selectionDraft()?.takeIf { !it.distorted }?.let { m ->
+                val next = m.asDistort()
+                if (next.valid(docWidth.toInt(), docHeight.toInt())) selection = next
+            }
+            invalidate()
+        }
 
-    fun turnSelection(degrees: Float) = transformSelectionBy { it.copy(degrees = wrappedDegrees(it.degrees + degrees)) }
+    /** Each corner of a distorted selection mapped about the shape's middle. */
+    private fun SelectionMove.mapCorners(f: (Float, Float, Float, Float) -> Pair<Float, Float>): SelectionMove {
+        val q = destinationQuad()
+        val mx = (q[0] + q[2] + q[4] + q[6]) / 4f
+        val my = (q[1] + q[3] + q[5] + q[7]) / 4f
+        val out = ArrayList<Float>(8)
+        for (i in 0 until 4) { val (x, y) = f(q[2 * i] - mx, q[2 * i + 1] - my, mx, my); out += x; out += y }
+        return copy(corners = out)
+    }
 
-    fun resetSelectionTransform() =
-        transformSelectionBy { it.copy(factor = 1f, degrees = 0f, sx = 1f, sy = 1f, dx = 0, dy = 0) }
+    fun flipSelection(horizontal: Boolean) = transformSelectionBy {
+        if (it.distorted) it.mapCorners { x, y, mx, my -> if (horizontal) mx - x to my + y else mx + x to my - y }
+        else if (horizontal) it.copy(sx = -it.sx) else it.copy(sy = -it.sy)
+    }
+
+    fun turnSelection(degrees: Float) = transformSelectionBy {
+        if (it.distorted) {
+            val rad = Math.toRadians(degrees.toDouble())
+            val c = kotlin.math.cos(rad).toFloat(); val sn = kotlin.math.sin(rad).toFloat()
+            it.mapCorners { x, y, mx, my -> mx + x * c - y * sn to my + x * sn + y * c }
+        } else it.copy(degrees = wrappedDegrees(it.degrees + degrees))
+    }
+
+    fun resetSelectionTransform() = transformSelectionBy {
+        val plain = it.copy(factor = 1f, degrees = 0f, sx = 1f, sy = 1f, dx = 0, dy = 0, corners = null)
+        if (transformDistort) plain.asDistort() else plain
+    }
 
     /** Scale the selection to fit the canvas, upright and centred. */
     fun fitSelectionToCanvas() = transformSelectionBy { m ->
+        if (m.distorted) {
+            // Scale the corners about their middle until the shape fits, then centre it.
+            val q = m.destinationQuad()
+            val xs = (0 until 4).map { q[2 * it] }; val ys = (0 until 4).map { q[2 * it + 1] }
+            val k = minOf(docWidth / (xs.max() - xs.min()), docHeight / (ys.max() - ys.min()))
+            val mx = (xs.max() + xs.min()) / 2f; val my = (ys.max() + ys.min()) / 2f
+            return@transformSelectionBy m.copy(corners = List(8) { i ->
+                if (i % 2 == 0) docWidth / 2f + (q[i] - mx) * k else docHeight / 2f + (q[i] - my) * k })
+        }
         val k = minOf(docWidth / m.width, docHeight / m.height)
         val factor = k.coerceIn(MIN_TRANSFORM_PERCENT / 100f, MAX_TRANSFORM_PERCENT / 100f)
         val rest = k / factor
@@ -2776,6 +2821,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         fun y(px: Float, py: Float) = viewport.documentY(px, py).coerceIn(0f, h.toFloat())
         fun position(px: Float, py: Float, final: Boolean = false) {
             val drag = handleDrag
+            if (drag != null && drag.corner >= 0) {
+                // Distort: this corner follows the finger; the others stay.
+                selectionGestureStart?.let { previous ->
+                    val start = previous.asDistort()
+                    val q = start.corners!!.toMutableList()
+                    q[2 * drag.corner] += viewport.documentX(px, py) - viewport.documentX(drag.down.x, drag.down.y)
+                    q[2 * drag.corner + 1] += viewport.documentY(px, py) - viewport.documentY(drag.down.x, drag.down.y)
+                    val next = start.copy(corners = q)
+                    if (next.valid(w, h)) selection = next
+                }
+                return
+            }
             if (drag != null) {
                 selectionGestureStart?.let { previous -> drag.update(previous, px, py)?.let { selection = it } }
                 return
@@ -2823,7 +2880,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 val hit = controls?.hit(px, py, 17f * density)
                 handleDrag = if (controls != null && hit != null)
                     HandleDrag(hit, controls.center, HandlePoint(px, py), controls.side, controls.angle,
-                        transformFreeform, transformSnap) else null
+                        transformFreeform, transformSnap, if (controls.distort) controls.nearestCorner(px, py) else -1) else null
                 selectionDownX = px
                 selectionDownY = py
                 val combining = selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT

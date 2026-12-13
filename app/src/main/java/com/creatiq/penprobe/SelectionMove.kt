@@ -32,14 +32,20 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
                                   /** Extra per-axis scale on top of [factor]; negative flips. */
                                   val sx: Float = 1f, val sy: Float = 1f,
                                   /** Soft edge (blur radius in canvas pixels) for painting, fills and adjustments. */
-                                  val feather: Float = 0f) {
+                                  val feather: Float = 0f,
+                                  /**
+                                   * Distort: where the source rectangle's corners land (TL, TR, BR, BL; x, y each), in
+                                   * canvas pixels. Replaces dx/dy, factor, degrees and the axis scales.
+                                   */
+                                  val corners: List<Float>? = null) {
     /** Scale along the selection's own x and y (after [factor]); negative means flipped. */
     val scaleX get() = factor * sx
     val scaleY get() = factor * sy
     val stretched get() = sx != 1f || sy != 1f
     val width get() = right - left
     val height get() = bottom - top
-    val transformed get() = factor != 1f || degrees != 0f || stretched
+    val transformed get() = factor != 1f || degrees != 0f || stretched || corners != null
+    val distorted get() = corners != null
     val moved get() = dx != 0 || dy != 0 || transformed
     val centerX get() = (left + right) * .5f
     val centerY get() = (top + bottom) * .5f
@@ -75,14 +81,39 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
         degrees in -180f..180f && (!transformed || canTransform) &&
         sx.isFinite() && sy.isFinite() && kotlin.math.abs(scaleX) in MIN_AXIS_SCALE..MAX_AXIS_SCALE &&
         kotlin.math.abs(scaleY) in MIN_AXIS_SCALE..MAX_AXIS_SCALE && feather in 0f..MAX_FEATHER &&
+        (corners == null || (dx == 0 && dy == 0 && factor == 1f && degrees == 0f && sx == 1f && sy == 1f &&
+            convexQuad(corners) && corners.withIndex().all { (i, v) ->
+                if (i % 2 == 0) v in -w.toFloat()..2f * w else v in -h.toFloat()..2f * h } &&
+            rectToQuad(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), corners) != null)) &&
         (!isLasso || polygon(outline)?.let {
             it.left == left && it.top == top && it.right == right && it.bottom == bottom
         } == true) && validParts(w, h)
 
     fun translate(x: Int, y: Int, w: Int, h: Int) =
-        copy(dx = x.coerceIn(-left, w - right), dy = y.coerceIn(-top, h - bottom))
+        if (corners != null) copy(corners = corners.mapIndexed { i, v -> v + if (i % 2 == 0) x - dx else y - dy })
+        else copy(dx = x.coerceIn(-left, w - right), dy = y.coerceIn(-top, h - bottom))
+
+    /** Where the four corners of the source rectangle land (TL, TR, BR, BL), in canvas pixels. */
+    fun destinationQuad(): List<Float> {
+        corners?.let { return it }
+        val rad = Math.toRadians(degrees.toDouble())
+        val c = cos(rad).toFloat(); val s = sin(rad).toFloat()
+        fun px(x: Float, y: Float) = centerX + dx + (x - centerX) * scaleX * c - (y - centerY) * scaleY * s
+        fun py(x: Float, y: Float) = centerY + dy + (x - centerX) * scaleX * s + (y - centerY) * scaleY * c
+        val l = left.toFloat(); val t = top.toFloat(); val r = right.toFloat(); val b = bottom.toFloat()
+        return listOf(px(l, t), py(l, t), px(r, t), py(r, t), px(r, b), py(r, b), px(l, b), py(l, b))
+    }
+
+    /** The same placement expressed as four free corners (for Distort). */
+    fun asDistort(): SelectionMove = if (corners != null) this
+        else copy(corners = destinationQuad(), dx = 0, dy = 0, factor = 1f, degrees = 0f, sx = 1f, sy = 1f)
 
     fun containsDestination(x: Float, y: Float): Boolean {
+        if (corners != null) {
+            val m = rectToQuad(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), corners) ?: return false
+            val back = invert3(m)?.let { project(it, x, y) } ?: return false
+            return containsSource(back.first, back.second)
+        }
         var px = x - dx
         var py = y - dy
         if (transformed) {

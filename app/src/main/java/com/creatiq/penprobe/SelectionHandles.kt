@@ -17,9 +17,15 @@ internal enum class HandleKind { SCALE, ROTATE, STRETCH_X, STRETCH_Y }
 /** [edges]: middle of the right, bottom, left and top sides (empty in Uniform mode). [angle]: screen radians. */
 internal data class SelectionHandles(val center: HandlePoint, val corners: List<HandlePoint>,
                                      val arm: HandlePoint, val rotation: HandlePoint, val side: Int,
-                                     val edges: List<HandlePoint> = emptyList(), val angle: Float = 0f) {
+                                     val edges: List<HandlePoint> = emptyList(), val angle: Float = 0f,
+                                     /** Distort: only the four corners, each moved on its own. */
+                                     val distort: Boolean = false) {
+    /** The corner nearest to (x, y). */
+    fun nearestCorner(x: Float, y: Float) = corners.indices.minBy { corners[it].distanceSq(x, y) }
+
     fun hit(x: Float, y: Float, radius: Float): HandleKind? {
         val r2 = radius * radius
+        if (distort) return if (corners.minOf { it.distanceSq(x, y) } <= r2) HandleKind.SCALE else null
         val turn = rotation.distanceSq(x, y)
         val corner = corners.minOf { it.distanceSq(x, y) }
         val edge = edges.withIndex().minByOrNull { it.value.distanceSq(x, y) }
@@ -33,6 +39,14 @@ internal data class SelectionHandles(val center: HandlePoint, val corners: List<
     }
 
     companion object {
+        /** Corner handles where a distorted selection's corners are on screen. */
+        fun distort(edit: SelectionMove, view: Viewport): SelectionHandles {
+            val q = edit.destinationQuad()
+            val pts = (0 until 4).map { HandlePoint(view.screenX(q[2 * it], q[2 * it + 1]), view.screenY(q[2 * it], q[2 * it + 1])) }
+            val center = HandlePoint(pts.sumOf { it.x.toDouble() }.toFloat() / 4, pts.sumOf { it.y.toDouble() }.toFloat() / 4)
+            return SelectionHandles(center, pts, center, center, 1, distort = true)
+        }
+
         fun build(edit: SelectionMove, view: Viewport, width: Int, height: Int, density: Float,
                   keepSide: Int = 0, withEdges: Boolean = false): SelectionHandles {
             val cx = edit.centerX + edit.dx
@@ -60,7 +74,9 @@ internal data class SelectionHandles(val center: HandlePoint, val corners: List<
 }
 
 internal data class HandleDrag(val kind: HandleKind, val center: HandlePoint, val down: HandlePoint, val side: Int,
-                                val angle: Float = 0f, val freeform: Boolean = false, val snap: Boolean = false) {
+                                val angle: Float = 0f, val freeform: Boolean = false, val snap: Boolean = false,
+                                /** Distort: the corner being moved (0 TL, 1 TR, 2 BR, 3 BL); -1 otherwise. */
+                                val corner: Int = -1) {
     /** Projection along the original corner ray avoids re-expanding past the center. */
     fun update(edit: SelectionMove, x: Float, y: Float): SelectionMove? {
         val ax = down.x - center.x

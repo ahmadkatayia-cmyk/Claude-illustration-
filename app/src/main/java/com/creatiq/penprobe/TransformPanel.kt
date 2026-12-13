@@ -26,7 +26,7 @@ internal fun MainActivity.showTransformPanel() {
         elevation = dp(10).toFloat()
         isClickable = true
     }
-    // Modes: two equal halves of one rounded strip.
+    // Modes: three equal parts of one rounded strip.
     val modes = row().apply {
         background = galleryShape(0xff232a33.toInt(), 18)
         setPadding(dp(3), dp(3), dp(3), dp(3))
@@ -34,16 +34,27 @@ internal fun MainActivity.showTransformPanel() {
     val modeButtons = ArrayList<Button>()
     fun showMode() {
         modeButtons.forEachIndexed { i, b ->
-            val on = (i == 0) == drawing.transformFreeform
+            val on = when (i) {
+                2 -> drawing.transformDistort
+                0 -> !drawing.transformDistort && drawing.transformFreeform
+                else -> !drawing.transformDistort && !drawing.transformFreeform
+            }
             b.background = galleryShape(if (on) 0xff0a6fe0.toInt() else 0x00000000, 15)
             b.setTextColor(if (on) 0xffffffff.toInt() else 0xffb4bcc6.toInt())
         }
     }
-    for ((i, name) in listOf("Freeform", "Uniform").withIndex()) {
+    for ((i, name) in listOf("Freeform", "Uniform", "Distort").withIndex()) {
         modeButtons += galleryButton(name) {
-            drawing.transformFreeform = i == 0
+            if (i < 2) drawing.transformFreeform = i == 0
+            drawing.transformDistort = i == 2
             showMode()
-            status.text = if (i == 0) "Freeform · corners and sides stretch each direction" else "Uniform · corners keep the proportions"
+            val distorted = drawing.selectionDraft()?.distorted == true
+            status.text = when {
+                i == 2 -> "Distort · drag each corner on its own · drag inside to move"
+                distorted -> "This selection is distorted: Reset to use ${if (i == 0) "Freeform" else "Uniform"} handles"
+                i == 0 -> "Freeform · corners and sides stretch each direction"
+                else -> "Uniform · corners keep the proportions"
+            }
         }.also {
             it.textSize = 14f
             modes.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f))
@@ -115,6 +126,7 @@ internal fun MainActivity.closeTransformPanel() {
     editorWorkspace.removeView(panel)
     transformPanel = null
     drawing.transforming = false
+    drawing.transformDistort = false
     transformActions = null
     drawing.selectionTapped = {}
     refreshButtons()

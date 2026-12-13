@@ -120,11 +120,21 @@ internal fun selectionPath(path: Path, move: SelectionMove, scale: Float = 1f, d
 }
 
 internal fun applySelectionTransform(canvas: Canvas, m: SelectionMove, scale: Float, dx: Float, dy: Float) {
+    distortMatrix(m, scale)?.let { canvas.translate(dx, dy); canvas.concat(it); return }
     val pivotX = m.centerX * scale
     val pivotY = m.centerY * scale
     canvas.translate(dx, dy)
     canvas.rotate(m.degrees, pivotX, pivotY)
     canvas.scale(m.scaleX, m.scaleY, pivotX, pivotY)
+}
+
+/** Distort: the source rectangle onto the corners, at [scale] (null for an ordinary transform). */
+internal fun distortMatrix(m: SelectionMove, scale: Float): Matrix? {
+    val q = m.corners ?: return null
+    val src = floatArrayOf(m.left * scale, m.top * scale, m.right * scale, m.top * scale,
+        m.right * scale, m.bottom * scale, m.left * scale, m.bottom * scale)
+    val dst = FloatArray(8) { q[it] * scale }
+    return Matrix().takeIf { it.setPolyToPoly(src, 0, dst, 0, 4) }
 }
 
 /** A bounded cropped copy handles pixels that rotate or scale across source rows. */
