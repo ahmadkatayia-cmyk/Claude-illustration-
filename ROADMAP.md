@@ -131,4 +131,6 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Editable text (0.85): text layers keep their text and style (TextSpec, signature 43525155); "Edit text" in Actions and the layer menu reopens the text tool with the old text hidden; editable while the picture is still the one made from the text (drawing on it or transforming it makes it a picture). The layer list shows "Text".
 - Edit Shape (0.86): after a QuickShape an "Edit Shape" pill; it takes the shape back (undo) and shows handles: line ends, polygon/polyline corners, arc start/middle/end (circle through three points), ellipse axis ends (opposite handle mirrors). Tap away or Done commits one stroke; Undo while editing removes it, Redo brings the original back. Brush shapes without symmetry only.
 - Translation (decided): later, words only (layout unchanged), language chosen in Settings (default English), professional wording like Procreate.
-- Next: soft-edged Transform/Copy.
+- Edit Shape fix (0.86.1): the layer stores a copy of each stroke (alpha lock stamped), so the shape is remembered from the layer.
+- Before publishing (required): target API 36 (Google Play requires it for new apps and updates; we target 34): edge-to-edge insets on new devices, test on Note 9, second phone and tablet; remove the Testing section from release builds; Closed testing first, then staged rollout.
+- Next: soft-edged Transform/Copy; notes from real drawing.
