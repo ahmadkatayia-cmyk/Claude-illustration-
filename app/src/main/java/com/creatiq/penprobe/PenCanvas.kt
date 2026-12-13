@@ -433,7 +433,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (buffer == null) {
             // Render the rest the ordinary way (or fall back to bands) rather than leaving gaps.
             endLoading()
-            rebuild()
+            rebuild(allowAsync = false)
             return
         }
         layerRasters.put(a, b, buffer, rasterBytes(buffer))
@@ -3746,8 +3746,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         append("\nScratch shows the first request per buffer, or largest bounded layer if no full layer was needed. It excludes other app or GPU memory.")
     }
 
+    /** Other layers whose screen raster (or mask raster) is not cached and would have to be replayed. */
+    private fun missingRasters(): Int {
+        val s = history.state
+        return s.layers.withIndex().count { (i, l) ->
+            i != s.active && l.shown && l.drawsInk() && (layerRasters.get(l.strokes, l.image) == null ||
+                l.mask?.takeIf { it.isNotEmpty() }?.let { m -> layerRasters.get(m, MaskKey) == null } == true)
+        }
+    }
+
     private fun rebuild(action: String = "Rebuild", projectOpen: Boolean = false,
-                        measurePhases: Boolean = false): LayerRebuildTiming? {
+                        measurePhases: Boolean = false, allowAsync: Boolean = true): LayerRebuildTiming? {
         // A pending read-back is settled only if this rebuild edits the live pixels (see below).
         val middle = current ?: return null
         val times = if (measurePhases) LongArray(6) else null
@@ -3768,6 +3777,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var activeKind = "keep"
         var belowReused = 0
         var aboveReused = 0
+        // Layers that must be replayed (Undo of a merge or filter brings back layers with no raster) are drawn
+        // off the UI thread, the way a project opens: replaying them here froze the screen on the tablet (ANR).
+        val loadsAsync = allowAsync && !projectOpen && !loadingLayers && layerStackMode && !layerRastersDisabled &&
+            missingRasters() > 0
+        if (loadsAsync) startLoading()
         layerRasters.hits = 0
         ComposeBuffers(w, h).use { workspace ->
             mark(1)
@@ -3851,6 +3865,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         captureRasterGroups = false
         rendered = now
+        if (loadsAsync) {
+            if (pendingRasters.isEmpty()) post { endLoading() } else layerLoadProgress(0, loadTotal, 0L)
+        }
         invalidate()
         return times?.let {
             LayerRebuildTiming(it[2] - it[1], it[3] - it[2], it[5] - it[4],
