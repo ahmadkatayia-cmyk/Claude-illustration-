@@ -5449,9 +5449,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 afterHistoryChange()
                 if (snapped && stroke.size >= 2) {
                     val xy = FloatArray(stroke.size * 2) { if (it % 2 == 0) stroke[it / 2].x else stroke[it / 2].y }
-                    lastShape = ShapeRecord(snappedKind, shapeNodes(snappedKind, xy), shapeRadius, shapeForce,
-                        history.state.active, main)
-                    shapeEditState(1)
+                    // The layer keeps its own copy of the stroke (alpha lock is stamped on it): remember that one.
+                    val stored = history.state.layer.strokes.lastOrNull()
+                    lastShape = if (stored == null) null else ShapeRecord(snappedKind, shapeNodes(snappedKind, xy),
+                        shapeRadius, shapeForce, history.state.active, stored)
+                    shapeEditState(if (lastShape != null) 1 else 0)
                 } else if (wasEditing) shapeEditState(0)
             } else {
                 if (!hasStrokeOverlay) repairMiddle(history.state.layer, pendingBounds(stroke))
