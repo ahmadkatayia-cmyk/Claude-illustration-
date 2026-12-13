@@ -128,26 +128,26 @@ internal fun MainActivity.showEditorActions() {
     )
 
     val panel = column().apply {
-        setPadding(dp(12), dp(14), dp(12), dp(12))
-        background = galleryShape(0xf2191c21.toInt(), 22, 0xff2f363f.toInt())
+        setPadding(dp(8), dp(10), dp(8), dp(8))
+        background = galleryShape(0xf2191c21.toInt(), 18, 0xff2f363f.toInt())
     }
     panel.addView(label("Actions").apply {
-        textSize = 22f
+        textSize = 17f
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(Color.WHITE)
-        setPadding(dp(8), 0, 0, dp(10))
+        setPadding(dp(8), 0, 0, dp(2))
     })
     fun header(text: String) = label(text.uppercase()).apply {
-        textSize = 11.5f
+        textSize = 10f
         letterSpacing = .08f
         setTextColor(0xff7d8794.toInt())
-        setPadding(dp(10), dp(12), 0, dp(6))
+        setPadding(dp(8), dp(8), 0, dp(4))
     }
     fun actionRow(action: MenuAction, muted: Boolean) = row().apply {
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(50)
-        setPadding(dp(12), 0, dp(12), 0)
-        background = gallerySurface(Color.TRANSPARENT, 12)
+        minimumHeight = dp(40)
+        setPadding(dp(10), 0, dp(10), 0)
+        background = gallerySurface(Color.TRANSPARENT, 10)
         contentDescription = action.title + (action.value?.let { ", $it" } ?: "")
         val tint = when {
             action.danger -> 0xffff6b6b.toInt()
@@ -157,18 +157,18 @@ internal fun MainActivity.showEditorActions() {
         addView(ImageView(this@showEditorActions).apply {
             setImageDrawable(ActionIconDrawable(action.icon, if (action.danger) tint else if (muted) tint else 0xff54c7eb.toInt()))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(14) })
+        }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(12) })
         addView(label(action.title).apply {
-            textSize = 16f
+            textSize = 14f
             setTextColor(tint)
             setSingleLine(true)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         action.value?.let {
             addView(label(it).apply {
-                textSize = 12f
+                textSize = 11f
                 setTextColor(0xffcfd5dc.toInt())
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                background = galleryShape(0xff2c333c.toInt(), 10)
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                background = galleryShape(0xff2c333c.toInt(), 9)
             })
         }
         setOnClickListener { popup.dismiss(); action.run() }
@@ -176,10 +176,10 @@ internal fun MainActivity.showEditorActions() {
     fun group(title: String, actions: List<MenuAction>, muted: Boolean = false) {
         if (actions.isEmpty()) return
         panel.addView(header(title))
-        val box = column().apply { background = galleryShape(if (muted) 0xff1d2127.toInt() else 0xff242a32.toInt(), 14) }
+        val box = column().apply { background = galleryShape(if (muted) 0xff1d2127.toInt() else 0xff242a32.toInt(), 12) }
         actions.forEachIndexed { i, a ->
             if (i > 0) box.addView(View(this).apply { setBackgroundColor(0xff313842.toInt()) },
-                LinearLayout.LayoutParams(-1, 1).apply { leftMargin = dp(48) })
+                LinearLayout.LayoutParams(-1, 1).apply { leftMargin = dp(40) })
             box.addView(actionRow(a, muted))
         }
         panel.addView(box)
@@ -190,18 +190,22 @@ internal fun MainActivity.showEditorActions() {
     group("Testing", tests, muted = true)
 
     val screenW = resources.displayMetrics.widthPixels
-    val width = minOf(screenW - dp(24), dp(380))
+    val width = minOf(screenW - dp(24), dp(290))
+    val anchor = editorStrip[EditorTool.ACTIONS]
+    val at = IntArray(2).also { anchor.getLocationInWindow(it) }
+    val top = at[1] + anchor.height + dp(6)
+    // Never past the bottom of the screen: a long menu scrolls instead of covering the toolbar.
+    panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+    val height = minOf(panel.measuredHeight, resources.displayMetrics.heightPixels - top - dp(64))
     val scroll = ScrollView(this).apply { addView(panel); isVerticalScrollBarEnabled = false }
-    popup = PopupWindow(scroll, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+    popup = PopupWindow(scroll, width, height, true).apply {
         elevation = dp(14).toFloat()
         setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         isOutsideTouchable = true
     }
-    val anchor = editorStrip[EditorTool.ACTIONS]
-    val at = IntArray(2).also { anchor.getLocationInWindow(it) }
     // Under the Actions icon, kept on screen.
     val x = (at[0] + anchor.width / 2 - width / 2).coerceIn(dp(12), screenW - width - dp(12))
-    popup.showAtLocation(anchor, Gravity.TOP or Gravity.START, x, at[1] + anchor.height + dp(6))
+    popup.showAtLocation(anchor, Gravity.TOP or Gravity.START, x, top)
 }
 
 /** Test tools say what they do first, so a curious tap does not replace the artwork. */
