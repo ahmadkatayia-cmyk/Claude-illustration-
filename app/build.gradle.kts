@@ -10,8 +10,8 @@ android {
         applicationId = "com.creatiq.gallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 139
-        versionName = "0.71.1"
+        versionCode = 140
+        versionName = "0.71.2"
     }
     // Test builds from GitHub are all signed with this one key, so a new build installs over the
     // previous one (keeping projects). It is only for test builds: never use it for Google Play.

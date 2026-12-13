@@ -49,7 +49,8 @@ internal class Viewport {
         zoom = 1f
         scale = fitScale
         setRotation(0f)
-        move(0f, 0f)
+        // Fit starts centered; after that the canvas can be moved freely.
+        move((viewW - docW * scale) / 2, (viewH - docH * scale) / 2)
     }
 
     fun documentX(x: Float, y: Float) = ((x - left) * cosA + (y - top) * sinA) / scale
@@ -94,9 +95,13 @@ internal class Viewport {
         top = clampOrigin(newTop, viewH, minOf(0f, yx) + minOf(0f, yy), maxOf(0f, yx) + maxOf(0f, yy))
     }
 
+    /**
+     * The canvas moves freely, so any edge or corner can be brought to the middle of the screen to draw on.
+     * Only a quarter of it (or of the screen, if smaller) must stay visible, so it cannot be lost off-screen.
+     */
     private fun clampOrigin(origin: Float, viewport: Float, lo: Float, hi: Float): Float {
-        val extra = viewport - (hi - lo)
-        return if (extra >= 0f) extra / 2 - lo else (origin + lo).coerceIn(extra, 0f) - lo
+        val keep = minOf(hi - lo, viewport) * .25f
+        return origin.coerceIn(keep - hi, viewport - keep - lo)
     }
 }
 
