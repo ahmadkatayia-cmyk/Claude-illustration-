@@ -108,4 +108,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Actions menu (0.72): dark grouped panel (File, Canvas, Layer, Testing) with line icons and value chips; the two benchmarks explain what they do and ask before running.
 - Text tool (0.73): written live on the canvas and dragged into place; top bar with Keyboard · Font · Style (B, I, U, Outline, All caps, alignment) · Design (size, letter spacing, line spacing, opacity); last choices are kept for the session.
 - Toolbar (0.74): the color swatch is pinned at the end while the other tools scroll, so dragging it out for ColorDrop never scrolls the bar; the square under the size/opacity sliders is an eyedropper (tap, then touch the canvas).
+- Shared brush library (0.75): Eraser and Smudge each pick their own brush from the same library (tap the tool again to open it), remembered across sessions; Smudge uses the brush stamp shape (round for Classic brushes).
 - Next: stage 2 pixel selections (Automatic, Feather, Save & Load); Transform Distort and Warp.

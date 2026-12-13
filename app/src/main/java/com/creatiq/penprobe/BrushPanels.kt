@@ -95,9 +95,11 @@ internal fun MainActivity.selectBrushTip() {
     val sets = BrushTip.library
     val setOrder = BrushSet.entries.filter { it == BrushSet.CLASSIC || sets.containsKey(it) }
     // Open on the set holding the selected brush (null = My Brushes).
+    val tool = brushTool
+    val (toolTip, toolNamed) = brushOf(tool)
     var shown: BrushSet? = when {
-        customBrush != null && customBrushes.contains(customBrush) -> null
-        brushTip.def != null -> brushTip.set
+        toolNamed != null && customBrushes.contains(toolNamed) -> null
+        toolTip.def != null -> toolTip.set
         else -> BrushSet.CLASSIC
     }
     val overlay = FrameLayout(this).apply {
@@ -111,7 +113,7 @@ internal fun MainActivity.selectBrushTip() {
         setPadding(dp(10), dp(8), dp(10), dp(10))
     }
     val header = row()
-    header.addView(label("Brush Library").apply {
+    header.addView(label(if (tool == BrushTool.PAINT) "Brush Library" else "Brush Library · ${tool.title}").apply {
         textSize = 16f
         setTypeface(typeface, android.graphics.Typeface.BOLD)
     }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -143,7 +145,7 @@ internal fun MainActivity.selectBrushTip() {
             else -> sets[set].orEmpty().map { it to null }
         }
         for ((tip, named) in entries) {
-            val chosen = tip == brushTip && named == customBrush
+            val chosen = tip == toolTip && named == toolNamed
             val item = column().apply {
                 setPadding(dp(10), dp(5), dp(10), dp(5))
                 background = galleryShape(if (chosen) 0xff0a6fe0.toInt() else 0x00000000, 12,
@@ -152,8 +154,8 @@ internal fun MainActivity.selectBrushTip() {
                     useBrush(tip, named)
                     closeBrushLibrary()
                 }
-                // Touch and hold: open this brush in Brush Studio.
-                setOnLongClickListener {
+                // Touch and hold: open this brush in Brush Studio (the Brush tool's brush).
+                if (tool == BrushTool.PAINT) setOnLongClickListener {
                     useBrush(tip, named)
                     closeBrushLibrary()
                     showBrushStudio()
@@ -337,14 +339,57 @@ internal fun MainActivity.onBrushFileResult(request: Int, result: Int, uri: Uri?
     }
 }
 
-internal fun MainActivity.useBrush(tip: BrushTip, named: NamedBrush?) {
-    brushTip = tip
-    customBrush = named
+/** Paint, Smudge and Erase share one brush library; each keeps its own brush. */
+internal enum class BrushTool(val title: String) { PAINT("Brush"), ERASE("Eraser"), SMUDGE("Smudge") }
+
+internal val MainActivity.brushTool get() = when {
+    drawing.smudging -> BrushTool.SMUDGE
+    drawing.erasing -> BrushTool.ERASE
+    else -> BrushTool.PAINT
+}
+
+internal fun MainActivity.brushOf(tool: BrushTool): Pair<BrushTip, NamedBrush?> = when (tool) {
+    BrushTool.PAINT -> brushTip to customBrush
+    BrushTool.ERASE -> eraserTip to eraserBrush
+    BrushTool.SMUDGE -> smudgeTip to smudgeBrush
+}
+
+/** Switch between Brush, Eraser and Smudge; each comes back with the brush it had. */
+internal fun MainActivity.switchBrushTool(tool: BrushTool) {
+    drawing.setSmudge(tool == BrushTool.SMUDGE)
+    drawing.setTool(tool == BrushTool.ERASE, activeInk.argb)
+    val (tip, named) = brushOf(tool)
     drawing.setBrushTip(tip, named?.recipe ?: BrushRecipe.BASE)
-    if (drawing.erasing) drawing.setTool(false, activeInk.argb)
-    getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
-        .putInt("brushTip", tip.id).putString("selectedBrushName", named?.name).apply()
-    status.text = brushLabel
+    val name = named?.name ?: tip.label
+    status.text = when (tool) {
+        BrushTool.PAINT -> "Brush · $name"
+        BrushTool.ERASE -> "Eraser · $name · tap again to choose its brush"
+        BrushTool.SMUDGE -> "Smudge · $name · opacity sets the strength · tap again to choose its brush"
+    }
+    refreshButtons()
+}
+
+/** A brush picked in the library goes to the tool in use. */
+internal fun MainActivity.useBrush(tip: BrushTip, named: NamedBrush?) {
+    val tool = brushTool
+    val prefs = getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
+    when (tool) {
+        BrushTool.PAINT -> {
+            brushTip = tip; customBrush = named
+            prefs.putInt("brushTip", tip.id).putString("selectedBrushName", named?.name)
+        }
+        BrushTool.ERASE -> {
+            eraserTip = tip; eraserBrush = named
+            prefs.putInt("eraserTip", tip.id).putString("eraserTipName", named?.name)
+        }
+        BrushTool.SMUDGE -> {
+            smudgeTip = tip; smudgeBrush = named
+            prefs.putInt("smudgeTip", tip.id).putString("smudgeTipName", named?.name)
+        }
+    }
+    prefs.apply()
+    drawing.setBrushTip(tip, named?.recipe ?: BrushRecipe.BASE)
+    status.text = if (tool == BrushTool.PAINT) brushLabel else "${tool.title} · ${named?.name ?: tip.label}"
     refreshButtons()
 }
 

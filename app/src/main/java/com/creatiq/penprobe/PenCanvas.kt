@@ -3728,6 +3728,20 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         private set
     var smudgeStatus: (String) -> Unit = {}
     private var smudger: Smudger? = null
+    /** The smudge brush's stamp (null: soft round), kept for the full-size replay of the stroke. */
+    private var smudgeShape: SmudgeShape? = null
+    private val smudgeShapes = HashMap<StampShape, SmudgeShape>()
+
+    private fun smudgeShapeOf(tip: BrushTip): SmudgeShape? {
+        val shape = tip.def?.shape ?: return null
+        return smudgeShapes.getOrPut(shape) {
+            val stamp = BrushStamps.stamp(shape)
+            val side = stamp.width
+            val px = IntArray(side * stamp.height)
+            stamp.getPixels(px, 0, side, 0, 0, side, stamp.height)
+            SmudgeShape.of(side, px)
+        }
+    }
     private var smudgeDabs = ArrayList<SmudgeDab>()
     private var smudgeRadiusDoc = 0f
     private var smudgeLastX = 0f
@@ -3757,7 +3771,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 val ratio = target.bitmap.width / docWidth
                 // The brush size, in canvas pixels like the other brushes.
                 smudgeRadiusDoc = (brushSettings.diameter / 2f).coerceAtLeast(2f)
-                smudger = Smudger(smudgeRadiusDoc * ratio)
+                smudgeShape = smudgeShapeOf(selectedTip)
+                smudger = Smudger(smudgeRadiusDoc * ratio, smudgeShape)
                 smudgeDabs = ArrayList()
                 val x = viewport.documentX(event.x, event.y); val y = viewport.documentY(event.x, event.y)
                 smudgeLastX = x; smudgeLastY = y
@@ -3840,6 +3855,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val radius = smudgeRadiusDoc
         val alphaLock = source.alphaLock
         val smudgeClip = clipNow
+        val shape = smudgeShape
         val cached = fillPixels?.takeIf { it.strokes === source.strokes && it.image === source.image && it.pixels.size == w * h }
         val chainStart = smudgeDocFor === source && smudgeDoc != null
         if (smudgePending == 0 && !chainStart) { smudgeDoc = null; smudgeDocFor = null }
@@ -3855,7 +3871,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h); b.recycle() }
                 })
                 smudgeDoc = px
-                replaySmudge(px, w, h, radius, dabs, alphaLock, smudgeClip)
+                replaySmudge(px, w, h, radius, dabs, alphaLock, smudgeClip, shape)
                 // Strokes made in quick succession are saved together: only the last one writes the file.
                 if (smudgeQueued.get() > 1) null else LayerImage.fromPixels(px, w, h, source.image)
             } catch (_: OutOfMemoryError) { null }

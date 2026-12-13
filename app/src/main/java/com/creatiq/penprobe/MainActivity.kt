@@ -149,6 +149,11 @@ class MainActivity : Activity() {
     internal var pendingBrushFile: ByteArray? = null
     internal var brushTip = BrushTip.INK
     internal var customBrush: NamedBrush? = null
+    /** Eraser and Smudge pick their own brush from the same library (like Procreate). */
+    internal var eraserTip = BrushTip.INK
+    internal var eraserBrush: NamedBrush? = null
+    internal var smudgeTip = BrushTip.MEDIUM_AIRBRUSH
+    internal var smudgeBrush: NamedBrush? = null
     internal var customBrushes: List<NamedBrush> = emptyList()
     internal val brushLabel get() = customBrush?.name ?: brushTip.label
     internal var toolSettings = BrushSettings()
@@ -215,6 +220,14 @@ class MainActivity : Activity() {
         customBrush = customBrushes.firstOrNull { it.name == lastNamed }
         brushTip = customBrush?.base ?: BrushTip.fromId(preferences.getInt("brushTip", BrushTip.INK.id))
             ?.takeIf { it in BrushTip.choices || it.def != null } ?: BrushTip.INK
+        fun savedTip(key: String, fallback: BrushTip): Pair<BrushTip, NamedBrush?> {
+            val named = customBrushes.firstOrNull { it.name == preferences.getString("${key}Name", null) }
+            val tip = named?.base ?: BrushTip.fromId(preferences.getInt(key, fallback.id))
+                ?.takeIf { it in BrushTip.choices || it.def != null } ?: fallback
+            return tip to named
+        }
+        savedTip("eraserTip", BrushTip.INK).let { (t, n) -> eraserTip = t; eraserBrush = n }
+        savedTip("smudgeTip", BrushTip.MEDIUM_AIRBRUSH).let { (t, n) -> smudgeTip = t; smudgeBrush = n }
         toolSettings = BrushSettings(preferences.getInt("brushPx", 24),
             preferences.getInt("brushOpacity", 100), preferences.getInt("eraserPx", 64)).normalized()
         val container = FrameLayout(this).apply { setBackgroundColor(0xff17191e.toInt()) }
@@ -632,7 +645,7 @@ class MainActivity : Activity() {
 
     internal fun leaveEditorMask() {
         drawing.leaveMask()
-        drawing.setTool(false, activeInk.argb)
+        switchBrushTool(BrushTool.PAINT)
         status.text = "Drawing on artwork"
         refreshButtons()
     }
@@ -696,20 +709,13 @@ class MainActivity : Activity() {
                     .putBoolean("editorRailShowing", railShowing).apply()
                 refreshButtons()
             }
+            // Brush, Smudge and Eraser: the first tap picks the tool (with its own brush), a second tap opens the library.
             EditorTool.BRUSH -> when {
-                drawing.smudging -> { drawing.setSmudge(false); status.text = "Brush"; refreshButtons() }
-                drawing.maskShade != null -> leaveEditorMask()
-                drawing.erasing -> {
-                    drawing.setTool(false, activeInk.argb)
-                    refreshButtons()
-                }
+                drawing.maskShade != null && !drawing.smudging && !drawing.erasing -> leaveEditorMask()
+                drawing.smudging || drawing.erasing -> switchBrushTool(BrushTool.PAINT)
                 else -> selectBrushTip()
             }
-            EditorTool.ERASER -> {
-                drawing.setSmudge(false)
-                drawing.setTool(true, activeInk.argb)
-                refreshButtons()
-            }
+            EditorTool.ERASER -> if (drawing.erasing) selectBrushTip() else switchBrushTool(BrushTool.ERASE)
             EditorTool.SELECTION -> if (drawing.selecting) finishSelection() else beginSelection()
             // Tap Transform again to apply. With nothing selected it takes the whole layer's artwork.
             EditorTool.TRANSFORM -> when {
@@ -725,13 +731,8 @@ class MainActivity : Activity() {
                 else -> status.text = "This layer is empty: nothing to transform"
             }
             EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
-            EditorTool.SMUDGE -> {
-                // A third tool next to brush and eraser; size and opacity (= strength) come from the sliders.
-                if (drawing.erasing) drawing.setTool(false, activeInk.argb)
-                drawing.setSmudge(!drawing.smudging)
-                status.text = if (drawing.smudging) "Smudge · drag to blend · opacity sets the strength" else "Brush"
-                refreshButtons()
-            }
+            // Size and opacity (= strength) come from the sliders.
+            EditorTool.SMUDGE -> if (drawing.smudging) selectBrushTip() else switchBrushTool(BrushTool.SMUDGE)
         }
     }
 
@@ -831,9 +832,9 @@ class MainActivity : Activity() {
             onColor = { picked ->
                 if (picked != activeInk) {
                     activeInk = picked
-                    val erasing = drawing.erasing
-                    drawing.setTool(false, activeInk.argb)
-                    if (erasing) refreshButtons() else updateColorChrome()
+                    // Choosing a color while erasing goes back to the Brush (with its own brush).
+                    if (drawing.erasing) switchBrushTool(BrushTool.PAINT)
+                    else { drawing.setTool(false, activeInk.argb); updateColorChrome() }
                 }
             },
             onClose = { tab, mode ->

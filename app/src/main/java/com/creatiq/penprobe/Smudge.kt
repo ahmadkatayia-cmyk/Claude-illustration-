@@ -7,10 +7,26 @@ import kotlin.math.sqrt
  * and picks up some of what is under it, so colors drag and blend like a finger in wet paint.
  * Works on premultiplied ARGB pixels; the same dabs give the same result at any resolution.
  */
-internal class Smudger(private val radius: Float) {
+internal class Smudger(private val radius: Float, shape: SmudgeShape? = null) {
     private val size = (radius * 2).toInt().coerceAtLeast(2) + 1
     private val carry = FloatArray(size * size * 4)
     private var started = false
+    /**
+     * How much each pixel of the dab takes part (0..1), offset by the dab's fraction of a pixel ignored:
+     * the brush's own stamp when it has one, else a soft round falloff.
+     */
+    private val weight = FloatArray(size * size).also { wt ->
+        for (j in 0 until size) for (i in 0 until size) {
+            val dx = i + .5f - size / 2f
+            val dy = j + .5f - size / 2f
+            val d2 = (dx * dx + dy * dy) / (radius * radius)
+            wt[j * size + i] = when {
+                d2 >= 1f -> 0f
+                shape != null -> shape.at((i + .5f) / size, (j + .5f) / size)
+                else -> (1f - d2).let { it * it }
+            }
+        }
+    }
 
     /** Fill the carried paint from under the brush at (cx, cy). */
     fun pickUp(px: IntArray, w: Int, h: Int, cx: Float, cy: Float) {
@@ -38,20 +54,16 @@ internal class Smudger(private val radius: Float) {
         val x0 = ox.coerceAtLeast(0); val y0 = oy.coerceAtLeast(0)
         val x1 = (ox + size).coerceAtMost(w); val y1 = (oy + size).coerceAtMost(h)
         if (x0 >= x1 || y0 >= y1) return null
-        val r2 = radius * radius
         val s = strength.coerceIn(0f, 1f)
         // How much fresh paint the brush takes back: a strong smudge keeps more of what it carries.
         val pickup = .12f + .55f * (1f - s)
         for (y in y0 until y1) {
             val j = y - oy
-            val dy = y + .5f - cy
             for (x in x0 until x1) {
                 val i = x - ox
-                val dx = x + .5f - cx
-                val d2 = dx * dx + dy * dy
-                if (d2 >= r2) continue
-                val t = 1f - d2 / r2
-                val f = t * t * s
+                val t = weight[j * size + i]
+                if (t <= 0f) continue
+                val f = t * s
                 val k = (j * size + i) * 4
                 val idx = y * w + x
                 val c = px[idx]
@@ -77,9 +89,23 @@ internal class Smudger(private val radius: Float) {
 /** One recorded smudge dab in document pixels, to redo the stroke at full size. */
 internal class SmudgeDab(val x: Float, val y: Float, val strength: Float)
 
+/** A brush stamp as coverage 0..1 on a square grid, sampled by position (0..1, 0..1). */
+internal class SmudgeShape(private val side: Int, private val cover: FloatArray) {
+    fun at(u: Float, v: Float): Float {
+        val x = (u * side).toInt().coerceIn(0, side - 1)
+        val y = (v * side).toInt().coerceIn(0, side - 1)
+        return cover[y * side + x]
+    }
+
+    companion object {
+        /** From ARGB pixels of a stamp (its alpha is the coverage). */
+        fun of(side: Int, argb: IntArray) = SmudgeShape(side, FloatArray(side * side) { (argb[it] ushr 24) / 255f })
+    }
+}
+
 /** Replay a smudge stroke on unpremultiplied full-size pixels, in place. */
 internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: List<SmudgeDab>, alphaLock: Boolean,
-                          clip: SelectionMove? = null) {
+                          clip: SelectionMove? = null, shape: SmudgeShape? = null) {
     if (clip != null && dabs.isNotEmpty()) {
         // Only the area the dabs reach can change: keep a copy of it, smudge, then put back what is outside.
         val reach = radius + 3f
@@ -91,13 +117,13 @@ internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: Lis
         val rw = x1 - x0; val rh = y1 - y0
         val original = IntArray(rw * rh)
         for (y in 0 until rh) System.arraycopy(px, (y0 + y) * w + x0, original, y * rw, rw)
-        replaySmudge(px, w, h, radius, dabs, alphaLock)
+        replaySmudge(px, w, h, radius, dabs, alphaLock, shape = shape)
         restoreOutside(px, w, original, x0, y0, rw, rh, clip)
         return
     }
     val keep = if (alphaLock) ByteArray(px.size) { (px[it] ushr 24).toByte() } else null
     premultiplyPixels(px)
-    val smudger = Smudger(radius)
+    val smudger = Smudger(radius, shape)
     for (d in dabs) smudger.dab(px, w, h, d.x, d.y, d.strength)
     unpremultiplyPixels(px)
     if (keep != null) for (i in px.indices) {
