@@ -24,15 +24,16 @@ internal fun MainActivity.showSelectionPanel() {
         background = galleryShape(0xff232a33.toInt(), 18)
         setPadding(dp(3), dp(3), dp(3), dp(3))
     }
-    val shapeButtons = listOf(SelectionShape.LASSO to "Freehand", SelectionShape.RECTANGLE to "Rectangle",
-        SelectionShape.ELLIPSE to "Ellipse").map { (shape, name) ->
+    val shapeButtons = listOf(SelectionShape.AUTOMATIC to "Automatic", SelectionShape.LASSO to "Freehand",
+        SelectionShape.RECTANGLE to "Rectangle", SelectionShape.ELLIPSE to "Ellipse").map { (shape, name) ->
         shape to galleryButton(name) {
             drawing.useSelectionShape(shape)
             getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
                 .putString("selectionShape", shape.name).apply()
             selectionPanelRefresh?.invoke()
         }.also {
-            it.textSize = 14f
+            it.textSize = 12.5f
+            it.setPadding(dp(2), 0, dp(2), 0)
             shapes.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f))
         }
     }

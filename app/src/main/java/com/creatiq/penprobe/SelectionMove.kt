@@ -16,7 +16,7 @@ internal const val MIN_AXIS_SCALE = 0.05f
 internal const val MAX_AXIS_SCALE = 8f
 internal const val MIN_TRANSFORM_PERCENT = 25
 internal const val MAX_TRANSFORM_PERCENT = 300
-internal enum class SelectionShape { RECTANGLE, LASSO, ELLIPSE }
+internal enum class SelectionShape { RECTANGLE, LASSO, ELLIPSE, AUTOMATIC }
 internal enum class SelectionMode(val label: String) { REPLACE("New"), ADD("Add"), SUBTRACT("Subtract"), MOVE("Move") }
 internal data class SelectionPoint(val x: Int, val y: Int)
 internal data class SelectionPart(val subtract: Boolean, val shape: SelectionMove)

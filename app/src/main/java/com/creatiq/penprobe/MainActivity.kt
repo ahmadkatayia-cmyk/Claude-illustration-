@@ -255,6 +255,11 @@ class MainActivity : Activity() {
         drawing.fillStatus = { message -> status.text = message }
         drawing.fillModeChanged = { on -> fillChip?.visibility = if (on) View.VISIBLE else View.GONE }
         drawing.pickArmedChanged = { railColor.armed = it }
+        drawing.autoThreshold = getSharedPreferences("creatiq-tools", MODE_PRIVATE).getFloat("autoThreshold", .15f).coerceIn(0f, 1f)
+        drawing.autoStatus = { message ->
+            status.text = message
+            getSharedPreferences("creatiq-tools", MODE_PRIVATE).edit().putFloat("autoThreshold", drawing.autoThreshold).apply()
+        }
         drawing.colorPicked = { argb ->
             val picked = ArtistColor.from(argb)
             if (picked.argb != activeInk.argb) {

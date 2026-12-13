@@ -2175,18 +2175,83 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return true
     }
 
+    // ---- Automatic selection: tap an area, slide left or right to change how similar a color must be. ----
+    /** How close a color must be to the tapped one, 0..1. Kept for the next tap. */
+    var autoThreshold = .15f
+    var autoStatus: (String) -> Unit = {}
+    private class AutoTap(val token: Int, val docX: Float, val docY: Float, val startX: Float, val base: Float,
+                          val old: SelectionMove?, val mode: SelectionMode)
+    private var autoTap: AutoTap? = null
+    private var autoToken = 0
+    private var autoSource: AutoSource? = null
+    private var autoSourceKey: Any? = null
+    private var autoRunning = false
+    private var autoWanted: Float? = null
+    private val autoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun startAuto(docX: Float, docY: Float, screenX: Float) {
+        autoTap = AutoTap(++autoToken, docX, docY, screenX, autoThreshold, selectionGestureStart, selectionMode)
+        autoStatus("Automatic · finding the area…")
+        requestAuto(autoThreshold)
+    }
+
+    private fun autoSlide(screenX: Float) {
+        val tap = autoTap ?: return
+        val t = (tap.base + (screenX - tap.startX) / (width * .8f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        if (kotlin.math.abs(t - autoThreshold) < .004f) return
+        autoThreshold = t
+        requestAuto(t)
+    }
+
+    /** One search at a time; while one runs only the latest slider value waits. */
+    private fun requestAuto(threshold: Float) {
+        val tap = autoTap ?: return
+        if (autoRunning) { autoWanted = threshold; return }
+        autoRunning = true
+        autoWanted = null
+        val state = history.state
+        val layer = state.layer
+        // With a reference layer the area comes from its lines, as with ColorDrop.
+        val source = state.layers.firstOrNull { it.reference } ?: layer
+        val key = Pair(source.strokes, source.image)
+        val cached = autoSource?.takeIf { autoSourceKey == key }
+        val w = docWidth.toInt(); val h = docHeight.toInt()
+        autoExecutor.execute {
+            val result = try {
+                val src = cached ?: AutoSource.of(renderLayerPixels(source, w, h) { false }, w, h)
+                src to autoSelection(src, tap.docX, tap.docY, threshold, w, h)
+            } catch (_: OutOfMemoryError) { null }
+            post {
+                autoRunning = false
+                if (result != null) { autoSource = result.first; autoSourceKey = key }
+                if (tap.token == autoToken && selecting) {
+                    val found = result?.second
+                    if (tap.mode == SelectionMode.ADD || tap.mode == SelectionMode.SUBTRACT) {
+                        // Holes are left out when adding to or taking from a selection.
+                        acceptMarquee(found?.let { it.parts.firstOrNull()?.shape ?: it }, tap.old)
+                    } else selection = found
+                    autoStatus(if (result == null) "Not enough memory to select this canvas"
+                        else String.format(java.util.Locale.US, "Automatic · threshold %d%% · slide left or right to change",
+                            (threshold * 100).roundToInt()))
+                    selectionChanged()
+                    invalidate()
+                }
+                autoWanted?.let { requestAuto(it) }
+            }
+        }
+    }
+
     fun useSelectionShape(shape: SelectionShape) {
         if (!selecting || selectionPointer != -1) return
         selectionShape = shape
         selectionChanged()
     }
 
-    private fun acceptMarquee(candidate: SelectionMove?) {
+    private fun acceptMarquee(candidate: SelectionMove?, old: SelectionMove? = selectionGestureStart) {
         if (selectionMode != SelectionMode.ADD && selectionMode != SelectionMode.SUBTRACT) {
             selection = candidate
             return
         }
-        val old = selectionGestureStart
         if (candidate == null || (old == null && selectionMode == SelectionMode.SUBTRACT)) {
             selection = old
             return
@@ -2607,6 +2672,11 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             }
             val x = x(px, py)
             val y = y(px, py)
+            if (drawingMarquee && selectionShape == SelectionShape.AUTOMATIC) {
+                // Slide right for a wider match, left for a tighter one.
+                autoSlide(px)
+                return
+            }
             if (drawingMarquee && selectionShape == SelectionShape.LASSO) {
                 val next = SelectionPoint(x.roundToInt(), y.roundToInt())
                 val last = lasso.lastOrNull()
@@ -2647,14 +2717,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 selectionDownX = px
                 selectionDownY = py
                 val combining = selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT
-                grabbedSelection = !combining && selection?.containsDestination(anchorX, anchorY) == true
+                // Automatic: every tap starts a new area (move it with Transform).
+                grabbedSelection = !combining && selectionShape != SelectionShape.AUTOMATIC &&
+                    selection?.containsDestination(anchorX, anchorY) == true
                 drawingMarquee = combining || (selectionMode == SelectionMode.REPLACE &&
                     handleDrag == null && !grabbedSelection)
                 if (drawingMarquee) {
                     if (!combining) selection = null
                     marqueeDraft = null
                     lasso.clear()
-                    position(px, py)
+                    if (selectionShape == SelectionShape.AUTOMATIC) startAuto(anchorX, anchorY, px)
+                    else position(px, py)
                 }
                 selectionChanged()
             }
