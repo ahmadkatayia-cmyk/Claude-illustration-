@@ -15,6 +15,9 @@ public:
 private:
     int w_, h_, sa_, sr_, sg_, sb_, done_ = -1;
     std::vector<int> buckets_[255];
+    // Each pixel's color difference from the seed (0..255), worked out once on all cores.
+    std::vector<uint8_t> diff_;
+    void prepare(const uint32_t* px);
 };
 
 void applyColorDrop(uint32_t* px, const int8_t* cost, int w, int h, int level, uint32_t color, bool alphaLock);
