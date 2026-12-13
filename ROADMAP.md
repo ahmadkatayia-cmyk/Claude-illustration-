@@ -117,4 +117,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Feather stage 2 (0.79): brush and eraser strokes fade at a feathered edge, live (overlay masked by the soft edge) and in replay (layer SRC_IN over the blurred shape). The eraser now paints with its own library brush (it was always Classic).
 - Fix (0.79.1): projects with an eraser stroke made with a library brush failed to open (the reader still required Classic for erasers); feathered strokes leaked because ALPHA_8 masks draw as coverage of an opaque color, so DST_IN kept everything: masks drawn with DST_IN are ARGB now.
 - Transform Distort (0.80): third mode next to Freeform/Uniform; four corner handles move on their own (perspective via setPolyToPoly); Flip, 45°, Fit, Reset and drag-to-move work on the corners; stored in the file (signature 43525154).
-- Next: Transform Warp; Transform Distort and Warp.
+- Transform Warp (0.81): fourth mode; a 4×4 Bézier grid over the selection (16 points, drag elsewhere moves it all), preview and result with drawBitmapMesh; Apply bakes the layer to pixels like Liquify (one undo step).
+- Next: soft-edged Transform/Copy, Edit Shape for QuickShape, editable text, Arabic UI; Transform Distort and Warp.

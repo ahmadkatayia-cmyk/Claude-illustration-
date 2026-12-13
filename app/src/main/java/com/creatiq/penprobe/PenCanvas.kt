@@ -2049,6 +2049,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         set(value) { field = value; invalidate() }
 
     private fun screenHandles(): SelectionHandles? {
+        if (warp != null) return null
         val m = selection ?: return null
         if (!transforming || !selecting || drawingMarquee || !m.canTransform ||
             selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) return null
@@ -2057,6 +2058,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun drawTransformHandles(canvas: Canvas) {
+        warp?.let { drawWarpHandles(canvas, it); return }
         val frame = screenHandles() ?: return
         handlePaint.style = Paint.Style.STROKE
         for (pass in 0..1) {
@@ -2148,6 +2150,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     }
 
     private fun drawActiveLayer(canvas: Canvas, bitmap: Bitmap) {
+        warp?.let { drawWarp(canvas, bitmap, it); return }
         val chosen = selection
         if (chosen?.moved != true) {
             drawRaster(canvas, bitmap, filtered)
@@ -2536,6 +2539,201 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             invalidate()
         }
 
+    // ---- Warp: a 4×4 grid bends the selected pixels; Apply bakes the result into the layer. ----
+    private class WarpSession(val source: SelectionMove, val grid: FloatArray, val crop: Bitmap)
+    private var warp: WarpSession? = null
+    val warping get() = warp != null
+    val canApplyWarp get() = warp != null && !merging && smudgePending == 0 && adjust == null
+    private var warpPoint = -1
+    private var warpStart: FloatArray? = null
+    private var warpDownX = 0f
+    private var warpDownY = 0f
+    private var warpMoved = false
+    private val warpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+    /** Start warping the selection (from where Freeform, Uniform or Distort left it). */
+    fun startWarp(): String? {
+        if (warp != null) return null
+        val m = selectionDraft() ?: return "Select an area first"
+        if (!m.canTransform) return "This selection is too large to warp"
+        if (history.state.layer.alphaLock) return "Turn off Alpha Lock to warp"
+        settleActivePixels()
+        val raw = current?.bitmap ?: return "The layer is not ready yet"
+        val bitmap = if (raw.config == Bitmap.Config.HARDWARE) raw.copy(Bitmap.Config.ARGB_8888, false) else raw
+        val source = m.copy(dx = 0, dy = 0, factor = 1f, degrees = 0f, sx = 1f, sy = 1f, corners = null)
+        val k = backingScale
+        val l = (source.left * k).toInt(); val t = (source.top * k).toInt()
+        val cw = ((source.right * k).toInt() - l).coerceAtLeast(1)
+        val ch = ((source.bottom * k).toInt() - t).coerceAtLeast(1)
+        val crop = try { Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888) } catch (_: OutOfMemoryError) { return "Not enough memory to warp" }
+        val c = Canvas(crop)
+        c.translate(-l.toFloat(), -t.toFloat())
+        val path = Path()
+        if (source.hasPath && selectionPath(path, source, k)) c.clipPath(path)
+        c.drawBitmap(bitmap, 0f, 0f, null)
+        if (bitmap !== raw) bitmap.recycle()
+        warp = WarpSession(source, initialWarpGrid(m.destinationQuad()), crop)
+        invalidate()
+        return null
+    }
+
+    fun stopWarp() {
+        warp?.crop?.recycle()
+        warp = null
+        warpPoint = -1
+        invalidate()
+    }
+
+    fun resetWarp(): Boolean {
+        val w = warp ?: return false
+        initialWarpGrid(w.source.destinationQuad()).copyInto(w.grid)
+        invalidate()
+        return true
+    }
+
+    private fun drawWarp(canvas: Canvas, bitmap: Bitmap, w: WarpSession) {
+        canvas.save()
+        if (w.source.hasPath) {
+            if (selectionPath(cutPath, w.source)) canvas.clipOutPath(cutPath)
+        } else canvas.clipOutRect(w.source.left.toFloat(), w.source.top.toFloat(), w.source.right.toFloat(), w.source.bottom.toFloat())
+        canvas.drawBitmap(bitmap, null, displayBounds, filtered)
+        canvas.restore()
+        canvas.drawBitmapMesh(w.crop, WARP_MESH, WARP_MESH, warpVertices(w.grid), 0, null, 0, warpPaint)
+    }
+
+    private fun drawWarpHandles(canvas: Canvas, w: WarpSession) {
+        // The surface's grid lines, then the 16 points.
+        val p = FloatArray(2)
+        val line = Path()
+        for (pass in 0..1) {
+            handlePaint.style = Paint.Style.STROKE
+            handlePaint.color = if (pass == 0) 0xb0ffffff.toInt() else handleBlue
+            handlePaint.strokeWidth = density * if (pass == 0) 2.2f else 1f
+            for (k in 0 until WARP_SIDE) for (dir in 0..1) {
+                line.rewind()
+                for (s in 0..24) {
+                    val a = k / (WARP_SIDE - 1f); val b = s / 24f
+                    warpPoint(w.grid, if (dir == 0) a else b, if (dir == 0) b else a, p)
+                    val x = viewport.screenX(p[0], p[1]); val y = viewport.screenY(p[0], p[1])
+                    if (s == 0) line.moveTo(x, y) else line.lineTo(x, y)
+                }
+                canvas.drawPath(line, handlePaint)
+            }
+        }
+        handlePaint.style = Paint.Style.FILL
+        for (i in 0 until WARP_SIDE * WARP_SIDE) {
+            val x = viewport.screenX(w.grid[2 * i], w.grid[2 * i + 1]); val y = viewport.screenY(w.grid[2 * i], w.grid[2 * i + 1])
+            handlePaint.color = handleBlue
+            canvas.drawCircle(x, y, 6.5f * density, handlePaint)
+            handlePaint.color = if (i == warpPoint) 0xffbdd6ff.toInt() else Color.WHITE
+            canvas.drawCircle(x, y, 4.8f * density, handlePaint)
+        }
+    }
+
+    /** One finger: a point follows it, or (away from the points) the whole grid moves. Tap: Apply / Cancel. */
+    private fun trackWarp(event: MotionEvent): Boolean {
+        val w = warp ?: return true
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                selectionPointer = event.getPointerId(index)
+                val px = event.getX(index); val py = event.getY(index)
+                warpDownX = viewport.documentX(px, py); warpDownY = viewport.documentY(px, py)
+                warpStart = w.grid.copyOf()
+                warpMoved = false
+                val reach = 24f * density
+                var best = -1; var bestD = reach * reach
+                for (i in 0 until WARP_SIDE * WARP_SIDE) {
+                    val dx = viewport.screenX(w.grid[2 * i], w.grid[2 * i + 1]) - px
+                    val dy = viewport.screenY(w.grid[2 * i], w.grid[2 * i + 1]) - py
+                    if (dx * dx + dy * dy <= bestD) { bestD = dx * dx + dy * dy; best = i }
+                }
+                warpPoint = if (best >= 0) best else -2
+                selectionDownX = px; selectionDownY = py
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val i = event.findPointerIndex(selectionPointer)
+                val start = warpStart
+                if (i < 0 || start == null || warpPoint == -1) return true
+                val px = event.getX(i); val py = event.getY(i)
+                if (hypot(px - selectionDownX, py - selectionDownY) > 6f * density) warpMoved = true
+                if (!warpMoved) return true
+                val ddx = viewport.documentX(px, py) - warpDownX
+                val ddy = viewport.documentY(px, py) - warpDownY
+                if (warpPoint >= 0) {
+                    w.grid[2 * warpPoint] = start[2 * warpPoint] + ddx
+                    w.grid[2 * warpPoint + 1] = start[2 * warpPoint + 1] + ddy
+                } else for (k in 0 until WARP_SIDE * WARP_SIDE) {
+                    w.grid[2 * k] = start[2 * k] + ddx; w.grid[2 * k + 1] = start[2 * k + 1] + ddy
+                }
+                postInvalidateOnAnimation()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP && !warpMoved) selectionTapped()
+                warpPoint = -1
+                selectionPointer = -1
+                warpStart = null
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    /** Bake the warp into the layer at full size (one undo step). */
+    fun applyWarp(done: (String) -> Unit) {
+        val wp = warp ?: return done("Nothing to warp")
+        if (merging || smudgePending > 0 || adjust != null) return done("Busy, try again in a moment")
+        val state = history.state
+        val layer = state.layer
+        val index = state.active
+        val w = docWidth.toInt(); val h = docHeight.toInt()
+        val source = wp.source
+        val verts = warpVertices(wp.grid)
+        val rasterW = current?.bitmap?.width ?: 0
+        val rasterH = current?.bitmap?.height ?: 0
+        merging = true
+        bakingPaused = true
+        mergeExecutor.execute {
+            var raster: Bitmap? = null
+            val image = try {
+                val px = renderLayerPixels(layer, w, h) { false }
+                val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    full.setPixels(px, 0, w, 0, 0, w, h)
+                    val crop = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        val cut = Path()
+                        val shaped = source.hasPath && selectionPath(cut, source)
+                        if (!shaped) cut.addRect(source.left.toFloat(), source.top.toFloat(), source.right.toFloat(),
+                            source.bottom.toFloat(), Path.Direction.CW)
+                        Canvas(crop).apply { translate(-source.left.toFloat(), -source.top.toFloat()); clipPath(cut); drawBitmap(full, 0f, 0f, null) }
+                        val c = Canvas(full)
+                        c.save(); c.clipPath(cut); c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR); c.restore()
+                        c.drawBitmapMesh(crop, WARP_MESH, WARP_MESH, verts, 0, null, 0,
+                            Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                    } finally { crop.recycle() }
+                    full.getPixels(px, 0, w, 0, 0, w, h)
+                    if (rasterW > 0 && rasterH > 0) raster = runCatching { Bitmap.createScaledBitmap(full, rasterW, rasterH, true) }.getOrNull()
+                    LayerImage.fromPixels(px, w, h, layer.image)
+                } finally { full.recycle() }
+            } catch (_: OutOfMemoryError) { null }
+            post {
+                merging = false
+                bakingPaused = false
+                if (image == null) { raster?.recycle(); return@post done("Not enough memory to warp this canvas") }
+                if (history.state.layers.getOrNull(index) !== layer) { raster?.recycle(); return@post done("The layer changed; nothing done") }
+                val strokes = emptyList<Stroke>()
+                val ok = change {
+                    history.fillLayer(index, image, strokes).also { filled -> if (filled) raster?.let { seedFillRaster(strokes, image, it) } }
+                }
+                raster?.recycle()
+                stopWarp()
+                cancelSelection()
+                done(if (ok) "Warp applied" else "Could not change this layer")
+            }
+        }
+    }
+
     /** Each corner of a distorted selection mapped about the shape's middle. */
     private fun SelectionMove.mapCorners(f: (Float, Float, Float, Float) -> Pair<Float, Float>): SelectionMove {
         val q = destinationQuad()
@@ -2817,6 +3015,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 return true
             }
         }
+        if (warp != null) return trackWarp(event)
         fun x(px: Float, py: Float) = viewport.documentX(px, py).coerceIn(0f, w.toFloat())
         fun y(px: Float, py: Float) = viewport.documentY(px, py).coerceIn(0f, h.toFloat())
         fun position(px: Float, py: Float, final: Boolean = false) {

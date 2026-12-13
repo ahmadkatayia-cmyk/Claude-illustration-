@@ -35,16 +35,25 @@ internal fun MainActivity.showTransformPanel() {
     fun showMode() {
         modeButtons.forEachIndexed { i, b ->
             val on = when (i) {
-                2 -> drawing.transformDistort
-                0 -> !drawing.transformDistort && drawing.transformFreeform
-                else -> !drawing.transformDistort && !drawing.transformFreeform
+                3 -> drawing.warping
+                2 -> !drawing.warping && drawing.transformDistort
+                0 -> !drawing.warping && !drawing.transformDistort && drawing.transformFreeform
+                else -> !drawing.warping && !drawing.transformDistort && !drawing.transformFreeform
             }
             b.background = galleryShape(if (on) 0xff0a6fe0.toInt() else 0x00000000, 15)
             b.setTextColor(if (on) 0xffffffff.toInt() else 0xffb4bcc6.toInt())
         }
     }
-    for ((i, name) in listOf("Freeform", "Uniform", "Distort").withIndex()) {
+    for ((i, name) in listOf("Freeform", "Uniform", "Distort", "Warp").withIndex()) {
         modeButtons += galleryButton(name) {
+            if (i == 3) {
+                val problem = drawing.startWarp()
+                showMode()
+                status.text = problem ?: "Warp · drag a point to bend · drag elsewhere to move · tap for Apply"
+                return@galleryButton
+            }
+            // Leaving Warp drops the bend (it is only kept by Apply).
+            if (drawing.warping) drawing.stopWarp()
             if (i < 2) drawing.transformFreeform = i == 0
             drawing.transformDistort = i == 2
             showMode()
@@ -56,7 +65,8 @@ internal fun MainActivity.showTransformPanel() {
                 else -> "Uniform · corners keep the proportions"
             }
         }.also {
-            it.textSize = 14f
+            it.textSize = 13f
+            it.setPadding(dp(2), 0, dp(2), 0)
             modes.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f))
         }
     }
@@ -72,7 +82,11 @@ internal fun MainActivity.showTransformPanel() {
         tools.addView(it, LinearLayout.LayoutParams(0, dp(54), 1f))
     }
     fun report(done: Boolean, what: String) {
-        status.text = if (done) what else "Not possible: the result would be too small, too big or off the canvas"
+        status.text = when {
+            drawing.warping -> "In Warp, drag the points (Reset makes it flat again)"
+            done -> what
+            else -> "Not possible: the result would be too small, too big or off the canvas"
+        }
     }
     tool("⇆", "Flip H") { report(drawing.flipSelection(true), "Flipped horizontally") }
     tool("⇅", "Flip V") { report(drawing.flipSelection(false), "Flipped vertically") }
@@ -86,7 +100,10 @@ internal fun MainActivity.showTransformPanel() {
     }
     snapButton.alpha = if (drawing.transformSnap) 1f else .5f
     if (drawing.transformSnap) snapButton.setTextColor(0xff54c7eb.toInt())
-    tool("↺", "Reset") { report(drawing.resetSelectionTransform(), "Transform reset") }
+    tool("↺", "Reset") {
+        if (drawing.warping) { drawing.resetWarp(); status.text = "Warp reset" }
+        else report(drawing.resetSelectionTransform(), "Transform reset")
+    }
     panel.addView(tools, LinearLayout.LayoutParams(-1, -2))
 
     val actions = row().apply {
@@ -133,6 +150,13 @@ internal fun MainActivity.closeTransformPanel() {
 }
 
 internal fun MainActivity.applyTransform() {
+    if (drawing.warping) {
+        if (!drawing.canApplyWarp) { status.text = "Busy, try again in a moment"; return }
+        status.text = "Warping…"
+        drawing.applyWarp { message -> status.text = message; refreshButtons() }
+        closeTransformPanel()
+        return
+    }
     val changed = drawing.selectionDraft()?.moved == true
     if (changed && drawing.applySelection()) status.text = "Transform applied"
     else {
@@ -143,6 +167,7 @@ internal fun MainActivity.applyTransform() {
 }
 
 internal fun MainActivity.cancelTransform() {
+    drawing.stopWarp()
     drawing.cancelSelection()
     closeTransformPanel()
     status.text = "Transform cancelled"
