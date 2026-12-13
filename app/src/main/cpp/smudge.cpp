@@ -114,15 +114,32 @@ private:
 
 void replaySmudge(uint32_t* px, int w, int h, float radius, const float* dabs, int dabCount,
                   const float* cover, int side, bool alphaLock) {
-    size_t n = (size_t)w * h;
+    if (dabCount <= 0) return;
+    // The area the dabs can read or change (same bounds as smudgeArea in Smudge.kt).
+    float minX = dabs[0], maxX = dabs[0], minY = dabs[1], maxY = dabs[1];
+    for (int d = 1; d < dabCount; d++) {
+        float x = dabs[3 * d], y = dabs[3 * d + 1];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    float reach = radius + 3.f;
+    int x0 = clampi((int)(minX - reach), 0, w), y0 = clampi((int)(minY - reach), 0, h);
+    int x1 = clampi((int)(maxX + reach + 1.f), 0, w), y1 = clampi((int)(maxY + reach + 1.f), 0, h);
+    if (x1 <= x0 || y1 <= y0) return;
+    int rw = x1 - x0;
     std::vector<uint8_t> keep;
-    if (alphaLock) { keep.resize(n); for (size_t i = 0; i < n; i++) keep[i] = (uint8_t)(px[i] >> 24); }
-    premultiply(px, n);
+    if (alphaLock) {
+        keep.resize((size_t)rw * (y1 - y0));
+        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++)
+            keep[(size_t)(y - y0) * rw + (x - x0)] = (uint8_t)(px[(size_t)y * w + x] >> 24);
+    }
+    for (int y = y0; y < y1; y++) premultiply(px + (size_t)y * w + x0, (size_t)rw);
     Smudger smudger(radius, cover, side);
     for (int d = 0; d < dabCount; d++) smudger.dab(px, w, h, dabs[3 * d], dabs[3 * d + 1], dabs[3 * d + 2]);
-    unpremultiply(px, n);
-    if (alphaLock) for (size_t i = 0; i < n; i++) {
-        uint32_t a = keep[i];
+    for (int y = y0; y < y1; y++) unpremultiply(px + (size_t)y * w + x0, (size_t)rw);
+    if (alphaLock) for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+        uint32_t a = keep[(size_t)(y - y0) * rw + (x - x0)];
+        size_t i = (size_t)y * w + x;
         px[i] = a == 0 ? 0 : ((px[i] & 0xffffffu) | (a << 24));
     }
 }

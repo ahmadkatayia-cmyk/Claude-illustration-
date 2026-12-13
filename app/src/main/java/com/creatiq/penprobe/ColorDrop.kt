@@ -16,7 +16,8 @@ internal fun dropLevel(percent: Int): Int = percent.coerceIn(0, 100) * 250 / 100
  * is visited once. The map can be built in steps: after [runTo] a level, it is exact for every
  * threshold up to that level, so the preview can show before the whole canvas is explored.
  */
-internal class DropCosts(private val px: IntArray, private val w: Int, private val h: Int, sx: Int, sy: Int) {
+internal class DropCosts(private val px: IntArray, private val w: Int, private val h: Int, sx: Int, sy: Int,
+                         native: Boolean = NativeEngine.enabled) {
     val cost = ByteArray(w * h).also { java.util.Arrays.fill(it, DROP_UNREACHED.toByte()) }
     /** Every threshold up to this level is final. -1 before any work. */
     @Volatile var doneLevel = -1
@@ -31,15 +32,31 @@ internal class DropCosts(private val px: IntArray, private val w: Int, private v
     private val sizes = IntArray(255)
     private val neighbor = IntArray(4)
 
+    /** The C++ map (Creatiq GL), 0 when the Kotlin queues are used. */
+    @Volatile private var handle = 0L
+
     init {
         val start = sy * w + sx
         cost[start] = 0
-        buckets[0] = IntArray(4096).also { it[0] = start }
-        sizes[0] = 1
+        if (native) handle = NativeEngine.dropCreate(w, h, start, seed)
+        else {
+            buckets[0] = IntArray(4096).also { it[0] = start }
+            sizes[0] = 1
+        }
     }
 
     /** Explore up to [level]. Returns false if [stop] asked to stop first. */
     fun runTo(level: Int, stop: () -> Boolean = { false }): Boolean {
+        if (handle != 0L) {
+            while (true) {
+                // Same pixel budget between stop checks as the Kotlin loop.
+                val r = NativeEngine.dropRun(handle, px, cost, level, 0x40000)
+                check(r != -3) { "ColorDrop pixels unavailable" }
+                if (r > -50) { doneLevel = r; return true }
+                doneLevel = -100 - r
+                if (stop()) return false
+            }
+        }
         val last = level.coerceIn(0, 254)
         var work = 0
         var bucket = doneLevel + 1
@@ -81,7 +98,12 @@ internal class DropCosts(private val px: IntArray, private val w: Int, private v
     }
 
     /** Free the queues once no more levels are needed. */
-    fun finish() { java.util.Arrays.fill(buckets, null) }
+    @Synchronized fun finish() {
+        java.util.Arrays.fill(buckets, null)
+        if (handle != 0L) { NativeEngine.dropFree(handle); handle = 0L }
+    }
+
+    protected fun finalize() = finish()
 }
 
 /** The whole threshold map in one call, or only what fills at [maxLevel]. */
@@ -125,7 +147,9 @@ private fun srcOver(src: Int, dst: Int): Int {
  * filled behind the existing pixels, so no light seam is left under anti-aliased line edges.
  * With alpha lock, only pixels that already have paint change color.
  */
-internal fun applyColorDrop(px: IntArray, cost: ByteArray, w: Int, h: Int, level: Int, color: Int, alphaLock: Boolean) {
+internal fun applyColorDrop(px: IntArray, cost: ByteArray, w: Int, h: Int, level: Int, color: Int, alphaLock: Boolean,
+                            native: Boolean = NativeEngine.enabled) {
+    if (native && NativeEngine.applyColorDrop(px, cost, w, h, level, color, alphaLock)) return
     fun inside(i: Int) = (cost[i].toInt() and 255) <= level
     // Only the filled area (plus its one-pixel edge) needs work.
     var minX = w; var minY = h; var maxX = -1; var maxY = -1

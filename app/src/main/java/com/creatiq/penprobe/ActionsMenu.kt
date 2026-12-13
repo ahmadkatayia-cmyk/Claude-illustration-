@@ -254,13 +254,44 @@ private fun MainActivity.runEngineCheck() {
                 var diff = 0
                 for (i in a.indices) if (a[i] != b[i]) diff++
                 if (diff != 0) allSame = false
-                lines += "$name: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (diff == 0) "identical" else "$diff pixels differ"}"
+                lines += "Smudge, $name: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (diff == 0) "identical" else "$diff pixels differ"}"
             }
+            fun clock() = android.os.SystemClock.elapsedRealtime()
+            // ColorDrop on lines like a drawing: the threshold map, then the fill.
+            val art = IntArray(w * h) { i ->
+                val x = i % w; val y = i / w
+                val line = (x + 2 * y) % 197 < 4 || (3 * x - y + 20000) % 263 < 3
+                val a = if (line) 255 else if ((x / 400 + y / 320) % 4 == 0) ((x * y) % 200) else 0
+                (a shl 24) or (((x / 7) and 255) shl 16) or (((y / 5) and 255) shl 8) or ((x xor y) and 255)
+            }
+            var t0 = clock()
+            val kc = DropCosts(art, w, h, 900, 700, native = false).also { it.runTo(254) }.cost
+            var t1 = clock()
+            val nc = DropCosts(art, w, h, 900, 700, native = true).also { it.runTo(254); it.finish() }.cost
+            var t2 = clock()
+            val sameCost = kc.contentEquals(nc)
+            if (!sameCost) allSame = false
+            lines += "ColorDrop map: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (sameCost) "identical" else "differ"}"
+            val fa = art.copyOf(); val fb = art.copyOf()
+            t0 = clock(); applyColorDrop(fa, kc, w, h, 125, 0xcc3366aa.toInt(), false, native = false)
+            t1 = clock(); applyColorDrop(fb, kc, w, h, 125, 0xcc3366aa.toInt(), false, native = true)
+            t2 = clock()
+            val sameFill = fa.contentEquals(fb)
+            if (!sameFill) allSame = false
+            lines += "ColorDrop fill: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (sameFill) "identical" else "differ"}"
+            // Automatic selection, on the 2048-px grid it works at.
+            val src = AutoSource.of(art, w, h)
+            t0 = clock(); val ma = autoRegion(src, 400, 300, .2f, native = false)
+            t1 = clock(); val mb = autoRegion(src, 400, 300, .2f, native = true)
+            t2 = clock()
+            val sameMask = ma.contentEquals(mb)
+            if (!sameMask) allSame = false
+            lines += "Automatic: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (sameMask) "identical" else "differ"}"
             (if (allSame) "Same pixels from both engines.\n\n" else "The engines differ!\n\n") + lines.joinToString("\n")
         } catch (e: Throwable) { "Engine check failed: ${e.javaClass.simpleName} ${e.message}" }
         runOnUiThread {
             status.text = "Engine check done"
-            AlertDialog.Builder(this).setTitle("Smudge · 4K · 1500 dabs").setMessage(report)
+            AlertDialog.Builder(this).setTitle("Engine check · 4K").setMessage(report)
                 .setPositiveButton("OK", null).show()
         }
     }.start()

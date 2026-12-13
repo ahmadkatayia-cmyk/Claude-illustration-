@@ -122,17 +122,54 @@ internal fun replaySmudge(px: IntArray, w: Int, h: Int, radius: Float, dabs: Lis
         return
     }
     // The C++ engine (Creatiq GL builds) gives the same pixels, faster.
-    if (native && NativeEngine.replaySmudge(px, w, h, radius, FloatArray(dabs.size * 3) { i ->
+    if (native && dabs.isNotEmpty() && NativeEngine.replaySmudge(px, w, h, radius, FloatArray(dabs.size * 3) { i ->
             val d = dabs[i / 3]; when (i % 3) { 0 -> d.x; 1 -> d.y; else -> d.strength } },
             shape?.cover, shape?.side ?: 0, alphaLock)) return
-    val keep = if (alphaLock) ByteArray(px.size) { (px[it] ushr 24).toByte() } else null
-    premultiplyPixels(px)
+    if (dabs.isEmpty()) return
+    // Only the area the dabs can read or write is converted (premultiplied and back): the rest of the
+    // canvas is left exactly as it was.
+    val (x0, y0, x1, y1) = smudgeArea(dabs, radius, w, h) ?: return
+    val rw = x1 - x0
+    val keep = if (alphaLock) ByteArray(rw * (y1 - y0)) { i -> (px[(y0 + i / rw) * w + x0 + i % rw] ushr 24).toByte() } else null
+    for (y in y0 until y1) premultiplyRange(px, y * w + x0, rw)
     val smudger = Smudger(radius, shape)
     for (d in dabs) smudger.dab(px, w, h, d.x, d.y, d.strength)
-    unpremultiplyPixels(px)
-    if (keep != null) for (i in px.indices) {
-        val a = keep[i].toInt() and 255
+    for (y in y0 until y1) unpremultiplyRange(px, y * w + x0, rw)
+    if (keep != null) for (y in y0 until y1) for (x in x0 until x1) {
+        val a = keep[(y - y0) * rw + x - x0].toInt() and 255
+        val i = y * w + x
         px[i] = if (a == 0) 0 else (px[i] and 0xffffff) or (a shl 24)
+    }
+}
+
+/** Every pixel a smudge stroke can read or change: the dabs' reach (a dab spans up to radius + 2). */
+internal fun smudgeArea(dabs: List<SmudgeDab>, radius: Float, w: Int, h: Int): IntArray? {
+    val reach = radius + 3f
+    val x0 = (dabs.minOf { it.x } - reach).toInt().coerceIn(0, w)
+    val y0 = (dabs.minOf { it.y } - reach).toInt().coerceIn(0, h)
+    val x1 = (dabs.maxOf { it.x } + reach + 1f).toInt().coerceIn(0, w)
+    val y1 = (dabs.maxOf { it.y } + reach + 1f).toInt().coerceIn(0, h)
+    return if (x1 > x0 && y1 > y0) intArrayOf(x0, y0, x1, y1) else null
+}
+
+private fun premultiplyRange(px: IntArray, from: Int, count: Int) {
+    for (i in from until from + count) {
+        val c = px[i]; val a = c ushr 24
+        if (a == 255) continue
+        px[i] = if (a == 0) 0 else (a shl 24) or ((((c shr 16) and 255) * a + 127) / 255 shl 16) or
+            ((((c shr 8) and 255) * a + 127) / 255 shl 8) or (((c and 255) * a + 127) / 255)
+    }
+}
+
+private fun unpremultiplyRange(px: IntArray, from: Int, count: Int) {
+    for (i in from until from + count) {
+        val c = px[i]; val a = c ushr 24
+        if (a == 255) continue
+        if (a == 0) { px[i] = 0; continue }
+        val r = ((((c shr 16) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        val g = ((((c shr 8) and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        val b = (((c and 255) * 255 + a / 2) / a).coerceAtMost(255)
+        px[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
     }
 }
 

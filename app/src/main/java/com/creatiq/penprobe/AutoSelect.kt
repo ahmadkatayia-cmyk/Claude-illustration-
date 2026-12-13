@@ -40,12 +40,13 @@ private fun distance(a: Int, b: Int): Int = max(max(abs((a ushr 24) - (b ushr 24
     max(abs(((a shr 8) and 255) - ((b shr 8) and 255)), abs((a and 255) - (b and 255))))
 
 /** The 4-connected area around (sx, sy) within [threshold] (0..1) of its color: 1 inside, 0 outside. */
-internal fun autoRegion(src: AutoSource, sx: Int, sy: Int, threshold: Float): ByteArray {
+internal fun autoRegion(src: AutoSource, sx: Int, sy: Int, threshold: Float, native: Boolean = NativeEngine.enabled): ByteArray {
     val w = src.w; val h = src.h
     val mask = ByteArray(w * h)
     if (sx !in 0 until w || sy !in 0 until h) return mask
-    val seed = premul(src.pixels[sy * w + sx])
     val limit = (threshold.coerceIn(0f, 1f) * 255f).toInt()
+    if (native && NativeEngine.autoRegion(src.pixels, w, h, sx, sy, limit, mask)) return mask
+    val seed = premul(src.pixels[sy * w + sx])
     fun ok(i: Int) = mask[i].toInt() == 0 && distance(premul(src.pixels[i]), seed) <= limit
     var stack = IntArray(1024)
     var top = 0

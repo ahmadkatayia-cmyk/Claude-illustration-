@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <vector>
 #include "smudge.h"
+#include "fill.h"
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_creatiq_penprobe_NativeEngine_replaySmudge(JNIEnv* env, jclass, jintArray pixels, jint w, jint h,
@@ -22,5 +23,57 @@ Java_com_creatiq_penprobe_NativeEngine_replaySmudge(JNIEnv* env, jclass, jintArr
     if (!px) return JNI_FALSE;
     creatiq::replaySmudge(px, w, h, radius, d.data(), dabLen / 3, cover ? c.data() : nullptr, side, alphaLock);
     env->ReleasePrimitiveArrayCritical(pixels, px, 0);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_creatiq_penprobe_NativeEngine_dropCreate(JNIEnv*, jclass, jint w, jint h, jint start, jint seed) {
+    return reinterpret_cast<jlong>(new creatiq::DropMap(w, h, start, (uint32_t)seed));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_creatiq_penprobe_NativeEngine_dropRun(JNIEnv* env, jclass, jlong handle, jintArray pixels, jbyteArray cost,
+        jint level, jlong budget) {
+    auto* map = reinterpret_cast<creatiq::DropMap*>(handle);
+    auto* px = static_cast<uint32_t*>(env->GetPrimitiveArrayCritical(pixels, nullptr));
+    if (!px) return -3;
+    auto* c = static_cast<int8_t*>(env->GetPrimitiveArrayCritical(cost, nullptr));
+    if (!c) { env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT); return -3; }
+    int done = map->run(px, c, level, budget);
+    env->ReleasePrimitiveArrayCritical(cost, c, 0);
+    env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT);
+    return done;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_creatiq_penprobe_NativeEngine_dropFree(JNIEnv*, jclass, jlong handle) {
+    delete reinterpret_cast<creatiq::DropMap*>(handle);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_creatiq_penprobe_NativeEngine_applyColorDrop(JNIEnv* env, jclass, jintArray pixels, jbyteArray cost,
+        jint w, jint h, jint level, jint color, jboolean alphaLock) {
+    if (env->GetArrayLength(pixels) < (jsize)w * h || env->GetArrayLength(cost) < (jsize)w * h) return JNI_FALSE;
+    auto* px = static_cast<uint32_t*>(env->GetPrimitiveArrayCritical(pixels, nullptr));
+    if (!px) return JNI_FALSE;
+    auto* c = static_cast<int8_t*>(env->GetPrimitiveArrayCritical(cost, nullptr));
+    if (!c) { env->ReleasePrimitiveArrayCritical(pixels, px, 0); return JNI_FALSE; }
+    creatiq::applyColorDrop(px, c, w, h, level, (uint32_t)color, alphaLock);
+    env->ReleasePrimitiveArrayCritical(cost, c, JNI_ABORT);
+    env->ReleasePrimitiveArrayCritical(pixels, px, 0);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_creatiq_penprobe_NativeEngine_autoRegion(JNIEnv* env, jclass, jintArray pixels, jint w, jint h,
+        jint sx, jint sy, jint limit, jbyteArray mask) {
+    if (env->GetArrayLength(pixels) < (jsize)w * h || env->GetArrayLength(mask) < (jsize)w * h) return JNI_FALSE;
+    auto* px = static_cast<uint32_t*>(env->GetPrimitiveArrayCritical(pixels, nullptr));
+    if (!px) return JNI_FALSE;
+    auto* m = static_cast<uint8_t*>(env->GetPrimitiveArrayCritical(mask, nullptr));
+    if (!m) { env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT); return JNI_FALSE; }
+    creatiq::autoRegion(px, w, h, sx, sy, limit, m);
+    env->ReleasePrimitiveArrayCritical(mask, m, 0);
+    env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT);
     return JNI_TRUE;
 }
