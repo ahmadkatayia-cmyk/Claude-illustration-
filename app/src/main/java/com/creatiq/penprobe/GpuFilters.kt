@@ -64,12 +64,12 @@ internal object GpuFilters {
         maxTexture = max[0]
         copyProgram = program(COPY)
         blurProgram = program(BLUR)
-        if (copyProgram == 0 || blurProgram == 0) return fail("shaders")
+        if (copyProgram == 0 || blurProgram == 0) return fail(problem ?: "shaders")
         return true
     }
 
     private fun fail(what: String): Boolean {
-        problem = "GPU unavailable ($what, EGL 0x${Integer.toHexString(EGL14.eglGetError())})"
+        problem = "GPU unavailable: $what (EGL 0x${Integer.toHexString(EGL14.eglGetError())})"
         context = EGL14.EGL_NO_CONTEXT
         return false
     }
@@ -88,7 +88,7 @@ internal object GpuFilters {
         void main() { color = texture(tex, uv); }"""
     private const val BLUR = """#version 300 es
         precision highp float;
-        in vec2 uv; uniform sampler2D tex; uniform vec2 step; uniform float sigma; uniform int radius;
+        in vec2 uv; uniform sampler2D tex; uniform vec2 texel; uniform float sigma; uniform int radius;
         out vec4 color;
         void main() {
             // Gaussian along one axis; pairs of taps share one linear sample.
@@ -100,7 +100,7 @@ internal object GpuFilters {
                 float w2 = exp(k * float((i + 1) * (i + 1)));
                 float w = w1 + w2;
                 float o = float(i) + w2 / w;
-                sum += (texture(tex, uv + step * o) + texture(tex, uv - step * o)) * w;
+                sum += (texture(tex, uv + texel * o) + texture(tex, uv - texel * o)) * w;
                 total += 2.0 * w;
             }
             color = sum / total;
@@ -126,7 +126,8 @@ internal object GpuFilters {
         GLES30.glDeleteShader(v); GLES30.glDeleteShader(f)
         val ok = IntArray(1)
         GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0)
-        return if (ok[0] == 0) 0 else p
+        if (ok[0] == 0) { problem = "link: " + GLES30.glGetProgramInfoLog(p); return 0 }
+        return p
     }
 
     private fun texture(w: Int, h: Int, from: Bitmap? = null): Int {
@@ -175,7 +176,7 @@ internal object GpuFilters {
         val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0); GLES30.glBindVertexArray(vao[0])
         try {
             pass(copyProgram, src, a, f[0], sw, sh)
-            val step = GLES30.glGetUniformLocation(blurProgram, "step")
+            val step = GLES30.glGetUniformLocation(blurProgram, "texel")
             val sig = GLES30.glGetUniformLocation(blurProgram, "sigma")
             val rad = GLES30.glGetUniformLocation(blurProgram, "radius")
             pass(blurProgram, a, b, f[0], sw, sh) { GLES30.glUniform2f(step, 1f / sw, 0f); GLES30.glUniform1f(sig, s); GLES30.glUniform1i(rad, radius) }

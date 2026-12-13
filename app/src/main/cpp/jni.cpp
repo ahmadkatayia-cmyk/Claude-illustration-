@@ -27,21 +27,29 @@ Java_com_creatiq_penprobe_NativeEngine_replaySmudge(JNIEnv* env, jclass, jintArr
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_creatiq_penprobe_NativeEngine_dropCreate(JNIEnv*, jclass, jint w, jint h, jint start, jint seed) {
-    return reinterpret_cast<jlong>(new creatiq::DropMap(w, h, start, (uint32_t)seed));
+Java_com_creatiq_penprobe_NativeEngine_dropCreate(JNIEnv* env, jclass, jintArray pixels, jint w, jint h, jint start,
+        jint seed) {
+    if (env->GetArrayLength(pixels) < (jsize)w * h) return 0;
+    auto* map = new creatiq::DropMap(w, h, start, (uint32_t)seed);
+    // Copied in slices (never pinned for long, so the garbage collector and the UI are not held up).
+    int rows = w > 0 ? (1 << 20) / w + 1 : 1;
+    std::vector<uint32_t> slice((size_t)rows * w);
+    for (int y = 0; y < h; y += rows) {
+        int y1 = y + rows < h ? y + rows : h;
+        env->GetIntArrayRegion(pixels, (jsize)((size_t)y * w), (jsize)((size_t)(y1 - y) * w), reinterpret_cast<jint*>(slice.data()));
+        map->prepareRows(slice.data(), y, y1);
+    }
+    return reinterpret_cast<jlong>(map);
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_creatiq_penprobe_NativeEngine_dropRun(JNIEnv* env, jclass, jlong handle, jintArray pixels, jbyteArray cost,
-        jint level, jlong budget) {
+Java_com_creatiq_penprobe_NativeEngine_dropRun(JNIEnv* env, jclass, jlong handle, jbyteArray cost, jint level,
+        jlong budget) {
     auto* map = reinterpret_cast<creatiq::DropMap*>(handle);
-    auto* px = static_cast<uint32_t*>(env->GetPrimitiveArrayCritical(pixels, nullptr));
-    if (!px) return -3;
     auto* c = static_cast<int8_t*>(env->GetPrimitiveArrayCritical(cost, nullptr));
-    if (!c) { env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT); return -3; }
-    int done = map->run(px, c, level, budget);
+    if (!c) return -3;
+    int done = map->run(c, level, budget);
     env->ReleasePrimitiveArrayCritical(cost, c, 0);
-    env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT);
     return done;
 }
 

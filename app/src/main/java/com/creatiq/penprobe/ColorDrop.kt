@@ -38,7 +38,7 @@ internal class DropCosts(private val px: IntArray, private val w: Int, private v
     init {
         val start = sy * w + sx
         cost[start] = 0
-        if (native) handle = NativeEngine.dropCreate(w, h, start, seed)
+        if (native) handle = NativeEngine.dropCreate(px, w, h, start, seed)
         else {
             buckets[0] = IntArray(4096).also { it[0] = start }
             sizes[0] = 1
@@ -50,7 +50,8 @@ internal class DropCosts(private val px: IntArray, private val w: Int, private v
         if (handle != 0L) {
             while (true) {
                 // Same pixel budget between stop checks as the Kotlin loop.
-                val r = NativeEngine.dropRun(handle, px, cost, level, 0x40000)
+                // Short steps: the cost map is pinned only while one step runs.
+                val r = NativeEngine.dropRun(handle, cost, level, 0x10000)
                 check(r != -3) { "ColorDrop pixels unavailable" }
                 if (r > -50) { doneLevel = r; return true }
                 doneLevel = -100 - r

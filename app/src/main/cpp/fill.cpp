@@ -14,9 +14,11 @@ DropMap::DropMap(int w, int h, int start, uint32_t seed) : w_(w), h_(h) {
     buckets_[0].push_back(start);
 }
 
-void DropMap::prepare(const uint32_t* px) {
-    size_t n = (size_t)w_ * h_;
-    diff_.resize(n);
+void DropMap::prepareRows(const uint32_t* rows, int y0, int y1) {
+    size_t n = (size_t)(y1 - y0) * w_;
+    if (diff_.empty()) diff_.resize((size_t)w_ * h_);
+    uint8_t* out = diff_.data() + (size_t)y0 * w_;
+    const uint32_t* px = rows;
     unsigned cores = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
     auto part = [&](size_t from, size_t to) {
         for (size_t q = from; q < to; q++) {
@@ -26,7 +28,7 @@ void DropMap::prepare(const uint32_t* px) {
             int e = std::abs(channel(c0, 16, a) - sr_); if (e > d) d = e;
             e = std::abs(channel(c0, 8, a) - sg_); if (e > d) d = e;
             e = std::abs(channel(c0, 0, a) - sb_); if (e > d) d = e;
-            diff_[q] = (uint8_t)d;
+            out[q] = (uint8_t)d;
         }
     };
     if (cores == 1 || n < 65536) { part(0, n); return; }
@@ -36,8 +38,8 @@ void DropMap::prepare(const uint32_t* px) {
     for (auto& t : threads) t.join();
 }
 
-int DropMap::run(const uint32_t* px, int8_t* cost, int level, long budget) {
-    if (diff_.empty()) prepare(px);
+int DropMap::run(int8_t* cost, int level, long budget) {
+    if (diff_.empty()) return -3;
     const uint8_t* diff = diff_.data();
     int last = level < 0 ? 0 : (level > 254 ? 254 : level);
     long work = 0;
