@@ -1998,9 +1998,13 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         canvas.drawLine(last.x, last.y, px, py, predictionPaint)
     }
 
+    /** Handles and dragging the selection only while Transform is open; selecting just draws shapes. */
+    var transforming = false
+        set(value) { field = value; invalidate() }
+
     private fun screenHandles(): SelectionHandles? {
         val m = selection ?: return null
-        if (!selecting || drawingMarquee || !m.canTransform ||
+        if (!transforming || !selecting || drawingMarquee || !m.canTransform ||
             selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT) return null
         return SelectionHandles.build(m, viewport, width, height, density, handleDrag?.side ?: 0, withEdges = transformFreeform)
     }
@@ -2718,8 +2722,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 selectionDownY = py
                 val combining = selectionMode == SelectionMode.ADD || selectionMode == SelectionMode.SUBTRACT
                 // Automatic: every tap starts a new area (move it with Transform).
-                grabbedSelection = !combining && selectionShape != SelectionShape.AUTOMATIC &&
-                    selection?.containsDestination(anchorX, anchorY) == true
+                grabbedSelection = transforming && !combining && selection?.containsDestination(anchorX, anchorY) == true
                 drawingMarquee = combining || (selectionMode == SelectionMode.REPLACE &&
                     handleDrag == null && !grabbedSelection)
                 if (drawingMarquee) {

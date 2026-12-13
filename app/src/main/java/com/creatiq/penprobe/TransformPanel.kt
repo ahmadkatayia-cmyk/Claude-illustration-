@@ -101,6 +101,7 @@ internal fun MainActivity.showTransformPanel() {
         leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
     })
     transformPanel = bottom
+    drawing.transforming = true
     transformActions = actions
     drawing.selectionTapped = {
         actions.visibility = if (actions.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
@@ -113,6 +114,7 @@ internal fun MainActivity.closeTransformPanel() {
     val panel = transformPanel ?: return
     editorWorkspace.removeView(panel)
     transformPanel = null
+    drawing.transforming = false
     transformActions = null
     drawing.selectionTapped = {}
     refreshButtons()

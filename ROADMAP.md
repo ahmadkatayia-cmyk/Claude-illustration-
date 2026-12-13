@@ -110,4 +110,5 @@ Measured on the Note 9 (48-layer stress project, merges, clipping, blend modes, 
 - Toolbar (0.74): the color swatch is pinned at the end while the other tools scroll, so dragging it out for ColorDrop never scrolls the bar; the square under the size/opacity sliders is an eyedropper (tap, then touch the canvas).
 - Shared brush library (0.75): Eraser and Smudge each pick their own brush from the same library (tap the tool again to open it), remembered across sessions; Smudge uses the brush stamp shape (round for Classic brushes).
 - Automatic selection (0.76): tap an area, slide left/right to change the threshold live; the area (from the layer, or the reference layer) is traced into an outline with holes as subtracted parts, sampled at up to 2048 px, so every selection action works on it.
+- Selecting draws shapes only (0.76.1): handles and dragging the selection appear only with Transform open.
 - Next: Save & Load selections, then Feather; Transform Distort and Warp.
