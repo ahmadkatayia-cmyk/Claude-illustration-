@@ -582,6 +582,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var previousAngle = 0f
     private var rotating = false
     private var docWidth = 0f
+    val documentWidth get() = docWidth
+    val documentHeight get() = docHeight
     private var docHeight = 0f
     private val scale get() = viewport.scale
     private var backingScale = 1f
@@ -829,6 +831,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             drawAdjustFocus(canvas)
             drawCloneMarks(canvas)
             drawMarquee(canvas)
+            drawTextDraft(canvas)
             drawSymmetryGuide(canvas)
             canvas.restore()
             drawTransformHandles(canvas)
@@ -864,6 +867,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         drawAdjustFocus(canvas)
         drawCloneMarks(canvas)
         drawMarquee(canvas)
+        drawTextDraft(canvas)
         drawSymmetryGuide(canvas)
         canvas.restore()
         drawTransformHandles(canvas)
@@ -2469,6 +2473,77 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         return true
     }
 
+    // ---- Text: written live on the canvas, dragged into place, then made a layer. ----
+    var textDraft: TextDraft? = null
+        set(value) { field = value; textLayoutKey = null; textGrab = -1; invalidate() }
+    private var textLayout: android.text.StaticLayout? = null
+    private var textLayoutKey: Any? = null
+    private var textGrab = -1
+    private var textGrabX = 0f
+    private var textGrabY = 0f
+    private val textBox = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+    /** Something about the draft changed: lay it out again on the next frame. */
+    fun textDraftChanged() { textLayoutKey = null; invalidate() }
+
+    private fun draftLayout(d: TextDraft): android.text.StaticLayout {
+        val color = d.color()
+        val shown = d.text.ifEmpty { "Text" }
+        val key = Triple(shown, d.style, color)
+        textLayout?.takeIf { key == textLayoutKey }?.let { return it }
+        return buildTextLayout(shown, d.style, if (d.text.isEmpty()) (color and 0xffffff) or 0x66000000 else color,
+            docWidth.toInt(), docHeight.toInt()).also { textLayout = it; textLayoutKey = key }
+    }
+
+    private fun drawTextDraft(canvas: Canvas) {
+        val d = textDraft ?: return
+        if (docWidth < 1f) return
+        val layout = draftLayout(d)
+        val left = d.cx - layout.width / 2f
+        val top = d.cy - layout.height / 2f
+        canvas.save()
+        canvas.translate(left, top)
+        if (d.text.isEmpty()) layout.paint.alpha = 100
+        layout.draw(canvas)
+        canvas.restore()
+        // A box around the lines, like the selection outline.
+        var l = Float.MAX_VALUE; var r = -Float.MAX_VALUE
+        for (i in 0 until layout.lineCount) { l = minOf(l, layout.getLineLeft(i)); r = maxOf(r, layout.getLineRight(i)) }
+        if (l > r) return
+        val pad = 6f / scale
+        textBox.strokeWidth = 1.5f / scale
+        textBox.pathEffect = DashPathEffect(floatArrayOf(6f / scale, 4f / scale), 0f)
+        textBox.color = 0xff1455c7.toInt()
+        canvas.drawRect(left + l - pad, top - pad, left + r + pad, top + layout.height + pad, textBox)
+    }
+
+    /** One finger or the pen drags the text; more fingers are ignored. */
+    private fun dragText(event: MotionEvent): Boolean {
+        val d = textDraft ?: return true
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                textGrab = event.getPointerId(index)
+                textGrabX = viewport.documentX(event.getX(index), event.getY(index))
+                textGrabY = viewport.documentY(event.getX(index), event.getY(index))
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> textGrab = -1
+            MotionEvent.ACTION_MOVE -> {
+                val i = if (textGrab == -1) -1 else event.findPointerIndex(textGrab)
+                if (i >= 0) {
+                    val x = viewport.documentX(event.getX(i), event.getY(i))
+                    val y = viewport.documentY(event.getX(i), event.getY(i))
+                    d.cx = (d.cx + x - textGrabX).coerceIn(0f, docWidth)
+                    d.cy = (d.cy + y - textGrabY).coerceIn(0f, docHeight)
+                    textGrabX = x; textGrabY = y
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> textGrab = -1
+        }
+        return true
+    }
+
     /** Two or more fingers while selecting: pinch, pan and turn the canvas, or tap to undo and redo. */
     private var selectionFingers = false
 
@@ -3460,8 +3535,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
      * Text as a new picture layer: [text] laid out (with Arabic and mixed-direction shaping) at
      * [sizeFraction] of the canvas height, centred, in [color]. Move or scale it with Transform.
      */
-    fun addTextLayer(text: String, typeface: android.graphics.Typeface, sizeFraction: Float, color: Int,
-                     align: android.text.Layout.Alignment, done: (String) -> Unit) {
+    fun addTextLayer(draft: TextDraft, done: (String) -> Unit) {
+        val text = draft.text
+        val style = draft.style
+        val color = draft.color()
+        val cx = draft.cx
+        val cy = draft.cy
         if (merging || smudgePending > 0 || adjust != null || docWidth == 0f) return done("Busy, try again in a moment")
         finishStroke()
         if (history.state.layers.size >= history.layerLimit) return done("Layer limit reached")
@@ -3475,16 +3554,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             val image = try {
                 val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 try {
-                    val paint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-                        this.typeface = typeface
-                        this.color = color
-                        textSize = (h * sizeFraction).coerceAtLeast(4f)
-                    }
-                    val layoutWidth = (w * .9f).toInt().coerceAtLeast(1)
-                    val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, layoutWidth)
-                        .setAlignment(align).setIncludePad(false).build()
+                    val layout = buildTextLayout(text, style, color, w, h)
                     val c = Canvas(bitmap)
-                    c.translate((w - layoutWidth) / 2f, ((h - layout.height) / 2f))
+                    c.translate(cx - layout.width / 2f, cy - layout.height / 2f)
                     layout.draw(c)
                     val px = IntArray(w * h)
                     bitmap.getPixels(px, 0, w, 0, 0, w, h)
@@ -4890,6 +4962,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelLowerWarmup()
         if (locked || loadingLayers || layerOpacityDraft != null) return true
         if (selecting) return trackSelection(event)
+        if (textDraft != null) return dragText(event)
         val action = event.actionMasked
         val index = event.actionIndex
         if (picking) {

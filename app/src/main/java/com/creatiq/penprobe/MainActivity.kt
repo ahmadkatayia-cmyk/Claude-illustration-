@@ -664,6 +664,8 @@ class MainActivity : Activity() {
         if (action != EditorTool.LAYERS) closeLayersPanel()
         if (action != EditorTool.BRUSH) closeBrushLibrary()
         if (action != EditorTool.COLOR) colorPanel?.close()
+        // Another tool while writing: the text is added as it is (Cancel is the ✕).
+        if (action != EditorTool.COLOR && action != EditorTool.SIZE_OPACITY) textPanelClose?.invoke(true)
         when (action) {
             EditorTool.BRUSH, EditorTool.ERASER, EditorTool.SMUDGE, EditorTool.ADJUSTMENTS -> keepSelectionForPainting()
             else -> {}
@@ -724,6 +726,8 @@ class MainActivity : Activity() {
     internal var transformPanel: View? = null
     internal var selectionPanel: View? = null
     internal var clipChip: View? = null
+    internal var textPanel: View? = null
+    internal var textPanelClose: ((Boolean) -> Unit)? = null
     internal var selectionPanelRefresh: (() -> Unit)? = null
     internal var transformActions: View? = null
     internal var adjustTitle: View? = null
@@ -978,6 +982,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (busy) return
         colorPanel?.let { it.close(); return }
+        textPanelClose?.let { it(false); return }
         if (closeLayerOptions()) return
         if (layerOverlay != null) { closeLayersPanel(); return }
         if (inGallery && selectingCards) { setGallerySelection(false); return }
