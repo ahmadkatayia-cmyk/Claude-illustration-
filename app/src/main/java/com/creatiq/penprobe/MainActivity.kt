@@ -294,7 +294,9 @@ class MainActivity : Activity() {
         }.apply { contentDescription = "Copy to New Layer" }
         button(selectionToolbar, "Cancel") { drawing.cancelSelection() }
         drawing.selectionChanged = {
-            if (!drawing.selecting) closeTransformPanel()
+            if (!drawing.selecting) { closeTransformPanel(); closeSelectionPanel() }
+            else if (selectionPanel == null) showSelectionPanel()
+            selectionPanelRefresh?.invoke()
             if (transformPanel == null) status.text = if (!drawing.selecting) "Selection closed"
                 else when (drawing.selectionMode) {
                     SelectionMode.ADD -> "Add · Draw another area, then choose Move"
@@ -302,6 +304,7 @@ class MainActivity : Activity() {
                     SelectionMode.MOVE -> "Drag inside to move · Use handles to transform"
                     SelectionMode.REPLACE -> if (drawing.canMoveSelection) "Drag inside to move · Use handles to transform"
                         else if (drawing.selectionShape == SelectionShape.LASSO) "Trace around the artwork"
+                        else if (drawing.selectionShape == SelectionShape.ELLIPSE) "Drag an ellipse over the artwork"
                         else "Drag a rectangle over the artwork"
                 }
             refreshButtons()
@@ -685,7 +688,7 @@ class MainActivity : Activity() {
                 drawing.setTool(true, activeInk.argb)
                 refreshButtons()
             }
-            EditorTool.SELECTION -> if (drawing.selecting) drawing.cancelSelection() else chooseSelectionShape()
+            EditorTool.SELECTION -> if (drawing.selecting) finishSelection() else beginSelection()
             // Tap Transform again to apply. With nothing selected it takes the whole layer's artwork.
             EditorTool.TRANSFORM -> when {
                 transformPanel != null -> applyTransform()
@@ -709,6 +712,8 @@ class MainActivity : Activity() {
     internal var adjustDock: View? = null
     internal var adjustControls: View? = null
     internal var transformPanel: View? = null
+    internal var selectionPanel: View? = null
+    internal var selectionPanelRefresh: (() -> Unit)? = null
     internal var transformActions: View? = null
     internal var adjustTitle: View? = null
     internal var adjustActionsView: View? = null
@@ -882,7 +887,9 @@ class MainActivity : Activity() {
 
     internal fun refreshButtons() {
         val editing = !busy && !drawing.selecting && !editingOpacity
-        selectionScroll.visibility = if (drawing.selecting && transformPanel == null) View.VISIBLE else View.GONE
+        // The Selection and Transform panels replace the old selection strip.
+        selectionScroll.visibility = View.GONE
+        selectionPanelRefresh?.invoke()
         opacityToolbar.visibility = if (editingOpacity) View.VISIBLE else View.GONE
         applyOpacity.isEnabled = !busy && layerOpacitySlider.progress != drawing.layerState.layer.opacity
         val maskMode = drawing.maskShade != null

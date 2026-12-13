@@ -16,7 +16,7 @@ internal const val MIN_AXIS_SCALE = 0.05f
 internal const val MAX_AXIS_SCALE = 8f
 internal const val MIN_TRANSFORM_PERCENT = 25
 internal const val MAX_TRANSFORM_PERCENT = 300
-internal enum class SelectionShape { RECTANGLE, LASSO }
+internal enum class SelectionShape { RECTANGLE, LASSO, ELLIPSE }
 internal enum class SelectionMode(val label: String) { REPLACE("New"), ADD("Add"), SUBTRACT("Subtract"), MOVE("Move") }
 internal data class SelectionPoint(val x: Int, val y: Int)
 internal data class SelectionPart(val subtract: Boolean, val shape: SelectionMove)
@@ -139,6 +139,23 @@ internal data class SelectionMove(val left: Int, val top: Int, val right: Int, v
                 points.maxOf { it.x }, points.maxOf { it.y }, outline = points.toList())
         }
 
+
+        /** An ellipse inside the box from (x0, y0) to (x1, y1), as a lasso outline. */
+        fun ellipse(x0: Int, y0: Int, x1: Int, y1: Int): SelectionMove? {
+            val l = minOf(x0, x1); val r = maxOf(x0, x1); val t = minOf(y0, y1); val b = maxOf(y0, y1)
+            if (r - l < 2 || b - t < 2) return null
+            val cx = (l + r) / 2.0; val cy = (t + b) / 2.0
+            val rx = (r - l) / 2.0; val ry = (b - t) / 2.0
+            val steps = (Math.PI * (rx + ry) / 6).toInt().coerceIn(24, 180)
+            val points = ArrayList<SelectionPoint>(steps)
+            for (k in 0 until steps) {
+                val a = 2 * Math.PI * k / steps
+                val p = SelectionPoint(Math.round(cx + rx * cos(a)).toInt().coerceIn(l, r),
+                    Math.round(cy + ry * sin(a)).toInt().coerceIn(t, b))
+                if (points.lastOrNull() != p) points += p
+            }
+            return polygon(points)
+        }
 
         fun between(x0: Int, y0: Int, x1: Int, y1: Int): SelectionMove? =
             if (x0 == x1 || y0 == y1) null

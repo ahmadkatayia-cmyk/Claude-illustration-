@@ -2179,6 +2179,97 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     fun selectionDraft(): SelectionMove? = if (canMoveSelection) selection else null
 
+    /**
+     * Invert the selection: everything on the canvas except it. A second invert gives the shape
+     * back. Works on one shape (rectangle, lasso, ellipse) that has not been moved.
+     */
+    fun invertSelection(): Boolean {
+        val m = selectionDraft() ?: return false
+        if (m.moved) return false
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val whole = m.parts.size == 2 && !m.parts[0].subtract && m.parts[1].subtract && m.parts[0].shape.let {
+            it.left == 0 && it.top == 0 && it.right == w && it.bottom == h && !it.isLasso
+        }
+        val next = when {
+            whole -> m.parts[1].shape
+            m.parts.isNotEmpty() -> return false
+            else -> SelectionMove(0, 0, w, h).combinedWith(m, subtract = true) ?: return false
+        }
+        if (next.parts.isNotEmpty() && !selectionPath(compoundPath, next)) return false
+        selection = next
+        selectionMode = SelectionMode.REPLACE
+        selectionChanged()
+        invalidate()
+        return true
+    }
+
+    /** Clear the selected area (keep selecting). */
+    fun deselectArea() {
+        if (!selecting) return
+        selection = null
+        selectionMode = SelectionMode.REPLACE
+        selectionChanged()
+        invalidate()
+    }
+
+    /**
+     * Fill the selected area of the active layer with [color] (inside painted pixels only when the
+     * layer's alpha is locked), or [clear] it. One undo step; drawn off the UI thread.
+     */
+    fun paintSelection(clear: Boolean, color: Int, done: (String) -> Unit) {
+        val m = selectionDraft() ?: return done("Select an area first")
+        if (m.moved) return done("Apply or cancel the move first")
+        if (merging || smudgePending > 0 || adjust != null) return done("Busy, try again in a moment")
+        val state = history.state
+        val layer = state.layer
+        val index = state.active
+        if (!layer.shown) return done("The layer is hidden")
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val rasterW = current?.bitmap?.width ?: 0
+        val rasterH = current?.bitmap?.height ?: 0
+        merging = true
+        bakingPaused = true
+        mergeExecutor.execute {
+            var raster: Bitmap? = null
+            val image = try {
+                val px = renderLayerPixels(layer, w, h) { false }
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.setPixels(px, 0, w, 0, 0, w, h)
+                    val path = Path()
+                    if (!selectionPath(path, m)) null else {
+                        Canvas(bitmap).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            if (clear) xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                            else {
+                                this.color = color or 0xff000000.toInt()
+                                if (layer.alphaLock) xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                            }
+                        })
+                        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                        if (rasterW > 0 && rasterH > 0) raster = runCatching {
+                            Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
+                        }.getOrNull()
+                        LayerImage.fromPixels(px, w, h, layer.image)
+                    }
+                } finally { bitmap.recycle() }
+            } catch (_: OutOfMemoryError) { null }
+            post {
+                merging = false
+                bakingPaused = false
+                if (image == null) { raster?.recycle(); return@post done("Could not change the selected area") }
+                if (history.state.layers.getOrNull(index) !== layer) { raster?.recycle(); return@post done("The layer changed; nothing done") }
+                val strokes = emptyList<Stroke>()
+                val ok = change {
+                    history.fillLayer(index, image, strokes).also { filled -> if (filled) raster?.let { seedFillRaster(strokes, image, it) } }
+                }
+                raster?.recycle()
+                done(if (ok) (if (clear) "Selection cleared" else "Selection filled") else "Could not change this layer")
+            }
+        }
+    }
+
     /** Transform tool: corners scale each axis on its own, and side handles appear. */
     var transformFreeform = false
         set(value) { field = value; invalidate() }
@@ -2363,6 +2454,9 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     acceptMarquee(SelectionMove.polygon(lasso))
                     lasso.clear()
                 }
+            } else if (drawingMarquee && selectionShape == SelectionShape.ELLIPSE) {
+                marqueeDraft = SelectionMove.ellipse(anchorX.roundToInt(), anchorY.roundToInt(), x.roundToInt(), y.roundToInt())
+                if (final) acceptMarquee(marqueeDraft)
             } else if (drawingMarquee) {
                 marqueeDraft = SelectionMove.between(anchorX.roundToInt(), anchorY.roundToInt(), x.roundToInt(), y.roundToInt())
                 if (final) acceptMarquee(marqueeDraft)

@@ -1,0 +1,133 @@
+package com.creatiq.penprobe
+
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Toast
+
+/**
+ * Selection: shape (Freehand, Rectangle, Ellipse) on one strip, and the actions in a 4 × 2 grid,
+ * all visible at once. Tapping the Selection button again finishes (applies a move).
+ */
+internal fun MainActivity.showSelectionPanel() {
+    if (selectionPanel != null) return
+    val panel = column().apply {
+        setPadding(dp(10), dp(8), dp(10), dp(6))
+        background = galleryShape(0xf0161a20.toInt(), 24, 0xff2c333d.toInt())
+        elevation = dp(10).toFloat()
+        isClickable = true
+    }
+    val shapes = row().apply {
+        background = galleryShape(0xff232a33.toInt(), 18)
+        setPadding(dp(3), dp(3), dp(3), dp(3))
+    }
+    val shapeButtons = listOf(SelectionShape.LASSO to "Freehand", SelectionShape.RECTANGLE to "Rectangle",
+        SelectionShape.ELLIPSE to "Ellipse").map { (shape, name) ->
+        shape to galleryButton(name) {
+            drawing.useSelectionShape(shape)
+            getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit()
+                .putString("selectionShape", shape.name).apply()
+            selectionPanelRefresh?.invoke()
+        }.also {
+            it.textSize = 14f
+            shapes.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f))
+        }
+    }
+    panel.addView(shapes, LinearLayout.LayoutParams(-1, -2))
+    val grid = column().apply { setPadding(0, dp(4), 0, 0) }
+    fun gridRow() = row().also { grid.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+    fun cell(row: LinearLayout, symbol: String, name: String, click: () -> Unit) =
+        galleryButton("$symbol\n$name") { click() }.also {
+            it.textSize = 12f
+            it.setLineSpacing(0f, .9f)
+            it.setPadding(0, dp(3), 0, dp(3))
+            row.addView(it, LinearLayout.LayoutParams(0, dp(52), 1f))
+        }
+    val first = gridRow()
+    val second = gridRow()
+    fun mode(target: SelectionMode) {
+        val next = if (drawing.selectionMode == target) SelectionMode.REPLACE else target
+        if (!drawing.useSelectionMode(next)) status.text = "Finish the move first (Done), then add or remove"
+        selectionPanelRefresh?.invoke()
+    }
+    val add = cell(first, "⊕", "Add") { mode(SelectionMode.ADD) }
+    val remove = cell(first, "⊖", "Remove") { mode(SelectionMode.SUBTRACT) }
+    val invert = cell(first, "◐", "Invert") {
+        status.text = if (drawing.invertSelection()) "Selection inverted"
+            else "Invert works on one shape that hasn't been moved"
+    }
+    val transform = cell(first, "⤡", "Transform") { showTransformPanel() }
+    val copy = cell(second, "⧉", "Copy") {
+        val result = when {
+            drawing.layerState.layers.size >= drawing.layerLimit ->
+                "No layer added: ${drawing.layerLimit} layers is the most this canvas size allows on this device."
+            !drawing.canMoveSelection -> "Select an area first."
+            !drawing.canCopySelection -> "Finish the move first (Done), then copy."
+            drawing.copySelectedArtwork() -> "Copied to a new layer: ${drawing.layerState.layer.name}"
+            else -> "No layer added: this copy exceeds the project limits."
+        }
+        status.text = result
+    }
+    fun paint(clear: Boolean) {
+        status.text = if (clear) "Clearing…" else "Filling…"
+        drawing.paintSelection(clear, activeInk.argb) { message -> status.text = message; refreshButtons() }
+    }
+    val fill = cell(second, "◼", "Fill") { paint(false) }
+    val clear = cell(second, "⌫", "Clear") { paint(true) }
+    cell(second, "✓", "Done") { finishSelection() }.apply {
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(0xff54c7eb.toInt())
+    }
+    panel.addView(grid, LinearLayout.LayoutParams(-1, -2))
+    val bottom = FrameLayout(this)
+    bottom.addView(panel, FrameLayout.LayoutParams(-1, -2))
+    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+        leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
+    })
+    selectionPanel = bottom
+    selectionPanelRefresh = {
+        for ((shape, button) in shapeButtons) {
+            val on = drawing.selectionShape == shape
+            button.background = galleryShape(if (on) 0xff0a6fe0.toInt() else 0x00000000, 15)
+            button.setTextColor(if (on) 0xffffffff.toInt() else 0xffb4bcc6.toInt())
+        }
+        fun mark(button: Button, on: Boolean) {
+            button.background = galleryShape(if (on) 0xff0a6fe0.toInt() else 0x00000000, 14)
+        }
+        mark(add, drawing.selectionMode == SelectionMode.ADD)
+        mark(remove, drawing.selectionMode == SelectionMode.SUBTRACT)
+        val has = drawing.canMoveSelection
+        for (b in listOf(invert, transform, copy, fill, clear)) b.isEnabled = has
+        bottom.visibility = if (transformPanel != null) View.GONE else View.VISIBLE
+    }
+    selectionPanelRefresh?.invoke()
+}
+
+internal fun MainActivity.closeSelectionPanel() {
+    val panel = selectionPanel ?: return
+    editorWorkspace.removeView(panel)
+    selectionPanel = null
+    selectionPanelRefresh = null
+}
+
+/** Done: apply a move or transform if there is one, then close the selection. */
+internal fun MainActivity.finishSelection() {
+    val moved = drawing.selectionDraft()?.moved == true
+    if (moved && !drawing.applySelection()) {
+        status.text = "Not applied. Try a larger change or a smaller selection."
+        Toast.makeText(this, status.text, Toast.LENGTH_SHORT).show()
+        return
+    }
+    drawing.cancelSelection()
+}
+
+/** Start selecting with the last used shape (Freehand the first time). */
+internal fun MainActivity.beginSelection() {
+    val saved = getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE)
+        .getString("selectionShape", null)
+    val shape = SelectionShape.entries.firstOrNull { it.name == saved } ?: SelectionShape.LASSO
+    if (!drawing.startSelection(shape)) status.text = "Select a visible layer with artwork"
+}
