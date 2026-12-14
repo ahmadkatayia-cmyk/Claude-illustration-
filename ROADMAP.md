@@ -61,6 +61,9 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 - Engine check: Clouds (5) Kotlin 600 → C++ 39 ms, Ridges (7) 749 → 54 ms, identical pixels.
 - Noise Apply 1290 ms = layer 914 + effect 194 + png 164: the wait is drawing the active layer at full size.
   0.98.1 draws it in the background as soon as an adjustment opens, so Apply finds it ready.
+- Phone 4K after 0.98.1: Noise Apply 640 ms = layer 0 · effect 279 · png 337. PNG tiles already use BEST_SPEED on
+  all cores; encoding later would block the UI thread at the Undo memory checks (image.bytes in ~10 places): not done.
+  The user finds filters fast (compares them favourably with ibisPaint X).
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
