@@ -53,11 +53,16 @@ internal class EditorStrip(context: Context, onTool: (EditorTool) -> Unit) : Hor
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
+        // Tablets: Gallery, Actions, Adjustments, Transform and Selection sit on the left, the painting
+        // tools on the right (a stretching gap between them). Phones keep one row at the right.
+        val wide = resources.configuration.smallestScreenWidthDp >= 600
+        if (wide) row.setPadding(dp(10), 0, 0, 0)
         for (tool in EditorTool.entries) {
-            val icon = EditorIcon(context, tool.asset, sheet, tool.label)
+            val icon = EditorIcon(context, tool.asset, sheet, tool.label, classic = ClassicIcon.of(tool))
             icon.setOnClickListener { onTool(tool) }
             // Color stays put outside the scrolling row (see [colorIcon]), so dragging it never scrolls the bar.
             if (tool != EditorTool.COLOR) row.addView(icon, LinearLayout.LayoutParams(dp(50), dp(55)))
+            if (wide && tool == EditorTool.SELECTION) row.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             icons[tool] = icon
         }
         addView(row, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
@@ -96,7 +101,8 @@ internal class EditorStrip(context: Context, onTool: (EditorTool) -> Unit) : Hor
 }
 
 internal class EditorIcon(context: Context, private val source: Rect?, private val sheet: Bitmap?,
-                          title: String, private val square: Boolean = false) : View(context) {
+                          title: String, private val square: Boolean = false,
+                          private val classic: ClassicIcon? = null) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val area = RectF()
     private val box = RectF()
@@ -158,6 +164,13 @@ internal class EditorIcon(context: Context, private val source: Rect?, private v
                 canvas.drawPath(glyph, paint)
                 canvas.restore()
             }
+        } else if (classic != null) {
+            // Brush and Smudge as in the first Creatiq: flat white, blue while chosen.
+            paint.color = 0xff0d0d0e.toInt()
+            canvas.drawCircle(x, y, radius, paint)
+            classic.draw(canvas, paint, x, y, size, if (isSelected) 0xff3d9df5.toInt() else 0xfff2f2f4.toInt(),
+                0xff0d0d0e.toInt(), if (isEnabled) 255 else 70)
+            return
         } else if (sheet != null) {
             val factor = (size * .86f) / maxOf(source.width(), source.height())
             val halfW = source.width() * factor / 2f
