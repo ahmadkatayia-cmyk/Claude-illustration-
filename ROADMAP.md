@@ -77,6 +77,12 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 - Edge-to-edge insets were already applied on Android 15+. Large screens: no orientation lock, nothing to change.
 - Android Studio on the laptop must support AGP 8.9 (Meerkat or newer).
 
+## Ideas from the published app's engine (not started — testing first)
+- 10 more blend modes (Linear Burn, Vivid/Linear/Pin Light, Hard Mix, Subtract, Divide, Darker/Lighter Color):
+  Android's BlendMode lacks them; needs our own shader (RuntimeShader on Android 13+, another path below).
+- LZ4 for in-memory undo tiles (PNG stays for files): faster Apply, but more memory; measure first.
+- Decision (user): pause new engine work, use the app and watch how it behaves.
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
