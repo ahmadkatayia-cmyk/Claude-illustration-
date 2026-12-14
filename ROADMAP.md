@@ -52,6 +52,11 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
   C++ also differed between whole and bands (26k px). Too little gain for the difference: off by default (0.95.2).
 - QuickShape with the S Pen was slow: unbuffered pen events redrew the shape per event; now once per frame (0.95.1).
 
+## Pan/zoom on the tablet (120 Hz, 49 layers) — 0.97.0
+- Frame meter (GL build): before, frame avg 15.8 ms, worst 86.7, GPU avg 10.1 ms, 46% of frames slow.
+- 0.97.0 flattens the whole stack into one GPU texture while two fingers move the canvas:
+  frame avg 9.0–9.9 ms, worst 14.4–14.7, GPU avg 5.5–6.3 ms, 9–18% slow. Phone (60 Hz, 36 layers): 0 slow.
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
