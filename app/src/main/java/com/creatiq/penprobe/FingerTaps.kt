@@ -7,8 +7,8 @@ internal enum class CanvasTap { UNDO, REDO, FULL_SCREEN, FIT }
  * two fingers undo, three redo, four toggle full screen. A quick two-finger pinch in fits the canvas. When a chord of three or more is not
  * taken, [missed] says why, so a tap that "does nothing" can be explained.
  */
-internal class FingerTaps(private val slop: Float, private val maxTime: Long = 400L,
-                          private val landing: Long = 250L) {
+internal class FingerTaps(private val slop: Float, private val maxTime: Long = 600L,
+                          private val landing: Long = 350L) {
     private val down = BooleanArray(32)
     private val originX = FloatArray(32)
     private val originY = FloatArray(32)
@@ -45,8 +45,24 @@ internal class FingerTaps(private val slop: Float, private val maxTime: Long = 4
         blocked = true
     }
 
-    /** The system took the touch (a system gesture): tell the user if it was a chord. */
-    fun cancel() { if (peak >= 3) missed = "the system took the gesture" }
+    /**
+     * The system took the touch. A still, short chord of three or four fingers still counts as the
+     * tap: Xiaomi tablets take close-together fingers before they lift (CanvasLab, built on Compose,
+     * gets a cancel as fingers lifting, which is why its redo always worked there).
+     */
+    fun cancel(time: Long): CanvasTap? {
+        if (peak < 3) return null
+        val held = time - started
+        val reason = when {
+            blocked -> why
+            moved -> "fingers moved"
+            held !in 0L..maxTime -> "held $held ms (max $maxTime)"
+            else -> null
+        }
+        if (reason != null) { missed = "the system took the gesture ($reason)"; return null }
+        blocked = true
+        return if (peak == 3) CanvasTap.REDO else if (peak == 4) CanvasTap.FULL_SCREEN else null
+    }
 
     fun press(id: Int, x: Float, y: Float, time: Long) {
         if (id !in down.indices || down[id]) { block(); return }

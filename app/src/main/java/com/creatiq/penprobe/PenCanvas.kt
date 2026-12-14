@@ -3146,7 +3146,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     val lifted = event.getPointerId(index)
                     if (lifted == firstFinger || lifted == secondFinger) resetPair(event, index)
                 }
-                MotionEvent.ACTION_CANCEL -> { selectionFingers = false; endNavigation() }
+                MotionEvent.ACTION_CANCEL -> { selectionFingers = false; endNavigation(tap) }
                 MotionEvent.ACTION_UP -> {
                     selectionFingers = false
                     // A moved selection is shown from the layer as it is now: no undo under it.
@@ -5662,13 +5662,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val action = event.actionMasked
         val index = event.actionIndex
         if (action == MotionEvent.ACTION_CANCEL) {
-            taps.cancel()
-            taps.missed?.let(tapMissed)
+            val taken = taps.cancel(event.eventTime)
+            if (taken == null) taps.missed?.let(tapMissed)
+            taps.reset(event.eventTime)
+            return taken
         }
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) {
+        if (action == MotionEvent.ACTION_DOWN) {
             taps.reset(event.eventTime)
         }
-        if (action == MotionEvent.ACTION_CANCEL) return null
         // Touch batches may include an excursion that is absent from the final sample.
         for (i in 0 until event.pointerCount) {
             if (!isFinger(event, i)) {
@@ -5755,7 +5756,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     val lifted = event.getPointerId(index)
                     if (lifted == firstFinger || lifted == secondFinger) resetPair(event, index)
                 }
-                MotionEvent.ACTION_CANCEL -> endNavigation()
+                MotionEvent.ACTION_CANCEL -> endNavigation(tap)
                 MotionEvent.ACTION_UP -> endNavigation(tap)
                 MotionEvent.ACTION_DOWN -> { endNavigation(); begin(event, index) }
             }
