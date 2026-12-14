@@ -4265,6 +4265,58 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
     }
 
+    /**
+     * Actions → Create layer from canvas: everything visible now (layers, folders, blend modes; not the
+     * background color) as one new layer on top. The layers it came from stay as they are.
+     */
+    fun addCanvasLayer(done: (String) -> Unit) {
+        if (merging || smudgePending > 0 || adjust != null || docWidth == 0f) return done("Busy, try again in a moment")
+        finishStroke()
+        val state = history.state
+        if (state.layers.size >= history.layerLimit) return done("Layer limit reached")
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val docW = docWidth
+        val docH = docHeight
+        val layers = state.layers
+        val rasterW = current?.bitmap?.width ?: 0
+        val rasterH = current?.bitmap?.height ?: 0
+        merging = true
+        bakingPaused = true
+        val started = SystemClock.uptimeMillis()
+        mergeExecutor.execute {
+            var raster: Bitmap? = null
+            val image = try {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    // The exporter's drawing: exactly what the canvas shows, folders and hidden layers included.
+                    renderClippedProject(Sketch(docW, docH, layers), bitmap, 1f, null, Color.TRANSPARENT)
+                    val px = IntArray(w * h)
+                    bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                    if (rasterW > 0 && rasterH > 0) raster = runCatching {
+                        if (rasterW == w && rasterH == h) bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        else Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
+                    }.getOrNull()
+                    if (px.all { it ushr 24 == 0 }) null else LayerImage.fromPixels(px, w, h)
+                } finally { bitmap.recycle() }
+            } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
+            post {
+                merging = false
+                bakingPaused = false
+                if (image == null) { raster?.recycle(); return@post done("Nothing to copy, or not enough memory") }
+                val strokes = emptyList<Stroke>()
+                val ok = historyStep {
+                    history.addPictureLayer("Canvas", image, atTop = true).also { added ->
+                        if (added) raster?.let { seedFillRaster(strokes, image, it) }
+                    }
+                }
+                raster?.recycle()
+                done(if (ok) "New layer from the canvas · ${SystemClock.uptimeMillis() - started} ms"
+                    else "Could not add the layer (layer or memory limit)")
+            }
+        }
+    }
+
     var merging = false
         private set
     private val mergeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()

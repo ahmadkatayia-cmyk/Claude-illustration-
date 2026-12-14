@@ -98,6 +98,10 @@ internal fun MainActivity.showEditorActions() {
     val canvas = listOf(
         MenuAction(ActionIcon.FIT, "Fit canvas") { drawing.fitCanvas(); status.text = "Canvas fitted to screen" },
         MenuAction(ActionIcon.TEXT, "Add text…") { showTextTool() },
+        MenuAction(ActionIcon.PHOTO, "Create layer from canvas") {
+            status.text = "Copying the canvas…"
+            drawing.addCanvasLayer { message -> status.text = message; refreshButtons() }
+        },
     ) + (drawing.layerState.layer.editableText?.let {
         listOf(MenuAction(ActionIcon.TEXT, "Edit text", it.text.lineSequence().first().take(14)) {
             showTextTool(edit = drawing.layerState.active)
