@@ -4566,8 +4566,20 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         var pencilPainted = false
         @Volatile var token = 0
         @Volatile var cancelled = false
+        /** The layer at full size, drawn in the background while the artist sets the values. */
+        var full: java.util.concurrent.Future<Bitmap?>? = null
     }
     private var adjust: AdjustSession? = null
+    private val fullRenderExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "adjust-full").apply { priority = Thread.NORM_PRIORITY - 1 }
+    }
+
+    /** Stops a background full-size render and frees its picture whenever it finishes. */
+    private fun dropFull(a: AdjustSession) {
+        val f = a.full ?: return
+        a.full = null
+        fullRenderExecutor.execute { runCatching { f.get() }.getOrNull()?.recycle() }
+    }
     private val adjustExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val adjustPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     val adjusting get() = adjust != null
@@ -4610,6 +4622,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             cloneLocked = false
         }
         bakingPaused = true
+        // Apply needs the layer at full size; drawing it can take most of a second on a tablet, so it is
+        // drawn now, while the values are being chosen (unless a filter just left those pixels).
+        val session = adjust!!
+        val w = docWidth.toInt(); val h = docHeight.toInt()
+        val reusable = fillPixels?.let { it.strokes === state.layer.strokes && it.image === state.layer.image && it.pixels.size == w * h } == true
+        if (!reusable && state.layer.hasPixels() && kind != AdjustKind.LIQUIFY && kind != AdjustKind.CLONE) {
+            val layer = state.layer
+            session.full = fullRenderExecutor.submit<Bitmap?> {
+                if (session.cancelled) null else try { renderLayerFull(layer, w, h) } catch (_: OutOfMemoryError) { null }
+            }
+        }
         invalidate()
         return null
     }
@@ -5147,6 +5170,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         if (adjustBusy) return
         a.cancelled = true
         adjust = null
+        dropFull(a)
         a.preview?.recycle()
         a.pencilMask?.recycle()
         a.clipMask?.recycle()
@@ -5194,13 +5218,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         // The full-size pixels left by the last adjustment or fill on this layer, if still current.
         val cached = fillPixels?.takeIf { it.strokes === a.source.strokes && it.image === a.source.image && it.pixels.size == w * h }
         var resultPixels: IntArray? = null
+        val early = a.full
+        a.full = null
         adjustExecutor.execute {
             val started = SystemClock.uptimeMillis()
             var raster: Bitmap? = null
             var renderMs = 0L; var effectMs = 0L; var pngMs = 0L
             val image = try {
-                val layerPixels = if (cached != null) Bitmap.createBitmap(cached.pixels, w, h, Bitmap.Config.ARGB_8888)
-                else renderLayerFull(a.source, w, h)
+                // Drawn while the values were set (waits if not quite done), else drawn now.
+                val ready = early?.let { f -> runCatching { f.get() }.getOrNull() }?.takeIf { it.width == w && it.height == h }
+                val layerPixels = if (cached != null) { ready?.recycle(); Bitmap.createBitmap(cached.pixels, w, h, Bitmap.Config.ARGB_8888) }
+                else ready ?: renderLayerFull(a.source, w, h)
                 renderMs = SystemClock.uptimeMillis() - started
                 val original = if (pencilMask != null || clipShape != null) IntArray(w * h).also { layerPixels.getPixels(it, 0, w, 0, 0, w, h) } else null
                 var result = (processAdjust(layerPixels, params, 1f, a.source.alphaLock) { false } ?: layerPixels).also {
