@@ -545,9 +545,9 @@ class MainActivity : Activity() {
         workspace.addView(fillChip, FrameLayout.LayoutParams(-2, dp(34), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(6)
         })
-        fillChip.gravity = Gravity.CENTER
-        fillChip.setPadding(dp(14), 0, dp(14), 0)
-        fillChip.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.translationX = -(v.width / 2f + dp(5)) }
+        fillChip?.gravity = Gravity.CENTER
+        fillChip?.setPadding(dp(14), 0, dp(14), 0)
+        fillChip?.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.translationX = -(v.width / 2f + dp(5)) }
         rail.addView(opacitySlider, LinearLayout.LayoutParams(dp(34), dp(110)))
         // Undo and redo leave the Selection panel open.
         undo = railButton("↶", "Undo") { drawing.undo(); refreshButtons() }
