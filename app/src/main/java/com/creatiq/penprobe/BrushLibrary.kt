@@ -15,7 +15,9 @@ import kotlin.math.sqrt
 
 /** The shape stamped at every dab, drawn in code (never copied from another app). */
 internal enum class StampShape { HARD, SOFT, CHALK, BRISTLE, ROUGH, SPECKLE, GRUNGE, FLAT,
-    HATCH, SPONGE, DOTS, CLOUD, BLADES, SPARKLE, LEAF, RAIN }
+    HATCH, SPONGE, DOTS, CLOUD, BLADES, SPARKLE, LEAF, RAIN,
+    // 0.101: Decor, Hair & Fur, Grunge. Appended only: brush files store the shape's position.
+    HEART, STAR, FLOWER, DIAMOND, STRANDS, FUR, SCRATCH, SPLATTER }
 
 /** Paper texture that shows through the stroke, fixed to the canvas (it does not slide with the brush). */
 internal enum class GrainKind { NONE, PAPER, CANVAS, COARSE, WATERCOLOR }
@@ -93,7 +95,8 @@ internal data class LibraryBrush(
 internal enum class BrushSet(val label: String) {
     SKETCHING("Sketching"), INKING("Inking"), DRAWING("Drawing"), PAINTING("Painting"), ARTISTIC("Artistic"),
     CALLIGRAPHY("Calligraphy"), AIRBRUSHING("Airbrushing"), SPRAYPAINTS("Spraypaints"), CHARCOALS("Charcoals"),
-    TEXTURES("Textures"), ELEMENTS("Elements"), CLASSIC("Classic")
+    TEXTURES("Textures"), ELEMENTS("Elements"), DECOR("Decor"), HAIR("Hair & Fur"), GRUNGE("Grunge"),
+    CLASSIC("Classic")
 }
 
 internal object BrushStamps {
@@ -150,6 +153,36 @@ internal object BrushStamps {
             val r = sqrt(hash(k, 2, 77)) * .78f
             floatArrayOf(cos(a) * r, sin(a) * r * .55f, .16f + .12f * hash(k, 3, 77), .55f + .45f * hash(k, 4, 77))
         } else emptyList()
+        // Hair: thin strands across the stamp; drawn along the stroke they become continuous hairs.
+        val strands = if (shape == StampShape.STRANDS) List(16) { k ->
+            floatArrayOf((hash(k, 1, 131) - .5f) * 1.5f, .012f + .022f * hash(k, 2, 131), .45f + .55f * hash(k, 3, 131))
+        } else emptyList()
+        // Fur: short tapered tufts leaning up, rooted all over the stamp.
+        val tufts = if (shape == StampShape.FUR) List(60) { k ->
+            val a = hash(k, 1, 151) * 2 * PI.toFloat(); val r = sqrt(hash(k, 2, 151)) * .7f
+            val lean = (hash(k, 3, 151) - .5f) * 1.2f
+            val len = .22f + .25f * hash(k, 4, 151)
+            val bx = cos(a) * r; val by = sin(a) * r * .8f + .15f
+            floatArrayOf(bx, by, bx + sin(lean) * len, by - cos(lean) * len, .018f + .012f * hash(k, 5, 151), .5f + .5f * hash(k, 6, 151))
+        } else emptyList()
+        // Scratches: a few thin straight marks at random angles.
+        val scratches = if (shape == StampShape.SCRATCH) List(7) { k ->
+            val a = hash(k, 1, 171) * PI.toFloat(); val half = .3f + .55f * hash(k, 2, 171)
+            val cx = (hash(k, 3, 171) - .5f) * .8f; val cy = (hash(k, 4, 171) - .5f) * .8f
+            floatArrayOf(cx - cos(a) * half, cy - sin(a) * half, cx + cos(a) * half, cy + sin(a) * half,
+                .008f + .014f * hash(k, 5, 171), .55f + .45f * hash(k, 6, 171))
+        } else emptyList()
+        // Splatter drops around the main blob.
+        val drops = if (shape == StampShape.SPLATTER) List(16) { k ->
+            val a = hash(k, 1, 191) * 2 * PI.toFloat(); val r = .5f + .42f * hash(k, 2, 191)
+            floatArrayOf(cos(a) * r, sin(a) * r, .025f + .07f * hash(k, 3, 191) * hash(k, 4, 191))
+        } else emptyList()
+        fun segment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Pair<Float, Float> {
+            val vx = bx - ax; val vy = by - ay
+            val t = (((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)).coerceIn(0f, 1f)
+            val ex = px - ax - vx * t; val ey = py - ay - vy * t
+            return sqrt(ex * ex + ey * ey) to t
+        }
         for (y in 0 until n) for (x in 0 until n) {
             val dx = (x - c) / c; val dy = (y - c) / c
             val d = sqrt(dx * dx + dy * dy)
@@ -224,6 +257,66 @@ internal object BrushStamps {
                 StampShape.RAIN -> {
                     val t = ((1f - dy) / 2f).coerceIn(0f, 1f)
                     ((.04f * t + .008f - kotlin.math.abs(dx)) * c).coerceIn(0f, 1f) * t
+                }
+                StampShape.HEART -> {
+                    // Two round lobes and a kite down to the point, its sides tangent to the lobes.
+                    val lobes = maxOf(.44f - sqrt((dx + .4f) * (dx + .4f) + (dy + .2f) * (dy + .2f)),
+                        .44f - sqrt((dx - .4f) * (dx - .4f) + (dy + .2f) * (dy + .2f)))
+                    fun edge(ax: Float, ay: Float, bx: Float, by: Float): Float {
+                        val nx = ay - by; val ny = bx - ax
+                        return ((dx - ax) * nx + (dy - ay) * ny) / sqrt(nx * nx + ny * ny)
+                    }
+                    val kite = minOf(minOf(edge(-.727f, .095f, 0f, -.25f), edge(0f, -.25f, .727f, .095f)),
+                        minOf(edge(.727f, .095f, 0f, .9f), edge(0f, .9f, -.727f, .095f)))
+                    (maxOf(lobes, kite) * c * .9f).coerceIn(0f, 1f)
+                }
+                StampShape.STAR -> {
+                    val a = kotlin.math.atan2(dx, -dy).let { if (it < 0) it + 2 * PI.toFloat() else it }
+                    val t = (a / (2 * PI.toFloat() / 5f)).let { it - floor(it) }
+                    val tri = kotlin.math.abs(t - .5f) * 2f
+                    val r = .4f + .55f * tri * tri
+                    ((r - d) * c * .55f).coerceIn(0f, 1f)
+                }
+                StampShape.FLOWER -> {
+                    val a = kotlin.math.atan2(dy, dx)
+                    val r = .42f + .5f * kotlin.math.abs(cos(a * 2.5f))
+                    val petal = ((r - d) * c * .5f).coerceIn(0f, 1f)
+                    if (d < .17f) petal * .45f else petal
+                }
+                StampShape.DIAMOND -> ((.95f - (kotlin.math.abs(dx) + kotlin.math.abs(dy) * 1.7f)) * c * .45f).coerceIn(0f, 1f)
+                StampShape.STRANDS -> {
+                    val ends = ((1f - kotlin.math.abs(dx)) * 5f).coerceIn(0f, 1f)
+                    var m = 0f
+                    for (h in strands) m = maxOf(m, ((h[1] - kotlin.math.abs(dy - h[0])) * c * 1.2f).coerceIn(0f, 1f) * h[2])
+                    m * ends
+                }
+                StampShape.FUR -> {
+                    var m = 0f
+                    for (f in tufts) {
+                        val (dist, t) = segment(dx, dy, f[0], f[1], f[2], f[3])
+                        val w = f[4] * (1f - t)
+                        m = maxOf(m, ((w - dist) * c * 1.1f).coerceIn(0f, 1f) * f[5])
+                    }
+                    m
+                }
+                StampShape.SCRATCH -> {
+                    var m = 0f
+                    for (sc in scratches) {
+                        val (dist, t) = segment(dx, dy, sc[0], sc[1], sc[2], sc[3])
+                        val taper = (1f - kotlin.math.abs(t - .5f) * 2f).coerceIn(0f, 1f)
+                        m = maxOf(m, ((sc[4] * (.3f + .7f * taper) - dist) * c * 1.4f).coerceIn(0f, 1f) * sc[5])
+                    }
+                    m * ((1f - d) * 8f).coerceIn(0f, 1f)
+                }
+                StampShape.SPLATTER -> {
+                    val a = kotlin.math.atan2(dy, dx)
+                    val rim = .34f + .14f * fbm(cos(a) * 2f + 5f, sin(a) * 2f + 5f, 201, 3)
+                    var m = ((rim - d) * c * .5f).coerceIn(0f, 1f)
+                    for (dr in drops) {
+                        val ex = dx - dr[0]; val ey = dy - dr[1]
+                        m = maxOf(m, ((dr[2] - sqrt(ex * ex + ey * ey)) * c * .6f).coerceIn(0f, 1f))
+                    }
+                    m
                 }
                 StampShape.BRISTLE -> {
                     var m = 0f

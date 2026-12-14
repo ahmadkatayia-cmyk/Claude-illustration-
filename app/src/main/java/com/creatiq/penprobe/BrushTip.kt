@@ -129,7 +129,38 @@ internal enum class BrushTip(val id: Int, val label: String, val spacing: Float,
     RAIN(70, "Rain", lib(LibraryBrush(StampShape.RAIN, 1.2f, minSize = .8f, flow = .6f, scatter = 1.5f, sizeJitter = .5f)),
         BrushSet.ELEMENTS),
     SNOW(71, "Snow", lib(LibraryBrush(StampShape.SOFT, 1.4f, minSize = .3f, flow = .95f, scatter = 1.6f, sizeJitter = .8f)),
-        BrushSet.ELEMENTS);
+        BrushSet.ELEMENTS),
+    // Decor
+    HEARTS(72, "Hearts", lib(LibraryBrush(StampShape.HEART, 1.3f, minSize = .6f, scatter = .7f, sizeJitter = .5f)), BrushSet.DECOR),
+    STAR_TRAIL(73, "Star Trail", lib(LibraryBrush(StampShape.STAR, 1.2f, minSize = .5f, scatter = .5f, sizeJitter = .6f,
+        angle = StampAngle.RANDOM)), BrushSet.DECOR),
+    POLKA_DOTS(74, "Polka Dots", lib(LibraryBrush(StampShape.HARD, 1.8f, minSize = .9f)), BrushSet.DECOR),
+    FLOWERS(75, "Flowers", lib(LibraryBrush(StampShape.FLOWER, 1.4f, minSize = .6f, scatter = .7f, sizeJitter = .5f,
+        angle = StampAngle.RANDOM)), BrushSet.DECOR),
+    DIAMOND_CHAIN(76, "Diamond Chain", lib(LibraryBrush(StampShape.DIAMOND, .85f, minSize = .8f, angle = StampAngle.FOLLOW)),
+        BrushSet.DECOR),
+    // Hair & Fur
+    FINE_HAIR(77, "Fine Hair", lib(LibraryBrush(StampShape.STRANDS, .03f, minSize = .3f, pressureGamma = 1.4f, flow = .9f,
+        angle = StampAngle.FOLLOW)), BrushSet.HAIR),
+    WAVY_HAIR(78, "Wavy Hair", lib(LibraryBrush(StampShape.STRANDS, .04f, minSize = .45f, flow = .85f, scatter = .06f,
+        sizeJitter = .1f, angle = StampAngle.FOLLOW)), BrushSet.HAIR),
+    HAIR_HIGHLIGHT(79, "Hair Highlight", lib(LibraryBrush(StampShape.STRANDS, .04f, minSize = .2f, flow = .45f, pressureFlow = .8f,
+        angle = StampAngle.FOLLOW)), BrushSet.HAIR),
+    FUR(80, "Fur", lib(LibraryBrush(StampShape.FUR, .25f, minSize = .6f, scatter = .2f, sizeJitter = .3f,
+        angle = StampAngle.FOLLOW, angleOffset = 90f)), BrushSet.HAIR),
+    SOFT_FUR(81, "Soft Fur", lib(LibraryBrush(StampShape.FUR, .3f, minSize = .7f, flow = .55f, scatter = .35f, sizeJitter = .4f,
+        angle = StampAngle.RANDOM)), BrushSet.HAIR),
+    // Grunge
+    RUST(82, "Rust", lib(LibraryBrush(StampShape.GRUNGE, .35f, minSize = .7f, flow = .75f, scatter = .4f, sizeJitter = .3f,
+        angle = StampAngle.RANDOM, grain = GrainKind.COARSE, grainScale = 1.5f)), BrushSet.GRUNGE),
+    SCRATCHES(83, "Scratches", lib(LibraryBrush(StampShape.SCRATCH, .6f, minSize = .7f, scatter = .6f, sizeJitter = .5f,
+        angle = StampAngle.RANDOM)), BrushSet.GRUNGE),
+    SPLATTER(84, "Splatter", lib(LibraryBrush(StampShape.SPLATTER, 1.2f, minSize = .6f, scatter = 1.2f, sizeJitter = .7f,
+        angle = StampAngle.RANDOM)), BrushSet.GRUNGE),
+    DIRT(85, "Dirt", lib(LibraryBrush(StampShape.SPECKLE, .4f, minSize = .7f, flow = .5f, scatter = .8f, sizeJitter = .6f,
+        angle = StampAngle.RANDOM, grain = GrainKind.COARSE)), BrushSet.GRUNGE),
+    WORN_EDGE(86, "Worn Edge", lib(LibraryBrush(StampShape.ROUGH, .15f, minSize = .5f, flow = .85f, angle = StampAngle.RANDOM,
+        grain = GrainKind.COARSE, grainScale = 1.5f)), BrushSet.GRUNGE);
 
     constructor(id: Int, label: String, pair: Pair<Float, LibraryBrush>, set: BrushSet) : this(id, label, pair.first, pair.second, set)
 
