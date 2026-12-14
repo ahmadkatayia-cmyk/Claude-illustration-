@@ -275,7 +275,7 @@ internal fun MainActivity.refreshClipChip() {
             elevation = dp(6).toFloat()
         }
         editorWorkspace.addView(pill, android.widget.FrameLayout.LayoutParams(-2, dp(34),
-            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(10) })
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(46) })
         clipChip = pill
     } else chip.visibility = android.view.View.VISIBLE
 }
@@ -322,7 +322,9 @@ internal fun MainActivity.showShapeChip(state: Int) {
         setPadding(dp(16), 0, dp(16), 0)
         elevation = dp(6).toFloat()
         editorWorkspace.addView(this, android.widget.FrameLayout.LayoutParams(-2, dp(34),
-            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(52) })
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(6) })
+        // Right of the middle; Continue filling sits left of it.
+        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.translationX = v.width / 2f + dp(5) }
         shapeChip = this
     }
     chip.visibility = android.view.View.VISIBLE
