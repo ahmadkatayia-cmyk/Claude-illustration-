@@ -257,11 +257,24 @@ private fun MainActivity.runLayerRenderCheck() {
                 val tips = layer.strokes.map { it.tip.name }.distinct().take(4)
                 if (tips.isNotEmpty()) append("\nBrush tips: ").append(tips.joinToString())
             }
+            // Creatiq GL: library-brush dabs drawn by Android (Skia) and by the C++ engine.
+            val dabs = if (!NativeEngine.enabled || layer.strokes.none { it.recipe.def(it.tip) != null }) "" else try {
+                NativeDabs.on = false
+                val t0 = clock()
+                val skia = renderLayerFull(layer, w, h)
+                val t1 = clock()
+                NativeDabs.on = true
+                val native = try { renderLayerFull(layer, w, h) } catch (e: Throwable) { skia.recycle(); throw e }
+                val t2 = clock()
+                val d = try { comparePixels(skia, native, rows) } finally { skia.recycle(); native.recycle() }
+                "\n\nLibrary brushes: Android ${t1 - t0} ms · C++ ${t2 - t1} ms\n" +
+                    (if (d.count == 0) "same pixels" else "${d.count} pixels differ · largest ${d.maxChannel}/255")
+            } finally { NativeDabs.on = true }
             val cores = Runtime.getRuntime().availableProcessors()
             "${layer.name} · ${w}×$h · ${layer.strokes.size} strokes · " +
                 "${layer.strokes.sumOf { it.points.size }} points" + (if (layer.image != null) " · picture" else "") +
                 "\n\nWhole (old): $oldMs ms\nBands (new): $newMs ms · $cores cores · bands of $rows rows\n\n" +
-                (if (all.count == 0) "Same pixels." else "Whole layer: " + describe(all)) + parts
+                (if (all.count == 0) "Same pixels." else "Whole layer: " + describe(all)) + parts + dabs
         } catch (e: OutOfMemoryError) { "Not enough memory for the check" }
         catch (e: Throwable) { "Check failed: ${e.javaClass.simpleName} ${e.message}" }
         runOnUiThread {

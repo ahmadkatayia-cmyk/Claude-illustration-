@@ -103,6 +103,19 @@ internal object BrushStamps {
 
     @Synchronized fun stamp(shape: StampShape): Bitmap = stamps.getOrPut(shape) { makeStamp(shape) }
     @Synchronized fun grain(kind: GrainKind): Bitmap? = if (kind == GrainKind.NONE) null else grains.getOrPut(kind) { makeGrain(kind) }
+    private val stampBytes = HashMap<StampShape, ByteArray>()
+    private val grainBytes = HashMap<GrainKind, ByteArray>()
+    /** The stamp's 128 × 128 alpha bytes (for the C++ dabs). */
+    @Synchronized fun stampAlpha(shape: StampShape): ByteArray = stampBytes.getOrPut(shape) {
+        ByteArray(SIZE * SIZE).also { stamp(shape).copyPixelsToBuffer(java.nio.ByteBuffer.wrap(it)) }
+    }
+    /** The grain tile's alpha bytes, or null for no grain. */
+    @Synchronized fun grainAlpha(kind: GrainKind): ByteArray? = if (kind == GrainKind.NONE) null else grainBytes.getOrPut(kind) {
+        val tile = grain(kind)!!
+        val px = IntArray(SIZE * SIZE)
+        tile.getPixels(px, 0, SIZE, 0, 0, SIZE, SIZE)
+        ByteArray(SIZE * SIZE) { (px[it] ushr 24).toByte() }
+    }
 
     private fun hash(x: Int, y: Int, seed: Int): Float {
         var h = x * 374761393 + y * 668265263 + seed * 1442695040
@@ -272,6 +285,29 @@ internal object BrushStamps {
  */
 internal fun drawLibraryDab(canvas: Canvas, paint: Paint, brush: LibraryBrush, x: Float, y: Float, radius: Float,
                             force: Float, docX: Float, docY: Float, direction: Float, matrix: Matrix) {
+    val p = DAB_SCRATCH.get()!!
+    if (!libraryDabPlacement(brush, x, y, radius, force, docX, docY, direction, paint.alpha, p, 0)) return
+    val oldAlpha = paint.alpha
+    paint.alpha = p[6].toInt()
+    matrix.reset()
+    matrix.postTranslate(-BrushStamps.SIZE / 2f, -BrushStamps.SIZE / 2f)
+    matrix.postScale(p[4], p[5])
+    matrix.postRotate(p[7])
+    matrix.postTranslate(p[0], p[1])
+    canvas.drawBitmap(BrushStamps.stamp(brush.shape), matrix, paint)
+    paint.alpha = oldAlpha
+}
+
+private val DAB_SCRATCH = ThreadLocal.withInitial { FloatArray(8) }
+
+/**
+ * Where and how one library dab lands: out[o..o+6] = center x, y, cos, sin of the turn, x and y scale
+ * of the 128-unit stamp, and alpha (0..255); out[o+7] is the turn in degrees (if the array has room).
+ * False when the dab is too small to draw. (docX, docY) seed the brush's randomness.
+ */
+internal fun libraryDabPlacement(brush: LibraryBrush, x: Float, y: Float, radius: Float, force: Float,
+                                 docX: Float, docY: Float, direction: Float, baseAlpha: Int,
+                                 out: FloatArray, o: Int): Boolean {
     val qx = (docX * 8).toInt(); val qy = (docY * 8).toInt()
     fun rnd(k: Int): Float {
         var h = qx * 374761393 + qy * 668265263 + k * 1442695040
@@ -279,8 +315,8 @@ internal fun drawLibraryDab(canvas: Canvas, paint: Paint, brush: LibraryBrush, x
         h = h xor (h ushr 16)
         return (h and 0xffff) / 65535f
     }
-    var r = radius * (1f - brush.sizeJitter * rnd(1))
-    if (r < .3f) return
+    val r = radius * (1f - brush.sizeJitter * rnd(1))
+    if (r < .3f) return false
     var cx = x; var cy = y
     if (brush.scatter > 0f) {
         val a = rnd(2) * 2 * PI.toFloat()
@@ -288,9 +324,6 @@ internal fun drawLibraryDab(canvas: Canvas, paint: Paint, brush: LibraryBrush, x
         cx += cos(a) * d; cy += sin(a) * d
     }
     val flow = brush.flow * (1f - brush.pressureFlow * (1f - force.coerceIn(0f, 1f)))
-    val oldAlpha = paint.alpha
-    paint.alpha = (oldAlpha * flow).toInt().coerceIn(1, 255)
-    val stamp = BrushStamps.stamp(brush.shape)
     val rotation = when (brush.angle) {
         StampAngle.NONE -> 0f
         StampAngle.FOLLOW -> Math.toDegrees(direction.toDouble()).toFloat() + brush.angleOffset
@@ -298,11 +331,11 @@ internal fun drawLibraryDab(canvas: Canvas, paint: Paint, brush: LibraryBrush, x
         StampAngle.RANDOM -> rnd(4) * 360f
     }
     val s = r * 2 / BrushStamps.SIZE
-    matrix.reset()
-    matrix.postTranslate(-BrushStamps.SIZE / 2f, -BrushStamps.SIZE / 2f)
-    matrix.postScale(s, s * brush.roundness)
-    matrix.postRotate(rotation)
-    matrix.postTranslate(cx, cy)
-    canvas.drawBitmap(stamp, matrix, paint)
-    paint.alpha = oldAlpha
+    val rad = Math.toRadians(rotation.toDouble())
+    out[o] = cx; out[o + 1] = cy
+    out[o + 2] = cos(rad).toFloat(); out[o + 3] = sin(rad).toFloat()
+    out[o + 4] = s; out[o + 5] = s * brush.roundness
+    out[o + 6] = (baseAlpha * flow).toInt().coerceIn(1, 255).toFloat()
+    if (out.size > o + 7) out[o + 7] = rotation
+    return true
 }

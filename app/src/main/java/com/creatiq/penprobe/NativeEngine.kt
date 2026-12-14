@@ -23,4 +23,9 @@ internal object NativeEngine {
                                            alphaLock: Boolean): Boolean
 
     @JvmStatic external fun autoRegion(px: IntArray, w: Int, h: Int, sx: Int, sy: Int, limit: Int, mask: ByteArray): Boolean
+
+    /** Library-brush dabs (7 floats each, see libraryDabPlacement) as coverage into an ALPHA_8 bitmap. */
+    @JvmStatic external fun libraryDabs(bitmap: android.graphics.Bitmap, w: Int, h: Int, ox: Int, oy: Int,
+                                        stamp: ByteArray, grain: ByteArray?, grainInv: Float,
+                                        dabs: FloatArray, count: Int): Boolean
 }

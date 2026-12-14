@@ -212,6 +212,8 @@ internal class StrokeInk {
         paint.alpha = 255
         val def = recipe.def(tip)
         boundDef = def
+        libraryScale = scale
+        boundErase = erase
         if (def != null) {
             // Library brushes: the stamp's alpha masks the color (or the grain, tinted by the color).
             boundTip = BrushTip.CLASSIC
@@ -265,6 +267,68 @@ internal class StrokeInk {
         }
     }
 
+    // ---- Library dabs in C++ (Creatiq GL): a segment's dabs become one coverage bitmap, drawn once. ----
+    private var dabBuffer: Bitmap? = null
+    private var dabList = FloatArray(7 * 64)
+    private val dabClip = android.graphics.Rect()
+    private val dabSrc = android.graphics.Rect()
+    private val dabDst = android.graphics.Rect()
+    private val dabPaint = Paint()
+    private var libraryScale = 1f
+    private var boundErase = false
+
+    /**
+     * Draws a library brush segment with the C++ engine. Dabs of one color laid source-over equal their
+     * combined coverage laid once, so the canvas (clip, layers, erase) treats it as before.
+     * False when it does not apply (no library brush, engine off, a turned or scaled canvas).
+     */
+    fun nativeSegment(c: Canvas, tip: BrushTip, startX: Float, startY: Float, dx: Float, dy: Float,
+                      r0: Float, dr: Float, a: Dot, b: Dot, steps: Int, direction: Float): Boolean {
+        if (!NativeDabs.active) return false
+        val def = boundDef ?: tip.def ?: return false
+        @Suppress("DEPRECATION")
+        if (!c.matrix.isIdentity) return false
+        if (dabList.size < steps * 7) dabList = FloatArray(steps * 7)
+        var count = 0
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (j in 1..steps) {
+            val t = j.toFloat() / steps
+            if (!libraryDabPlacement(def, startX + dx * t, startY + dy * t, r0 + dr * t, a.force + (b.force - a.force) * t,
+                    a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, direction, paint.alpha, dabList, count * 7)) continue
+            val o = count * 7
+            val reach = 64f * 1.4143f * maxOf(dabList[o + 4], dabList[o + 5])
+            minX = minOf(minX, dabList[o] - reach); maxX = maxOf(maxX, dabList[o] + reach)
+            minY = minOf(minY, dabList[o + 1] - reach); maxY = maxOf(maxY, dabList[o + 1] + reach)
+            count++
+        }
+        if (count == 0) return true
+        if (!c.getClipBounds(dabClip)) return true
+        val x0 = maxOf(dabClip.left, kotlin.math.floor(minX).toInt())
+        val y0 = maxOf(dabClip.top, kotlin.math.floor(minY).toInt())
+        val x1 = minOf(dabClip.right, kotlin.math.ceil(maxX).toInt() + 1)
+        val y1 = minOf(dabClip.bottom, kotlin.math.ceil(maxY).toInt() + 1)
+        if (x1 <= x0 || y1 <= y0) return true
+        val w = x1 - x0; val h = y1 - y0
+        var buffer = dabBuffer
+        if (buffer == null || buffer.width < w || buffer.height < h) {
+            buffer?.recycle()
+            buffer = runCatching {
+                Bitmap.createBitmap(maxOf(w, buffer?.width ?: 0), maxOf(h, buffer?.height ?: 0), Bitmap.Config.ALPHA_8)
+            }.getOrNull() ?: return false
+            dabBuffer = buffer
+        }
+        val erase = boundErase
+        val grain = if (erase) null else BrushStamps.grainAlpha(def.grain)
+        if (!NativeEngine.libraryDabs(buffer, w, h, x0, y0, BrushStamps.stampAlpha(def.shape), grain,
+                1f / (libraryScale * def.grainScale), dabList, count)) return false
+        dabPaint.color = paint.color or Color.BLACK
+        dabPaint.xfermode = paint.xfermode
+        dabSrc.set(0, 0, w, h)
+        dabDst.set(x0, y0, x1, y1)
+        c.drawBitmap(buffer, dabSrc, dabDst, dabPaint)
+        return true
+    }
+
     fun dab(canvas: Canvas, tip: BrushTip, x: Float, y: Float, radius: Float, force: Float,
             docX: Float = x, docY: Float = y, direction: Float = 0f) {
         (boundDef ?: tip.def)?.let { drawLibraryDab(canvas, paint, it, x, y, radius, force, docX, docY, direction, libraryMatrix); return }
@@ -301,10 +365,17 @@ internal fun paintSegment(c: Canvas, ink: StrokeInk, tip: BrushTip, scale: Float
     val steps = ceil(hypot(dx, dy) / maxOf(0.45f, minOf(r0, r0 + dr) * spacing))
         .toInt().coerceIn(1, 4096)
     val direction = if (recipe.def(tip) != null) kotlin.math.atan2(b.y - a.y, b.x - a.x) else 0f
+    if (ink.nativeSegment(c, tip, startX, startY, dx, dy, r0, dr, a, b, steps, direction)) return
     for (j in 1..steps) {
         val t = j.toFloat() / steps
         ink.dab(c, tip, startX + dx * t, startY + dy * t, r0 + dr * t, a.force + (b.force - a.force) * t,
             a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, direction)
     }
 
+}
+
+/** Library dabs through the C++ engine (Creatiq GL only); [on] lets the engine check compare both ways. */
+internal object NativeDabs {
+    @Volatile var on = true
+    val active get() = on && NativeEngine.enabled
 }

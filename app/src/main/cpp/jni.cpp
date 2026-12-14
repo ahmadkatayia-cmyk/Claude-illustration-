@@ -3,6 +3,8 @@
 #include <vector>
 #include "smudge.h"
 #include "fill.h"
+#include "dabs.h"
+#include <android/bitmap.h>
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_creatiq_penprobe_NativeEngine_replaySmudge(JNIEnv* env, jclass, jintArray pixels, jint w, jint h,
@@ -77,5 +79,30 @@ Java_com_creatiq_penprobe_NativeEngine_autoRegion(JNIEnv* env, jclass, jintArray
     creatiq::autoRegion(px, w, h, sx, sy, limit, m);
     env->ReleasePrimitiveArrayCritical(mask, m, 0);
     env->ReleasePrimitiveArrayCritical(pixels, px, JNI_ABORT);
+    return JNI_TRUE;
+}
+
+// Library-brush dabs into an ALPHA_8 bitmap (see dabs.h); the bitmap is drawn by the caller.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_creatiq_penprobe_NativeEngine_libraryDabs(JNIEnv* env, jclass, jobject bitmap, jint w, jint h, jint ox, jint oy,
+        jbyteArray stamp, jbyteArray grain, jfloat grainInv, jfloatArray dabs, jint count) {
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+    if (info.format != ANDROID_BITMAP_FORMAT_A_8 || (int)info.width < w || (int)info.height < h) return JNI_FALSE;
+    if (env->GetArrayLength(stamp) < 128 * 128 || (grain && env->GetArrayLength(grain) < 128 * 128)) return JNI_FALSE;
+    if (env->GetArrayLength(dabs) < count * 7) return JNI_FALSE;
+    std::vector<float> d((size_t)count * 7);
+    env->GetFloatArrayRegion(dabs, 0, count * 7, d.data());
+    std::vector<uint8_t> st(128 * 128), gr;
+    env->GetByteArrayRegion(stamp, 0, 128 * 128, reinterpret_cast<jbyte*>(st.data()));
+    if (grain) {
+        gr.resize(128 * 128);
+        env->GetByteArrayRegion(grain, 0, 128 * 128, reinterpret_cast<jbyte*>(gr.data()));
+    }
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return JNI_FALSE;
+    creatiq::libraryDabs(static_cast<uint8_t*>(pixels), (int)info.stride, w, h, ox, oy, st.data(),
+        grain ? gr.data() : nullptr, grainInv, d.data(), count);
+    AndroidBitmap_unlockPixels(env, bitmap);
     return JNI_TRUE;
 }
