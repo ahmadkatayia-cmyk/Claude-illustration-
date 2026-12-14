@@ -269,7 +269,7 @@ private fun MainActivity.runLayerRenderCheck() {
                 val d = try { comparePixels(skia, native, rows) } finally { skia.recycle(); native.recycle() }
                 "\n\nLibrary brushes: Android ${t1 - t0} ms · C++ ${t2 - t1} ms\n" +
                     (if (d.count == 0) "same pixels" else "${d.count} pixels differ · largest ${d.maxChannel}/255")
-            } finally { NativeDabs.on = true }
+            } finally { NativeDabs.on = false }
             val cores = Runtime.getRuntime().availableProcessors()
             val engine = if (!BuildConfig.NATIVE_ENGINE) "" else
                 "App ${BuildConfigInfo.version} · C++ " + (if (NativeEngine.enabled) "on" else "off (${NativeEngine.loadError})") + "\n"

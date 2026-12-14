@@ -374,8 +374,12 @@ internal fun paintSegment(c: Canvas, ink: StrokeInk, tip: BrushTip, scale: Float
 
 }
 
-/** Library dabs through the C++ engine (Creatiq GL only); [on] lets the engine check compare both ways. */
+/**
+ * Library dabs through the C++ engine (Creatiq GL only). Off: on the phone it was only 1.5× faster
+ * (276 → 179 ms) than Android's own drawing and changed 934k pixels (up to 225/255), so drawing
+ * stays with Android. The render check still turns it on to compare.
+ */
 internal object NativeDabs {
-    @Volatile var on = true
+    @Volatile var on = false
     val active get() = on && NativeEngine.enabled
 }

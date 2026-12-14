@@ -47,6 +47,11 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
   Tablet merge 10 layers: 12114 (0.86) → 8631 (bands) → 1076 ms (layers 879, png 167).
 - Next: if bands are identical and fast, use them for baking and export too.
 
+## GL: library dabs in C++ (0.95) — tried, turned off
+- Note 9, 3840×2160 layer, 7 library strokes, bands: Android 276 ms · C++ 179 ms; 934k pixels differ (max 225/255);
+  C++ also differed between whole and bands (26k px). Too little gain for the difference: off by default (0.95.2).
+- QuickShape with the S Pen was slow: unbuffered pen events redrew the shape per event; now once per frame (0.95.1).
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
