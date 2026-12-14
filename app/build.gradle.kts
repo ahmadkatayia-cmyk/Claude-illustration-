@@ -10,8 +10,8 @@ android {
         applicationId = "com.creatiq.gallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 193
-        versionName = "0.100.1"
+        versionCode = 194
+        versionName = "0.100.2"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     ndkVersion = "27.2.12479018"

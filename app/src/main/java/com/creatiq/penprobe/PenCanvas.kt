@@ -4286,18 +4286,41 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val started = SystemClock.uptimeMillis()
         mergeExecutor.execute {
             var raster: Bitmap? = null
+            var drawMs = 0L
+            var pngMs = 0L
             val image = try {
-                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                // Without folders, the merge path draws it: layers in row bands on all cores, baked
+                // layers read as pixels. Hidden layers are left out, and a hidden clipping base takes
+                // its clipped layers with it. Folders use the exporter's (slower, exact) drawing.
+                val prepared = if (layers.any { it.group != null }) null else buildList {
+                    var i = 0
+                    while (i < layers.size) {
+                        var j = i + 1
+                        while (j < layers.size && layers[j].clipped) j++
+                        if (layers[i].visible) {
+                            add(layers[i].copy(reference = false))
+                            for (k in i + 1 until j) if (layers[k].visible) add(layers[k].copy(reference = false))
+                        }
+                        i = j
+                    }
+                }
+                val bitmap = if (prepared != null) {
+                    if (prepared.isEmpty()) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    else renderMerged(prepared, docW, docH, w, h).bitmap
+                } else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    renderClippedProject(Sketch(docW, docH, layers), it, 1f, null, Color.TRANSPARENT)
+                }
+                drawMs = SystemClock.uptimeMillis() - started
                 try {
-                    // The exporter's drawing: exactly what the canvas shows, folders and hidden layers included.
-                    renderClippedProject(Sketch(docW, docH, layers), bitmap, 1f, null, Color.TRANSPARENT)
                     val px = IntArray(w * h)
                     bitmap.getPixels(px, 0, w, 0, 0, w, h)
                     if (rasterW > 0 && rasterH > 0) raster = runCatching {
                         if (rasterW == w && rasterH == h) bitmap.copy(Bitmap.Config.ARGB_8888, false)
                         else Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
                     }.getOrNull()
-                    if (px.all { it ushr 24 == 0 }) null else LayerImage.fromPixels(px, w, h)
+                    val t0 = SystemClock.uptimeMillis()
+                    (if (px.all { it ushr 24 == 0 }) null else LayerImage.fromPixels(px, w, h))
+                        .also { pngMs = SystemClock.uptimeMillis() - t0 }
                 } finally { bitmap.recycle() }
             } catch (_: OutOfMemoryError) { null } catch (_: ExportSizeException) { null }
             post {
@@ -4311,7 +4334,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     }
                 }
                 raster?.recycle()
-                done(if (ok) "New layer from the canvas · ${SystemClock.uptimeMillis() - started} ms"
+                done(if (ok) "New layer from the canvas · ${SystemClock.uptimeMillis() - started} ms (draw $drawMs · png $pngMs)"
                     else "Could not add the layer (layer or memory limit)")
             }
         }
