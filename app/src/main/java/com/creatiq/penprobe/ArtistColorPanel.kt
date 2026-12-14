@@ -30,7 +30,9 @@ internal class ArtistColorPanel(
     private val onClose: (ColorTab, ColorHarmony) -> Unit
 ) {
     private val picker = ColorPanelState(initial, tab, harmony)
-    private val dp: (Int) -> Int = { (context.resources.displayMetrics.density * it + .5f).toInt() }
+    /** Tablets get the whole panel 30% larger: wheel, swatches, tabs and text. */
+    private val scale = if (context.resources.configuration.smallestScreenWidthDp >= 600) 1.3f else 1f
+    private val dp: (Int) -> Int = { (context.resources.displayMetrics.density * scale * it + .5f).toInt() }
     private val body = column()
     private val contents = column()
     private val inner = column()
@@ -104,7 +106,7 @@ internal class ArtistColorPanel(
         }
         val close = button("×") { close() }.apply {
             contentDescription = "Close colors"
-            textSize = 23f
+            textSize = 23f * scale
             background = shape(Color.TRANSPARENT, Color.TRANSPARENT)
         }
         tabs.addView(close, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -310,12 +312,12 @@ internal class ArtistColorPanel(
     }
 
     private fun text(value: String, size: Float) = TextView(context).apply {
-        text = value; textSize = size; setTextColor(0xffeeeeef.toInt())
+        text = value; textSize = size * scale; setTextColor(0xffeeeeef.toInt())
     }
 
     private fun button(value: String, click: () -> Unit) = Button(context).apply {
         text = value
-        textSize = 14f
+        textSize = 14f * scale
         isAllCaps = false
         minWidth = 0
         minHeight = 0
