@@ -43,6 +43,8 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 - Bands: 2235 → 864 ms on one layer. Differences came from library-brush grain moving with the strip offset (stamp matrix
   also moves the shader); 0.88.1 keeps grain out of the offset → tablet check: Same pixels.
 - 0.88.1 on tablet: Undo after merge brings layers back gradually, no freeze. Merge still ~12.7 s (full-size replay of library dabs).
+- 0.89.0: bake by replay cost (painted area ≥ 6× canvas, library stamps ×2; active layer stays vector).
+  Tablet merge 10 layers: 12114 (0.86) → 8631 (bands) → 1076 ms (layers 879, png 167).
 - Next: if bands are identical and fast, use them for baking and export too.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
