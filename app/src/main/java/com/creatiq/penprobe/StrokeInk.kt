@@ -225,9 +225,13 @@ internal class StrokeInk {
                 // A stamp is drawn through its own matrix, which also moves the shader: the grain sits in
                 // stamp space. A strip's offset (left/top) must not enter it, or a stroke drawn in strips or
                 // bands gets a different grain than drawn whole (seen as 2 M changed pixels on the tablet).
-                val key = listOf(def.grain, def.grainScale, scale)
+                // Nor may the drawing scale: the grain lives in stamp space, so scaling it again made the
+                // specks finer on the screen raster (by the screen scale) than at full size. A stroke looked finer while
+                // drawn and coarser once filled, filtered, merged or exported (seen on a ColorDrop heart).
+                // At full size (scale 1) nothing changes, so saved and exported artwork looks the same.
+                val key = listOf(def.grain, def.grainScale)
                 if (key != libraryGrainKey) {
-                    libraryGrain = BrushStamps.grainShader(def.grain, def.grainScale, scale, 0f, 0f)
+                    libraryGrain = BrushStamps.grainShader(def.grain, def.grainScale, 1f, 0f, 0f)
                     libraryGrainKey = key
                 }
                 if (tint == null || filterColor != opaque) {
@@ -320,7 +324,7 @@ internal class StrokeInk {
         val erase = boundErase
         val grain = if (erase) null else BrushStamps.grainAlpha(def.grain)
         if (!NativeEngine.libraryDabs(buffer, w, h, x0, y0, BrushStamps.stampAlpha(def.shape), grain,
-                1f / (libraryScale * def.grainScale), dabList, count)) return false
+                1f / def.grainScale, dabList, count)) return false
         dabPaint.color = paint.color or Color.BLACK
         dabPaint.xfermode = paint.xfermode
         dabSrc.set(0, 0, w, h)
