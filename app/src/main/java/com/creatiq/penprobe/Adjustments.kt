@@ -513,11 +513,22 @@ internal fun noiseAt(x: Float, y: Float, type: Int, octaves: Int, seed: Int): Fl
 
 /** Noise blended over the colors (overlay), [mix] 0..1; [pxPerDoc] converts pixels to document units. */
 internal fun applyNoise(px: IntArray, w: Int, h: Int, pxPerDoc: Float, feature: Float, octaves: Int, type: Int,
-                        mix: Float, seed: Int, cancelled: () -> Boolean = { false }): Boolean {
+                        mix: Float, seed: Int, cancelled: () -> Boolean = { false },
+                        native: Boolean = NativeEngine.enabled): Boolean {
     val k = mix.coerceIn(0f, 1f)
     if (k <= 0f) return true
     val inv = 1f / (pxPerDoc * feature.coerceAtLeast(.5f))
     val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+    if (native) {
+        // Creatiq GL: the same math in C++ (identical pixels), in bands of rows on all cores.
+        val band = 16
+        parallelRows((h + band - 1) / band) { b0, b1 -> for (b in b0 until b1) {
+            if (stop.get()) return@parallelRows
+            if (cancelled()) { stop.set(true); return@parallelRows }
+            NativeEngine.noiseRows(px, w, b * band, minOf(h, (b + 1) * band), inv, type, octaves, k, seed)
+        } }
+        return !stop.get()
+    }
     parallelRows(h) { y0, y1 -> for (y in y0 until y1) {
         if (stop.get()) return@parallelRows
         if (y and 31 == 0 && cancelled()) { stop.set(true); return@parallelRows }

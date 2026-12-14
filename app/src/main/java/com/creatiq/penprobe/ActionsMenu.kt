@@ -369,6 +369,16 @@ private fun MainActivity.runEngineCheck() {
             val sameMask = ma.contentEquals(mb)
             if (!sameMask) allSame = false
             lines += "Automatic: Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (sameMask) "identical" else "differ"}"
+            // Noise filter, whole picture, all cores both ways.
+            for ((type, oct) in listOf(0 to 5, 2 to 7)) {
+                val na = art.copyOf(); val nb = art.copyOf()
+                t0 = clock(); applyNoise(na, w, h, 1f, 30f, oct, type, .7f, 11, native = false)
+                t1 = clock(); applyNoise(nb, w, h, 1f, 30f, oct, type, .7f, 11, native = true)
+                t2 = clock()
+                val same = na.contentEquals(nb)
+                if (!same) allSame = false
+                lines += "Noise ${if (type == 0) "Clouds" else "Ridges"} ($oct): Kotlin ${t1 - t0} ms · C++ ${t2 - t1} ms · ${if (same) "identical" else "differ"}"
+            }
             // Blur preview (the first OpenGL step): a screen-size copy, CPU (as today) vs GPU.
             val pw = 2048; val ph = 1152
             val preview = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888).also { bm ->

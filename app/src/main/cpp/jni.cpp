@@ -4,6 +4,7 @@
 #include "smudge.h"
 #include "fill.h"
 #include "dabs.h"
+#include "noise.h"
 #include <android/bitmap.h>
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -104,5 +105,18 @@ Java_com_creatiq_penprobe_NativeEngine_libraryDabs(JNIEnv* env, jclass, jobject 
     creatiq::libraryDabs(static_cast<uint8_t*>(pixels), (int)info.stride, w, h, ox, oy, st.data(),
         grain ? gr.data() : nullptr, grainInv, d.data(), count);
     AndroidBitmap_unlockPixels(env, bitmap);
+    return JNI_TRUE;
+}
+
+// Noise filter on rows [y0, y1) of the pixel array (see noise.h); several threads call it on
+// different rows at once.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_creatiq_penprobe_NativeEngine_noiseRows(JNIEnv* env, jclass, jintArray px, jint w, jint y0, jint y1,
+        jfloat inv, jint type, jint octaves, jfloat mix, jint seed) {
+    if (w <= 0 || y0 < 0 || y1 < y0 || (jlong)env->GetArrayLength(px) < (jlong)w * y1) return JNI_FALSE;
+    auto* p = static_cast<int32_t*>(env->GetPrimitiveArrayCritical(px, nullptr));
+    if (!p) return JNI_FALSE;
+    creatiq::noiseRows(p, w, y0, y1, inv, type, octaves, mix, seed);
+    env->ReleasePrimitiveArrayCritical(px, p, 0);
     return JNI_TRUE;
 }

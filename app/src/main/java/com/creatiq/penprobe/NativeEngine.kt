@@ -33,4 +33,7 @@ internal object NativeEngine {
     @JvmStatic external fun libraryDabs(bitmap: android.graphics.Bitmap, w: Int, h: Int, ox: Int, oy: Int,
                                         stamp: ByteArray, grain: ByteArray?, grainInv: Float,
                                         dabs: FloatArray, count: Int): Boolean
+    /** Noise filter on rows [y0, y1) in place, the same pixels as applyNoise in Kotlin. */
+    @JvmStatic external fun noiseRows(px: IntArray, w: Int, y0: Int, y1: Int, inv: Float, type: Int,
+                                      octaves: Int, mix: Float, seed: Int): Boolean
 }
