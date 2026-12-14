@@ -40,7 +40,9 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
   UI freeze watchdog + ANR main-thread stack in Last crash report; Actions → Layer render check (whole vs bands, pixels + ms).
 - ANR cause (from the trace): two-finger Undo → rebuild → layer rasters replayed on the UI thread (also a 3.1 s freeze in toGpuRaster).
   0.88.0: missing rasters after Undo/Redo load off the UI thread like project open.
-- Bands: 2235 → 864 ms on one layer, but 2216 pixels differed; 0.87.1 check reports size/place/source. Not resolved yet.
+- Bands: 2235 → 864 ms on one layer. Differences came from library-brush grain moving with the strip offset (stamp matrix
+  also moves the shader); 0.88.1 keeps grain out of the offset → tablet check: Same pixels.
+- 0.88.1 on tablet: Undo after merge brings layers back gradually, no freeze. Merge still ~12.7 s (full-size replay of library dabs).
 - Next: if bands are identical and fast, use them for baking and export too.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
