@@ -1,17 +1,17 @@
 plugins {
-    id("com.android.application") version "8.7.3"
+    id("com.android.application") version "8.9.1"
     id("org.jetbrains.kotlin.android") version "1.9.23"
 }
 android {
     namespace = "com.creatiq.penprobe"
-    compileSdk = 35
-    buildToolsVersion = "34.0.0"
+    compileSdk = 36
+    buildToolsVersion = "35.0.0"
     defaultConfig {
         applicationId = "com.creatiq.gallery"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 189
-        versionName = "0.98.2"
+        targetSdk = 36
+        versionCode = 190
+        versionName = "0.99.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     ndkVersion = "27.2.12479018"

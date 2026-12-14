@@ -492,6 +492,12 @@ class MainActivity : Activity() {
             }
         }
         setContentView(container)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                // At the gallery the app goes to the background, as Back did before.
+                if (!handleBack()) moveTaskToBack(true)
+            }
+        }
         preparedExport = savedInstanceState?.getString("pendingExportName")
             ?.takeIf { it.matches(Regex("creatiq-export-[A-Za-z0-9_-]+[.]tmp")) }
             ?.let { File(cacheDir, it) }
@@ -1034,10 +1040,27 @@ class MainActivity : Activity() {
         grid.isEnabled = !busy
     }
 
-    @Deprecated("Legacy back callback for this app's supported devices")
+    @Deprecated("Android 12 and older; newer versions use the back callback registered in onCreate")
     override fun onBackPressed() {
-        if (busy) return
-        if (fullScreen) { setFullScreen(false); return }
+        if (!handleBack()) super.onBackPressed()
+    }
+
+    /**
+     * Back: closes what is open, else leaves the artwork. False at the gallery (nothing left to close).
+     * From Android 13 on, back arrives through an OnBackInvokedCallback: apps targeting Android 16
+     * no longer get onBackPressed there.
+     */
+    private fun handleBack(): Boolean {
+        if (busy) return true
+        if (fullScreen) { setFullScreen(false); return true }
+        handleBackSteps()
+        return backHandled
+    }
+
+    private var backHandled = true
+
+    private fun handleBackSteps() {
+        backHandled = true
         colorPanel?.let { it.close(); return }
         textPanelClose?.let { it(false); return }
         if (closeLayerOptions()) return
@@ -1051,7 +1074,7 @@ class MainActivity : Activity() {
             refreshButtons()
             return
         }
-        if (!inGallery) saveAndReturnToGallery() else super.onBackPressed()
+        if (!inGallery) saveAndReturnToGallery() else backHandled = false
     }
 
     @Deprecated("One-shot system document picker")
