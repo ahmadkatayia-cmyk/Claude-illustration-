@@ -75,11 +75,8 @@ internal fun MainActivity.showTransformPanel() {
     // Quick tools: six equal cells, symbol above a short name.
     val tools = row().apply { setPadding(0, dp(6), 0, 0) }
     lateinit var snapButton: Button
-    fun tool(symbol: String, name: String, click: () -> Unit) = galleryButton("$symbol\n$name") { click() }.also {
-        it.textSize = 12f
-        it.setLineSpacing(0f, .9f)
-        it.setPadding(0, dp(4), 0, dp(4))
-        tools.addView(it, LinearLayout.LayoutParams(0, dp(54), 1f))
+    fun tool(symbol: String, name: String, click: () -> Unit) = toolCell(symbol, name, click).also {
+        tools.addView(it, LinearLayout.LayoutParams(0, dp(58), 1f))
     }
     fun report(done: Boolean, what: String) {
         status.text = when {
@@ -125,7 +122,7 @@ internal fun MainActivity.showTransformPanel() {
     val bottom = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
     bottom.addView(actions, LinearLayout.LayoutParams(-2, dp(44)).apply { bottomMargin = dp(8) })
     bottom.addView(panel, LinearLayout.LayoutParams(-1, -2))
-    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(panelWidth(), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
         leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
     })
     transformPanel = bottom

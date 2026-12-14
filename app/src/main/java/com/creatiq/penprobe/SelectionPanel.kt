@@ -41,12 +41,7 @@ internal fun MainActivity.showSelectionPanel() {
     val grid = column().apply { setPadding(0, dp(4), 0, 0) }
     fun gridRow() = row().also { grid.addView(it, LinearLayout.LayoutParams(-1, -2)) }
     fun cell(row: LinearLayout, symbol: String, name: String, click: () -> Unit) =
-        galleryButton("$symbol\n$name") { click() }.also {
-            it.textSize = 12f
-            it.setLineSpacing(0f, .9f)
-            it.setPadding(0, dp(3), 0, dp(3))
-            row.addView(it, LinearLayout.LayoutParams(0, dp(52), 1f))
-        }
+        toolCell(symbol, name, click).also { row.addView(it, LinearLayout.LayoutParams(0, dp(58), 1f)) }
     val first = gridRow()
     val second = gridRow()
     fun mode(target: SelectionMode) {
@@ -193,7 +188,7 @@ internal fun MainActivity.showSelectionPanel() {
     }
     val bottom = FrameLayout(this)
     bottom.addView(panel, FrameLayout.LayoutParams(-1, -2))
-    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(panelWidth(), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
         leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
     })
     selectionPanel = bottom
@@ -337,3 +332,20 @@ internal fun MainActivity.showShapeChip(state: Int) {
         else galleryShape(0xe6161a20.toInt(), 18, 0xff3d8bff.toInt())
     chip.setTextColor(if (state == 2) 0xff0d1116.toInt() else android.graphics.Color.WHITE)
 }
+
+/**
+ * A tool button of Selection and Transform: a large symbol over a short name. Off (nothing selected)
+ * it turns a clear dim grey, not just faint.
+ */
+internal fun MainActivity.toolCell(symbol: String, name: String, click: () -> Unit): Button =
+    galleryButton("") { click() }.also {
+        val text = android.text.SpannableString("$symbol\n$name")
+        text.setSpan(android.text.style.RelativeSizeSpan(1.6f), 0, symbol.length, 0)
+        it.text = text
+        it.textSize = 12f
+        it.setLineSpacing(0f, .95f)
+        it.setPadding(0, dp(3), 0, dp(3))
+        it.setTextColor(android.content.res.ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(0xff59626d.toInt(), 0xffededed.toInt())))
+    }
