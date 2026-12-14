@@ -29,7 +29,7 @@ internal fun bakeCandidate(state: LayerState, width: Float, height: Float, image
                 l.strokes.sumOf { it.points.size } >= BAKE_MIN_POINTS ||
                 // Few but wide strokes can still take seconds to replay at full size (merge, filters,
                 // export). The active layer stays vector for Edit Shape and quick edits.
-                (i != state.active && l.strokes.sumOf(::paintCost) >= BAKE_MIN_COVER * area))
+                (i != state.active && l.strokes.sumOf { paintCost(it).toDouble() } >= BAKE_MIN_COVER * area))
         }
         .maxByOrNull { i -> state.layers[i].strokes.sumOf { it.points.size + if (it.selection != null) 2_000 else 0 } }
 }
