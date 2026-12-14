@@ -1589,6 +1589,47 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             compositeKey = base
         }
         val unscale = 1f / backingScale
+        if (navigation) {
+            // While two fingers move the canvas nothing in it changes: the whole stack (paper, every
+            // chunk, the active layer and blend-mode layers) is flattened once into one GPU texture,
+            // and each frame draws that single picture. The tablet spent ~10 ms of GPU per frame
+            // drawing 49 layers one by one, more than a 120 Hz frame allows.
+            val w = base.bitmap.width
+            val h = base.bitmap.height
+            var nav = navigationNode as android.graphics.RenderNode?
+            if (nav == null || !nav.hasDisplayList() || navigationItems !== compositeItems || navigationAlpha != activeAlpha ||
+                nav.width != w || nav.height != h) {
+                if (nav == null) nav = android.graphics.RenderNode("creatiq-navigation").also { navigationNode = it }
+                nav.setPosition(0, 0, w, h)
+                nav.setUseCompositingLayer(true, null)
+                val c = nav.beginRecording(w, h)
+                try {
+                    c.scale(backingScale, backingScale)
+                    c.drawRect(documentBounds, paper)
+                    drawItems(c, activeAlpha, unscale)
+                } finally {
+                    nav.endRecording()
+                }
+                navigationItems = compositeItems
+                navigationAlpha = activeAlpha
+            }
+            val save = canvas.save()
+            canvas.scale(unscale, unscale)
+            canvas.drawRenderNode(nav)
+            canvas.restoreToCount(save)
+            return
+        }
+        (navigationNode as android.graphics.RenderNode?)?.let { if (it.hasDisplayList()) it.discardDisplayList() }
+        navigationItems = null
+        drawItems(canvas, activeAlpha, unscale)
+    }
+
+    private var navigationNode: Any? = null // RenderNode (API 29+)
+    private var navigationItems: List<Any>? = null
+    private var navigationAlpha = -1
+
+    @android.annotation.TargetApi(29)
+    private fun drawItems(canvas: Canvas, activeAlpha: Int, unscale: Float) {
         for (item in compositeItems) {
             if (item is StackGroup) drawGroups(canvas, listOf(item), activeAlpha)
             else {
