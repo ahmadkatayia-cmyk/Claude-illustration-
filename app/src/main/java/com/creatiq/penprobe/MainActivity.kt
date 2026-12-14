@@ -591,13 +591,21 @@ class MainActivity : Activity() {
         status.ellipsize = TextUtils.TruncateAt.END
         status.background = galleryShape(0xd7222222.toInt(), 10)
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        val hideNotice = Runnable { status.visibility = View.GONE }
+        // While a notice shows, the chips under the toolbar (Continue filling, Edit Shape, Selection on)
+        // step down below it, so neither covers the other.
+        fun moveChips() {
+            val drop = if (status.visibility == View.VISIBLE) (status.height + dp(6)).toFloat() else 0f
+            for (chip in listOf(fillChip, shapeChip, clipChip)) chip?.animate()?.translationY(drop)?.setDuration(150)?.start()
+        }
+        status.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> moveChips() }
+        val hideNotice = Runnable { status.visibility = View.GONE; moveChips() }
         status.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 status.removeCallbacks(hideNotice)
                 status.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
                 if (!s.isNullOrEmpty()) status.postDelayed(hideNotice, 2800L)
+                status.post { moveChips() }
             }
             override fun afterTextChanged(s: android.text.Editable?) = Unit
         })
