@@ -456,17 +456,20 @@ class MainActivity : Activity() {
                     it.setPadding(dp(6), 0, dp(6), 0)
                     if (color != 0xffededed.toInt()) it.setTextColor(ColorStateList(
                         arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(0xff6b6b6b.toInt(), color)))
-                    addView(it, LinearLayout.LayoutParams(0, dp(48), 1f))
+                    // Tablets: buttons keep a set width and sit together in the middle.
+                    addView(it, if (wideScreen) LinearLayout.LayoutParams(dp(108), dp(48))
+                        else LinearLayout.LayoutParams(0, dp(48), 1f))
                 }
             galleryRename = action("Rename") { selectedCards.values.singleOrNull()?.let { renameGalleryCard(it) } }
             galleryDuplicate = action("Duplicate") { mutateGalleryCards(selectedCards.values.toList(), delete = false) }
             galleryOperations = action("Export", 0xff54c7eb.toInt()) { chooseGalleryExport(selectedCards.values.toList()) }
             galleryDelete = action("Delete", 0xffff6b6b.toInt()) { confirmGalleryDelete(selectedCards.values.toList()) }
-            action("Done") { setGallerySelection(false) }
+            action("Done", 0xff4d9bff.toInt()) { setGallerySelection(false) }.apply { typeface = Typeface.DEFAULT_BOLD }
         }
         val footer = FrameLayout(this).apply { setPadding(dp(12), dp(4), dp(12), dp(12)) }
         footer.addView(galleryNormalBar, FrameLayout.LayoutParams(-2, dp(52), Gravity.END))
-        footer.addView(gallerySelectionBar, FrameLayout.LayoutParams(-1, dp(52)))
+        footer.addView(gallerySelectionBar, if (wideScreen)
+            FrameLayout.LayoutParams(-2, dp(52), Gravity.CENTER_HORIZONTAL) else FrameLayout.LayoutParams(-1, dp(52)))
         gallery.addView(footer)
         container.addView(gallery, FrameLayout.LayoutParams(-1, -1))
 
@@ -1113,4 +1116,10 @@ class MainActivity : Activity() {
     }
 
     internal fun dp(n: Int): Int = (n * resources.displayMetrics.density + 0.5f).toInt()
+
+    /** Tablets (smallest width ≥ 600 dp): panels float at a set width instead of spanning the screen. */
+    internal val wideScreen get() = resources.configuration.smallestScreenWidthDp >= 600
+
+    /** Width of a bottom panel: the whole width on phones, [tablet] dp (at most the screen) on tablets. */
+    internal fun panelWidth(tablet: Int = 560): Int = if (wideScreen) dp(tablet) else -1
 }

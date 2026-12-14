@@ -641,7 +641,8 @@ internal fun MainActivity.chooseAdjust(kind: AdjustKind) {
         topMargin = dp(8)
     })
     adjustTitle = title
-    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+    // Tablets: a floating card in the middle, not a bar across the whole screen.
+    editorWorkspace.addView(bottom, FrameLayout.LayoutParams(panelWidth(), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
         leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(10)
     })
     panel.post { if (panel.childCount == 0) panel.visibility = View.GONE }
