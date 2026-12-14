@@ -134,6 +134,8 @@ class MainActivity : Activity() {
     internal var onLayerThumbnailReady: ((LayerThumbnailKey, Bitmap?) -> Unit)? = null
     internal lateinit var selectionScroll: HorizontalScrollView
     internal lateinit var rail: LinearLayout
+    internal var fullScreen = false
+    internal var fullScreenExit: View? = null
     internal lateinit var sizeSlider: VerticalToolSlider
     internal lateinit var opacitySlider: VerticalToolSlider
     internal lateinit var railColor: EditorIcon
@@ -365,6 +367,8 @@ class MainActivity : Activity() {
         drawing.tapFeedback = { tap ->
             status.text = if (tap == CanvasTap.UNDO) "Undo · two-finger tap" else "Redo · three-finger tap"
         }
+        drawing.tapMissed = { why -> status.text = "Finger tap not taken: $why" }
+        drawing.toggleFullScreen = { setFullScreen(!fullScreen) }
         bindEditorLayout()
         container.addView(editor, FrameLayout.LayoutParams(-1, -1))
 
@@ -1009,6 +1013,7 @@ class MainActivity : Activity() {
     @Deprecated("Legacy back callback for this app's supported devices")
     override fun onBackPressed() {
         if (busy) return
+        if (fullScreen) { setFullScreen(false); return }
         colorPanel?.let { it.close(); return }
         textPanelClose?.let { it(false); return }
         if (closeLayerOptions()) return

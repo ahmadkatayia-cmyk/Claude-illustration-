@@ -768,8 +768,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private var lastReported = -1
     private var nextReport = 0L
     private val density = resources.displayMetrics.density
-    private val taps = FingerTaps(9f * density)
+    private val taps = FingerTaps(12f * density)
     var tapFeedback: (CanvasTap) -> Unit = {}
+    /** A chord of 3+ fingers did nothing: why (fingers moved, landed apart, system gesture…). */
+    var tapMissed: (String) -> Unit = {}
+    /** Four-finger tap. */
+    var toggleFullScreen: () -> Unit = {}
     var locked = false
     var historyChanged: () -> Unit = {}
     var bakeFinished: (layerName: String) -> Unit = {}
@@ -5562,6 +5566,8 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val changed = when (tap) {
             CanvasTap.UNDO -> history.undo()
             CanvasTap.REDO -> history.redo()
+            CanvasTap.FULL_SCREEN -> { toggleFullScreen(); false }
+            CanvasTap.FIT -> { viewport.fit(); invalidate(); false }
             null -> false
         }
         if (changed && tap != null) {
@@ -5574,6 +5580,10 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun trackTap(event: MotionEvent): CanvasTap? {
         val action = event.actionMasked
         val index = event.actionIndex
+        if (action == MotionEvent.ACTION_CANCEL) {
+            taps.cancel()
+            taps.missed?.let(tapMissed)
+        }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) {
             taps.reset(event.eventTime)
         }
@@ -5595,6 +5605,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
         return if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && isFinger(event, index)) {
             taps.release(event.getPointerId(index), event.eventTime, action == MotionEvent.ACTION_UP)
+                .also { if (it == null && action == MotionEvent.ACTION_UP) taps.missed?.let(tapMissed) }
         } else null
     }
 
