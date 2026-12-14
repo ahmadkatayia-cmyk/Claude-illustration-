@@ -220,9 +220,12 @@ internal class StrokeInk {
                 paint.shader = null
                 paint.colorFilter = null
             } else {
-                val key = listOf(def.grain, def.grainScale, scale, left, top)
+                // A stamp is drawn through its own matrix, which also moves the shader: the grain sits in
+                // stamp space. A strip's offset (left/top) must not enter it, or a stroke drawn in strips or
+                // bands gets a different grain than drawn whole (seen as 2 M changed pixels on the tablet).
+                val key = listOf(def.grain, def.grainScale, scale)
                 if (key != libraryGrainKey) {
-                    libraryGrain = BrushStamps.grainShader(def.grain, def.grainScale, scale, left, top)
+                    libraryGrain = BrushStamps.grainShader(def.grain, def.grainScale, scale, 0f, 0f)
                     libraryGrainKey = key
                 }
                 if (tint == null || filterColor != opaque) {
