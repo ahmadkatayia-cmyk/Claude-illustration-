@@ -4292,7 +4292,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 // Without folders, the merge path draws it: layers in row bands on all cores, baked
                 // layers read as pixels. Hidden layers are left out, and a hidden clipping base takes
                 // its clipped layers with it. Folders use the exporter's (slower, exact) drawing.
-                val prepared = if (layers.any { it.group != null }) null else buildList {
+                val prepared: List<SketchLayer>? = if (layers.any { it.group != null }) null else buildList<SketchLayer> {
                     var i = 0
                     while (i < layers.size) {
                         var j = i + 1
