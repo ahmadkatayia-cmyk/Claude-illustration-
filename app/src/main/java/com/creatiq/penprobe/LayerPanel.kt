@@ -160,6 +160,22 @@ internal fun MainActivity.showLayers() {
         elevation = dp(8).toFloat()
         setPadding(dp(10), dp(7), dp(10), dp(10))
     }
+    /**
+     * Where a layer menu opens: right next to the Layers panel when the screen has room beside it
+     * (tablets), else over the panel's left side at the screen edge (phones, where the panel is wide).
+     */
+    fun besidePanel(width: Int, height: Int): FrameLayout.LayoutParams {
+        val gap = dp(8)
+        return if (workspaceWidth - panelWidth - dp(4) - gap >= width + dp(4))
+            FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.RIGHT).apply {
+                topMargin = dp(4)
+                rightMargin = dp(4) + panelWidth + gap
+            }
+        else FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.LEFT).apply {
+            topMargin = dp(4)
+            leftMargin = dp(4)
+        }
+    }
     overlay.addView(body, FrameLayout.LayoutParams(panelWidth, -2, Gravity.TOP or Gravity.RIGHT).apply {
         topMargin = dp(4)
         rightMargin = dp(4)
@@ -618,10 +634,7 @@ internal fun MainActivity.showLayers() {
         }
         val popWidth = minOf(dp(250), (workspaceWidth * .7f).toInt()).coerceAtLeast(1)
         val popHeight = minOf(dp(520), (workspaceHeight - dp(16)).coerceAtLeast(1))
-        overlay.addView(popover, FrameLayout.LayoutParams(popWidth, popHeight, Gravity.TOP or Gravity.LEFT).apply {
-            topMargin = dp(4)
-            leftMargin = dp(4)
-        })
+        overlay.addView(popover, besidePanel(popWidth, popHeight))
         layerOptionsOverlay = popover
         list.post {
             val selected = rows[drawing.layerState.layer.blend] ?: return@post
@@ -655,10 +668,7 @@ internal fun MainActivity.showLayers() {
         }
         val sideWidth = minOf(dp(208), (workspaceWidth * .65f).toInt()).coerceAtLeast(1)
         val sideHeight = minOf(dp(43) * items.size + dp(10), (workspaceHeight - dp(16)).coerceAtLeast(1))
-        overlay.addView(sideMenu, FrameLayout.LayoutParams(sideWidth, sideHeight, Gravity.TOP or Gravity.LEFT).apply {
-            topMargin = dp(4)
-            leftMargin = dp(4)
-        })
+        overlay.addView(sideMenu, besidePanel(sideWidth, sideHeight))
         layerOptionsOverlay = sideMenu
     }
 
