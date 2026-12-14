@@ -70,6 +70,13 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
   lifting, so its redo always worked. Creatiq now counts a still, short 3/4-finger chord even when cancelled;
   600 ms, 350 ms landing. Tablet: redo and full screen work every time, fingers together.
 
+## Target API 36 (0.99.0)
+- AGP 8.9.1, Gradle 8.11.1 (CI), compileSdk/targetSdk 36, build-tools 35.0.0.
+- Back: on Android 16 an app targeting 36 gets no onBackPressed; back now goes through OnBackInvokedCallback
+  (Android 13+), onBackPressed kept for older. At the gallery the task moves to the background.
+- Edge-to-edge insets were already applied on Android 15+. Large screens: no orientation lock, nothing to change.
+- Android Studio on the laptop must support AGP 8.9 (Meerkat or newer).
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
