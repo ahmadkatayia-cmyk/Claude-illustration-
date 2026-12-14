@@ -343,7 +343,9 @@ internal fun colorBalance(px: IntArray, balance: FloatArray) {
 
 /** A gradient (stops: positions 0..1 with colors) as 256 colors from dark to light. */
 internal fun gradientTable(positions: FloatArray, colors: IntArray): IntArray {
-    val order = positions.indices.sortedBy { positions[it] }
+    val count = minOf(positions.size, colors.size)
+    if (count == 0) return IntArray(256) { 0xff000000.toInt() }
+    val order = (0 until count).sortedBy { positions[it] }
     return IntArray(256) { i ->
         val t = i / 255f
         val upper = order.firstOrNull { positions[it] >= t } ?: order.last()

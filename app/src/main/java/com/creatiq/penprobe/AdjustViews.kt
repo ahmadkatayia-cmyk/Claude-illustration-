@@ -413,8 +413,11 @@ internal class GradientBar(context: android.content.Context, private val changed
                 dragging = positions.indices.minByOrNull { kotlin.math.abs(positions[it] - x) }
                     ?.takeIf { kotlin.math.abs(positions[it] - x) * w < 22 * d } ?: -1
                 if (dragging < 0) {
+                    // The color at x comes from the gradient as it is, before the new stop exists:
+                    // adding the position first made the table read a color that was not there yet.
+                    val color = table()[(x * 255).toInt().coerceIn(0, 255)]
                     positions += x
-                    colors += table()[(x * 255).toInt().coerceIn(0, 255)]
+                    colors += color
                     dragging = positions.lastIndex
                     changed()
                 }
