@@ -37,7 +37,8 @@ private fun drawMergeLayer(layer: SketchLayer, w: Int, h: Int): Bitmap {
  * full-size bitmap. Layers are drawn whole, several at once on worker threads (as many as memory
  * allows), and blended in order as they finish; blending is split into row bands.
  */
-internal fun renderMerged(layers: List<SketchLayer>, docW: Float, docH: Float, w: Int, h: Int): MergedPixels {
+internal fun renderMerged(layers: List<SketchLayer>, docW: Float, docH: Float, w: Int, h: Int,
+                          progress: (done: Int, total: Int) -> Unit = { _, _ -> }): MergedPixels {
     val start = System.nanoTime()
     if (layers.any { l -> l.strokes.any(Stroke::readsOtherRows) }) {
         // A selection move needs the exporter's exact replay.
@@ -84,7 +85,7 @@ internal fun renderMerged(layers: List<SketchLayer>, docW: Float, docH: Float, w
                 // No base ink: its clipped layers show nothing.
                 for (k in 1..group.children.size) take(baseIndex + k)?.let { drop(it) }
                 null
-            } ?: continue
+            } ?: run { progress(index, layers.size); null } ?: continue
             for (k in 1..group.children.size) {
                 val c = group.children[k - 1]
                 val t = take(baseIndex + k) ?: continue
@@ -105,6 +106,7 @@ internal fun renderMerged(layers: List<SketchLayer>, docW: Float, docH: Float, w
                     Paint().apply { alpha = layerAlpha(group.base.opacity); applyBlend(group.base.blend) })
             }
             drop(b)
+            progress(index, layers.size)
         }
     } catch (e: Throwable) {
         out.recycle()

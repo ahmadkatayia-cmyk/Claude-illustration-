@@ -4306,7 +4306,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                 }
                 val bitmap = if (prepared != null) {
                     if (prepared.isEmpty()) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    else renderMerged(prepared, docW, docH, w, h).bitmap
+                    else renderMerged(prepared, docW, docH, w, h, ::postProgress).bitmap
                 } else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
                     renderClippedProject(Sketch(docW, docH, layers), it, 1f, null, Color.TRANSPARENT)
                 }
@@ -4338,6 +4338,17 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
                     else "Could not add the layer (layer or memory limit)")
             }
         }
+    }
+
+    /** Layers drawn so far while merging or copying the canvas (for a progress line). */
+    var mergeProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    private var lastProgressPost = 0L
+    /** Called on the merge thread: passes progress to the UI at most every 100 ms. */
+    private fun postProgress(done: Int, total: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (done < total && now - lastProgressPost < 100) return
+        lastProgressPost = now
+        post { if (merging) mergeProgress(done, total) }
     }
 
     var merging = false
@@ -4401,7 +4412,7 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
             var raster: Bitmap? = null
             var rasterStart = 0L
             val image = try {
-                val merged = renderMerged(render, docW, docH, w, h)
+                val merged = renderMerged(render, docW, docH, w, h, ::postProgress)
                 val bitmap = merged.bitmap
                 try {
                     val t0 = SystemClock.uptimeMillis()

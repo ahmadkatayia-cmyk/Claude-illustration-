@@ -370,6 +370,9 @@ class MainActivity : Activity() {
             status.text = if (tap == CanvasTap.UNDO) "Undo · two-finger tap" else "Redo · three-finger tap"
         }
         drawing.tapMissed = { why -> status.text = "Finger tap not taken: $why" }
+        drawing.mergeProgress = { done, total ->
+            status.text = if (done >= total) "Saving the layer…" else "Drawing layers… $done / $total"
+        }
         // Creatiq GL: how smooth panning and zooming are, measured frame by frame.
         if (BuildConfig.NATIVE_ENGINE) {
             val meter = FrameMeter(window, { drawing.navigating }, { drawing.layerState.layers.size }) { text ->
