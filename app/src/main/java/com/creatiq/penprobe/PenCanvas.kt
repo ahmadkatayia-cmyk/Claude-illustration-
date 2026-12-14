@@ -5414,6 +5414,12 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
 
     private fun finishStroke() {
         removeCallbacks(quickShapeHold)
+        // A shape redraw still waiting for the next frame: draw it now, with the last pen position.
+        if (shapeRenderQueued) {
+            removeCallbacks(shapeRender)
+            shapeRenderQueued = false
+            if (shapeLocked) renderShape()
+        }
         try { finishStrokeInner() } finally { resetShape() }
     }
 
@@ -5891,7 +5897,18 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         val vy = y - shapePivotY
         shapeScale = (hypot(vx, vy) / grab).coerceIn(.05f, 20f)
         shapeTurn = kotlin.math.atan2(vy, vx) - kotlin.math.atan2(gy, gx)
-        renderShape()
+        // The S Pen sends unbuffered events (several per frame): redraw the shape once per frame,
+        // with the latest scale and turn, instead of once per event.
+        if (!shapeRenderQueued) {
+            shapeRenderQueued = true
+            postOnAnimation(shapeRender)
+        }
+    }
+
+    private var shapeRenderQueued = false
+    private val shapeRender = Runnable {
+        shapeRenderQueued = false
+        if (shapeLocked) renderShape()
     }
 
     /** Draw the snapped shape as it stands (scale, turn, perfect form) and make it the pending stroke. */

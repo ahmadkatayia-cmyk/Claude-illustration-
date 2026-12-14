@@ -271,7 +271,9 @@ private fun MainActivity.runLayerRenderCheck() {
                     (if (d.count == 0) "same pixels" else "${d.count} pixels differ · largest ${d.maxChannel}/255")
             } finally { NativeDabs.on = true }
             val cores = Runtime.getRuntime().availableProcessors()
-            "${layer.name} · ${w}×$h · ${layer.strokes.size} strokes · " +
+            val engine = if (!BuildConfig.NATIVE_ENGINE) "" else
+                "App ${BuildConfigInfo.version} · C++ " + (if (NativeEngine.enabled) "on" else "off (${NativeEngine.loadError})") + "\n"
+            engine + "${layer.name} · ${w}×$h · ${layer.strokes.size} strokes · " +
                 "${layer.strokes.sumOf { it.points.size }} points" + (if (layer.image != null) " · picture" else "") +
                 "\n\nWhole (old): $oldMs ms\nBands (new): $newMs ms · $cores cores · bands of $rows rows\n\n" +
                 (if (all.count == 0) "Same pixels." else "Whole layer: " + describe(all)) + parts + dabs

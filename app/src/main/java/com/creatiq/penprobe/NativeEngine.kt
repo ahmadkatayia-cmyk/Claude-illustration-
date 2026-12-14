@@ -5,8 +5,13 @@ package com.creatiq.penprobe
  * stable app) turns it on; each native step gives the same pixels as the Kotlin code it replaces.
  */
 internal object NativeEngine {
+    /** Why the C++ library did not load (null when it did, or in builds without it). */
+    @Volatile var loadError: String? = null
+        private set
+
     val enabled: Boolean by lazy {
-        BuildConfig.NATIVE_ENGINE && runCatching { System.loadLibrary("creatiq"); true }.getOrDefault(false)
+        BuildConfig.NATIVE_ENGINE && runCatching { System.loadLibrary("creatiq"); true }
+            .getOrElse { loadError = "${it.javaClass.simpleName}: ${it.message}"; false }
     }
 
     /** Smudge replay on unpremultiplied pixels in place; false if the inputs were refused. */
