@@ -4219,6 +4219,52 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         }
     }
 
+    /**
+     * [photo] as a new picture layer above the active one: fitted inside the canvas (never enlarged)
+     * and centred, for reference or tracing. The caller then opens Transform on it.
+     */
+    fun addPhotoLayer(photo: Bitmap, name: String, done: (Boolean, String) -> Unit) {
+        if (merging || smudgePending > 0 || adjust != null || docWidth == 0f) { photo.recycle(); return done(false, "Busy, try again in a moment") }
+        finishStroke()
+        if (history.state.layers.size >= history.layerLimit) { photo.recycle(); return done(false, "Layer limit reached") }
+        val w = docWidth.toInt()
+        val h = docHeight.toInt()
+        val rasterW = current?.bitmap?.width ?: 0
+        val rasterH = current?.bitmap?.height ?: 0
+        merging = true
+        mergeExecutor.execute {
+            var raster: Bitmap? = null
+            val image = try {
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    val k = minOf(1f, w / photo.width.toFloat(), h / photo.height.toFloat())
+                    val dw = photo.width * k
+                    val dh = photo.height * k
+                    val left = (w - dw) / 2f
+                    val top = (h - dh) / 2f
+                    Canvas(bitmap).drawBitmap(photo, null, RectF(left, top, left + dw, top + dh),
+                        Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                    val px = IntArray(w * h)
+                    bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                    if (rasterW > 0 && rasterH > 0) raster = runCatching {
+                        Bitmap.createScaledBitmap(bitmap, rasterW, rasterH, true)
+                    }.getOrNull()
+                    LayerImage.fromPixels(px, w, h)
+                } finally { bitmap.recycle(); photo.recycle() }
+            } catch (_: OutOfMemoryError) { null }
+            post {
+                merging = false
+                if (image == null) { raster?.recycle(); return@post done(false, "Not enough memory for the photo") }
+                val strokes = emptyList<Stroke>()
+                val ok = historyStep {
+                    history.addPictureLayer(name, image).also { added -> if (added) raster?.let { seedFillRaster(strokes, image, it) } }
+                }
+                raster?.recycle()
+                done(ok, if (ok) "Photo added as a new layer" else "Could not add the photo (layer or memory limit)")
+            }
+        }
+    }
+
     var merging = false
         private set
     private val mergeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()

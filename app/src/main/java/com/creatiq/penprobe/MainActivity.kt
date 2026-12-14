@@ -85,6 +85,7 @@ internal const val SAVE_EXPORT = 18
 internal const val PICK_BRUSH_FILE = 19
 internal const val CREATE_BRUSH_FILE = 20
 internal const val PICK_PHOTO = 21
+internal const val INSERT_PHOTO = 23
 internal enum class ExportKind(val mime: String, val extension: String) {
     PNG("image/png", "png"),
     PROJECT("application/octet-stream", "creatiq"),
@@ -771,7 +772,11 @@ class MainActivity : Activity() {
                 }
                 drawing.canMoveSelection -> showTransformPanel()
                 drawing.selecting -> status.text = "Select an area first, then tap Transform"
-                drawing.selectLayerContent() -> showTransformPanel()
+                drawing.selectLayerContent() -> {
+                    showTransformPanel()
+                    // Transform did not open (too large): don't leave a selection behind it.
+                    if (transformPanel == null) { drawing.cancelSelection(); refreshButtons() }
+                }
                 else -> status.text = "This layer is empty: nothing to transform"
             }
             EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
@@ -1086,6 +1091,10 @@ class MainActivity : Activity() {
         }
         if (requestCode == SAVE_EXPORT) {
             finishExport(resultCode, data)
+            return
+        }
+        if (requestCode == INSERT_PHOTO) {
+            if (resultCode == RESULT_OK) data?.data?.let { if (!busy) insertPhotoLayer(it) }
             return
         }
         if (requestCode == PICK_PHOTO) {

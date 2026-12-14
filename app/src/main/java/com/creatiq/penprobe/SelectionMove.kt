@@ -9,8 +9,8 @@ import kotlin.math.roundToInt
 internal const val MAX_LASSO_POINTS = 1536
 internal const val MAX_SELECTION_PARTS = 16
 internal const val MAX_SELECTION_PATH_POINTS = 4096
-/** Up to a 4K canvas (3840 × 2160) can be transformed in one piece. */
-internal const val MAX_TRANSFORM_PIXELS = 8_388_608L
+/** Up to 4096 × 4096 (a 4K or a 2550 × 3300 canvas whole) can be transformed in one piece. */
+internal const val MAX_TRANSFORM_PIXELS = 16_777_216L
 /** Per-axis scale reachable with Freeform and edge handles (with the uniform factor). */
 internal const val MIN_AXIS_SCALE = 0.05f
 internal const val MAX_AXIS_SCALE = 8f

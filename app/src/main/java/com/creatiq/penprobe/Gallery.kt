@@ -691,3 +691,38 @@ internal fun MainActivity.importProject(uri: Uri) {
     }
 }
 
+/** Actions → Insert photo: pick an image for the open artwork. */
+internal fun MainActivity.pickPhotoLayer() {
+    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+    try { startActivityForResult(picker, INSERT_PHOTO) }
+    catch (_: android.content.ActivityNotFoundException) { status.text = "No file picker is available" }
+}
+
+/** The picked photo becomes a new layer, then Transform opens on it to place and size it. */
+internal fun MainActivity.insertPhotoLayer(uri: Uri) {
+    if (busy || inGallery) return
+    status.text = "Adding photo…"
+    io.execute {
+        val photo = runCatching { decodeGalleryPhoto(uri) }
+        val name = galleryFileName(uri)?.substringBeforeLast('.')?.let(::cleanGalleryName) ?: "Photo"
+        runOnUiThread {
+            if (isDestroyed) { photo.getOrNull()?.recycle(); return@runOnUiThread }
+            val bitmap = photo.getOrNull() ?: run {
+                status.text = when (photo.exceptionOrNull()) {
+                    is MainActivity.PhotoSizeException, is OutOfMemoryError -> "Photo is too large. Try an image under 12 megapixels."
+                    else -> "Could not read this photo."
+                }
+                return@runOnUiThread
+            }
+            drawing.addPhotoLayer(bitmap, name) { ok, message ->
+                status.text = message
+                refreshButtons()
+                if (ok && drawing.selectLayerContent()) {
+                    showTransformPanel()
+                    if (transformPanel == null) drawing.cancelSelection()
+                    refreshButtons()
+                }
+            }
+        }
+    }
+}
