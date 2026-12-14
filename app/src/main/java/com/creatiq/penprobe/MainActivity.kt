@@ -236,7 +236,8 @@ class MainActivity : Activity() {
         val container = FrameLayout(this).apply { setBackgroundColor(0xff17191e.toInt()) }
         editor = column()
         status = label("Creatiq • Draw with S Pen").apply {
-            setSingleLine(true)
+            // Up to two lines, so long readings (timings, frame meter) are not cut off.
+            maxLines = 2
             layoutParams = LinearLayout.LayoutParams(-1, -2)
             setPadding(dp(12), dp(7), dp(12), dp(2))
         }
