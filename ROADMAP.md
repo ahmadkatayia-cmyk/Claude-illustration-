@@ -65,6 +65,11 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
   all cores; encoding later would block the UI thread at the Undo memory checks (image.bytes in ~10 places): not done.
   The user finds filters fast (compares them favourably with ibisPaint X).
 
+## Finger chords on Xiaomi (0.98.2)
+- HyperOS cancels close-together 3/4-finger touches (ACTION_CANCEL). CanvasLab (Compose) treats a cancel as fingers
+  lifting, so its redo always worked. Creatiq now counts a still, short 3/4-finger chord even when cancelled;
+  600 ms, 350 ms landing. Tablet: redo and full screen work every time, fingers together.
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
