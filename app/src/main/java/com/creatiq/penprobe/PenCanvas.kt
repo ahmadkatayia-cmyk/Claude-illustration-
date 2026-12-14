@@ -5559,8 +5559,14 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
     private fun pairAngle(ax: Float, ay: Float, bx: Float, by: Float): Float =
         Math.toDegrees(atan2((by - ay).toDouble(), (bx - ax).toDouble())).toFloat()
 
+    /** Two fingers are moving the canvas (for the frame meter of the GL build). */
+    val navigating get() = navigation
+    /** A pan / zoom / turn just ended (moved, not a tap). */
+    var navigationEnded: () -> Unit = {}
+
     private fun stopNavigation(): Boolean {
         val wasNavigating = navigation
+        if (wasNavigating && taps.moved) navigationEnded()
         navigation = false
         firstFinger = -1
         secondFinger = -1

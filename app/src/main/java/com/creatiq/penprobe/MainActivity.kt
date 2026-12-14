@@ -368,6 +368,14 @@ class MainActivity : Activity() {
             status.text = if (tap == CanvasTap.UNDO) "Undo · two-finger tap" else "Redo · three-finger tap"
         }
         drawing.tapMissed = { why -> status.text = "Finger tap not taken: $why" }
+        // Creatiq GL: how smooth panning and zooming are, measured frame by frame.
+        if (BuildConfig.NATIVE_ENGINE) {
+            val meter = FrameMeter(window, { drawing.navigating }, { drawing.layerState.layers.size }) { text ->
+                runOnUiThread { status.text = text }
+            }
+            meter.start()
+            drawing.navigationEnded = { meter.gestureEnded() }
+        }
         drawing.toggleFullScreen = { setFullScreen(!fullScreen) }
         bindEditorLayout()
         container.addView(editor, FrameLayout.LayoutParams(-1, -1))
