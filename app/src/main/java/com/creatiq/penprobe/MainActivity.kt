@@ -735,7 +735,9 @@ class MainActivity : Activity() {
         if (action != EditorTool.COLOR && action != EditorTool.SIZE_OPACITY) drawing.exitFillMode()
         if (action != EditorTool.ADJUSTMENTS && action != EditorTool.SIZE_OPACITY && adjustDock != null) closeAdjustDock(apply = true)
         if (action != EditorTool.LAYERS) closeLayersPanel()
-        if (action != EditorTool.BRUSH) closeBrushLibrary()
+        // Brush, Eraser and Smudge toggle their own library (a second tap on the active one closes it);
+        // closing it here first made Eraser and Smudge open it again at once.
+        if (action != EditorTool.BRUSH && action != EditorTool.ERASER && action != EditorTool.SMUDGE) closeBrushLibrary()
         if (action != EditorTool.COLOR) colorPanel?.close()
         drawing.finishShapeEdit()
         // Another tool while writing: the text is added as it is (Cancel is the ✕).
@@ -760,10 +762,11 @@ class MainActivity : Activity() {
             // Brush, Smudge and Eraser: the first tap picks the tool (with its own brush), a second tap opens the library.
             EditorTool.BRUSH -> when {
                 drawing.maskShade != null && !drawing.smudging && !drawing.erasing -> leaveEditorMask()
-                drawing.smudging || drawing.erasing || fromSelection -> switchBrushTool(BrushTool.PAINT)
+                drawing.smudging || drawing.erasing || fromSelection -> { closeBrushLibrary(); switchBrushTool(BrushTool.PAINT) }
                 else -> selectBrushTip()
             }
-            EditorTool.ERASER -> if (drawing.erasing && !fromSelection) selectBrushTip() else switchBrushTool(BrushTool.ERASE)
+            EditorTool.ERASER -> if (drawing.erasing && !fromSelection) selectBrushTip()
+                else { closeBrushLibrary(); switchBrushTool(BrushTool.ERASE) }
             EditorTool.SELECTION -> if (drawing.selecting) finishSelection() else beginSelection()
             // Tap Transform again to apply. With nothing selected it takes the whole layer's artwork.
             EditorTool.TRANSFORM -> when {
@@ -784,7 +787,8 @@ class MainActivity : Activity() {
             }
             EditorTool.ADJUSTMENTS -> if (adjustDock != null) closeAdjustDock(apply = true) else showAdjustDock()
             // Size and opacity (= strength) come from the sliders.
-            EditorTool.SMUDGE -> if (drawing.smudging && !fromSelection) selectBrushTip() else switchBrushTool(BrushTool.SMUDGE)
+            EditorTool.SMUDGE -> if (drawing.smudging && !fromSelection) selectBrushTip()
+                else { closeBrushLibrary(); switchBrushTool(BrushTool.SMUDGE) }
         }
     }
 
