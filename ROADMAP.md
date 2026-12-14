@@ -57,6 +57,11 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 - 0.97.0 flattens the whole stack into one GPU texture while two fingers move the canvas:
   frame avg 9.0–9.9 ms, worst 14.4–14.7, GPU avg 5.5–6.3 ms, 9–18% slow. Phone (60 Hz, 36 layers): 0 slow.
 
+## GL: Noise in C++ (0.98) — tablet, 4K
+- Engine check: Clouds (5) Kotlin 600 → C++ 39 ms, Ridges (7) 749 → 54 ms, identical pixels.
+- Noise Apply 1290 ms = layer 914 + effect 194 + png 164: the wait is drawing the active layer at full size.
+  0.98.1 draws it in the background as soon as an adjustment opens, so Apply finds it ready.
+
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
 | Version | Select (jump) | Hide | Show | Open (UI blocked) |
