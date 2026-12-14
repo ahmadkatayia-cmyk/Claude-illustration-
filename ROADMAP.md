@@ -38,7 +38,10 @@ Status: ✅ done · 🟡 in progress · ⬜ not started
 - The close was an ANR (input timed out 5 s), not low memory (509 MB).
 - 0.87.0: full-size layer render in row bands on all cores (adjust Apply, merge); merge keeps 2 layers in flight instead of 5;
   UI freeze watchdog + ANR main-thread stack in Last crash report; Actions → Layer render check (whole vs bands, pixels + ms).
-- Next: read the freeze stack to fix the ANR; if bands are identical and fast, use them for baking and export too.
+- ANR cause (from the trace): two-finger Undo → rebuild → layer rasters replayed on the UI thread (also a 3.1 s freeze in toGpuRaster).
+  0.88.0: missing rasters after Undo/Redo load off the UI thread like project open.
+- Bands: 2235 → 864 ms on one layer, but 2216 pixels differed; 0.87.1 check reports size/place/source. Not resolved yet.
+- Next: if bands are identical and fast, use them for baking and export too.
 
 ## Benchmarks on Note 9 (4K, 16 layers, median ms)
 
