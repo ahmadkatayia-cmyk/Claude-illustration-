@@ -69,10 +69,18 @@ internal class ProjectStore(private val files: File) {
         if (preview(id).isFile && preview(id).lastModified() >= modified(id)) runCatching {
             savePreview(copy) { output -> preview(id).inputStream().buffered().use { it.copyTo(output) } }
         }
+        runCatching { if (timelapseDir(id).isDirectory) timelapseDir(id).copyRecursively(timelapseDir(copy)) }
         return copy
     }
 
+    /** The artwork's timelapse segments live here. */
+    fun timelapseDir(id: String): File {
+        require(valid.matches(id))
+        return File(directory, "$id.timelapse")
+    }
+
     fun delete(id: String) {
+        runCatching { timelapseDir(id).deleteRecursively() }
         Files.delete(project(id).toPath())
         preview(id).delete()
         nameFile(id).delete()

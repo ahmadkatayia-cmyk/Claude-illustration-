@@ -88,6 +88,7 @@ internal fun MainActivity.showGallery(requestedPage: Int, keepSelection: Boolean
     if (!keepSelection) setGallerySelection(false)
     drawing.completeCurrentStroke()
     if (fullScreen) setFullScreen(false)
+    endTimelapse()
     inGallery = true
     editor.visibility = View.INVISIBLE
     gallery.visibility = View.VISIBLE

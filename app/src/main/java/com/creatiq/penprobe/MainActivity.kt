@@ -86,6 +86,7 @@ internal const val PICK_BRUSH_FILE = 19
 internal const val CREATE_BRUSH_FILE = 20
 internal const val PICK_PHOTO = 21
 internal const val INSERT_PHOTO = 23
+internal const val TIMELAPSE_EXPORT = 24
 internal enum class ExportKind(val mime: String, val extension: String) {
     PNG("image/png", "png"),
     PROJECT("application/octet-stream", "creatiq"),
@@ -136,6 +137,9 @@ class MainActivity : Activity() {
     internal lateinit var selectionScroll: HorizontalScrollView
     internal lateinit var rail: LinearLayout
     internal var fullScreen = false
+    /** TimelapseRecorder (Android 10+), kept as Any so older Android never loads the class. */
+    internal var timelapseRecorder: Any? = null
+    internal var pendingTimelapseExport: String? = null
     internal var fullScreenExit: View? = null
     internal lateinit var sizeSlider: VerticalToolSlider
     internal lateinit var opacitySlider: VerticalToolSlider
@@ -365,6 +369,7 @@ class MainActivity : Activity() {
             editGeneration++
             scheduleAutosave()
             refreshButtons()
+            recordTimelapseFrame()
         }
         drawing.tapFeedback = { tap ->
             status.text = if (tap == CanvasTap.UNDO) "Undo · two-finger tap" else "Redo · three-finger tap"
@@ -946,6 +951,7 @@ class MainActivity : Activity() {
     internal class PhotoSizeException : IllegalArgumentException()
 
     internal fun showEditor(message: String?) {
+        timelapseNewArtwork()
         resetLayerThumbnails()
         hasEditor = true
         inGallery = false
@@ -1100,6 +1106,11 @@ class MainActivity : Activity() {
             finishExport(resultCode, data)
             return
         }
+        if (requestCode == TIMELAPSE_EXPORT) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) writeTimelapse(uri) else pendingTimelapseExport = null
+            return
+        }
         if (requestCode == INSERT_PHOTO) {
             if (resultCode == RESULT_OK) data?.data?.let { if (!busy) insertPhotoLayer(it) }
             return
@@ -1114,6 +1125,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        if (::drawing.isInitialized) endTimelapse()
         // Leaving the app (home, app switcher, screen off): keep the open drawing safe in the gallery.
         if (::drawing.isInitialized && !inGallery && dirty && !busy && benchmark == null &&
             !drawing.selectionGestureInProgress && !drawing.selecting) saveSketch(quiet = true)

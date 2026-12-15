@@ -119,6 +119,7 @@ internal fun MainActivity.runAutosave() {
     val id = activeProject ?: store.newId()
     // Claim the id now, so a save started meanwhile writes the same project.
     activeProject = id
+    if (naming) timelapseSaved(id)
     autosaving = true
     io.execute {
         val result = runCatching {
@@ -172,6 +173,7 @@ internal fun MainActivity.saveSketch(closeAfter: Boolean = false, quiet: Boolean
             if (!isDestroyed && !isFinishing) {
                 if (result.isSuccess) {
                     activeProject = id
+                    timelapseSaved(id)
                     persistedActiveLayer = sketch.active
                     dirty = false
                     markBusy(false)

@@ -1035,6 +1035,48 @@ internal class PenCanvas(context: Context, private val report: (Boolean, Float) 
         drawDropChrome(canvas)
     }
 
+    /**
+     * The artwork alone (paper and layers, no tools, selection or guides) fitted into a [w] × [h] frame,
+     * for the timelapse. Layers are drawn from their GPU rasters one by one: the screen's chunk nodes
+     * belong to the screen's renderer and are not shared with the video's.
+     */
+    fun drawArtworkFrame(canvas: Canvas, w: Int, h: Int) {
+        canvas.drawColor(0xff000000.toInt())
+        if (docWidth == 0f) return
+        val k = minOf(w / docWidth, h / docHeight)
+        canvas.translate((w - docWidth * k) / 2f, (h - docHeight * k) / 2f)
+        canvas.scale(k, k)
+        canvas.clipRect(documentBounds)
+        canvas.drawRect(documentBounds, paper)
+        val active = history.state.layer
+        val alpha = if (active.shown) layerAlpha(active.opacity) else 0
+        val stack = layerStack
+        if (stack != null) { drawGroups(canvas, stack, alpha); return }
+        belowStack?.let { drawStack(canvas, it) } ?: low?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+        val plan = rendered
+        if (plan?.grouped != true) drawCurrent(canvas, alpha, clipped = false)
+        else {
+            val baseAlpha = when {
+                !plan.base.shown -> 0
+                plan.activeIsBase -> alpha
+                else -> layerAlpha(plan.base.opacity)
+            }
+            if (baseAlpha > 0) {
+                groupDisplayPaint.alpha = baseAlpha
+                val group = canvas.saveLayer(documentBounds, groupDisplayPaint)
+                if (plan.activeIsBase) drawCurrent(canvas, 255, clipped = false)
+                else {
+                    clipUnderlay?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+                    drawCurrent(canvas, alpha, clipped = true)
+                }
+                clipDisplayPaint.alpha = 255
+                clipOverlay?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, clipDisplayPaint) }
+                canvas.restoreToCount(group)
+            }
+        }
+        aboveStack?.let { drawStack(canvas, it) } ?: high?.let { canvas.drawBitmap(it.bitmap, null, displayBounds, filtered) }
+    }
+
     // ---- ColorDrop: drag the color onto the canvas to fill; hold and slide sideways for the threshold. ----
     private class DropSession(val index: Int, val source: SketchLayer, val color: Int, val alphaLock: Boolean,
                               val w: Int, val h: Int, val seedX: Int, val seedY: Int) {
