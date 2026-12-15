@@ -102,7 +102,7 @@ internal fun MainActivity.writeTimelapse(uri: Uri) {
         runOnUiThread {
             status.text = result.fold(
                 { frames -> "Timelapse saved · $frames frames · ${"%.1f".format(frames / TIMELAPSE_FPS.toFloat())} s · " +
-                    "${SystemClock.uptimeMillis() - started} ms" },
+                    "${SystemClock.uptimeMillis() - started} ms · last frame ${(timelapseRecorder as TimelapseRecorder?)?.lastFrameMs ?: 0} ms on screen thread" },
                 { e -> "Could not save the timelapse: ${e.javaClass.simpleName}" })
         }
     }
