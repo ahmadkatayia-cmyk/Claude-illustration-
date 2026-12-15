@@ -17,9 +17,25 @@ private fun MainActivity.recorder(): TimelapseRecorder? {
 
 private var frameQueued = false
 
+/** Settings: record a timelapse while drawing (on unless the artist turns it off). */
+internal var MainActivity.timelapseOn: Boolean
+    get() = getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).getBoolean("timelapseOn", true)
+    set(value) {
+        getSharedPreferences("creatiq-tools", android.content.Context.MODE_PRIVATE).edit().putBoolean("timelapseOn", value).apply()
+        if (!value) endTimelapse()
+    }
+
+/** Actions → Timelapse recording: turns it on or off. */
+internal fun MainActivity.toggleTimelapse() {
+    if (!timelapseSupported) { status.text = "Timelapse needs Android 10 or newer"; return }
+    timelapseOn = !timelapseOn
+    status.text = if (timelapseOn) "Timelapse recording on · it records as you draw"
+        else "Timelapse recording off · what was recorded stays and can still be exported"
+}
+
 /** After a change to the artwork: one timelapse frame, at most every 100 ms (coalesced). */
 internal fun MainActivity.recordTimelapseFrame() {
-    if (!timelapseSupported || inGallery || frameQueued) return
+    if (!timelapseSupported || inGallery || frameQueued || !timelapseOn) return
     frameQueued = true
     drawing.postDelayed({
         frameQueued = false
@@ -101,7 +117,7 @@ internal fun MainActivity.writeTimelapse(uri: Uri) {
         }
         runOnUiThread {
             status.text = result.fold(
-                { frames -> "Timelapse saved · $frames frames · ${"%.1f".format(frames / TIMELAPSE_FPS.toFloat())} s · " +
+                { frames -> "Timelapse saved · $frames frames · ${"%.1f".format(frames * timelapseFrameUs(frames) / 1_000_000f)} s · " +
                     "${SystemClock.uptimeMillis() - started} ms · last frame ${(timelapseRecorder as TimelapseRecorder?)?.lastFrameMs ?: 0} ms on screen thread" },
                 { e -> "Could not save the timelapse: ${e.javaClass.simpleName}" })
         }

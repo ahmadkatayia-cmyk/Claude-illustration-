@@ -210,7 +210,19 @@ internal fun joinTimelapse(segments: List<File>, out: FileDescriptor): Int {
         muxer.start()
         val buffer = ByteBuffer.allocateDirect(4 * 1024 * 1024)
         val info = MediaCodec.BufferInfo()
-        val frameUs = 1_000_000L / TIMELAPSE_FPS
+        val total = same.sumOf { part ->
+            val ex = MediaExtractor()
+            try {
+                ex.setDataSource(part.file.path)
+                ex.selectTrack((0 until ex.trackCount).first {
+                    ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                })
+                var n = 0
+                while (ex.sampleTime >= 0) { n++; ex.advance() }
+                n
+            } finally { ex.release() }
+        }
+        val frameUs = timelapseFrameUs(total)
         for (part in same) {
             val ex = MediaExtractor()
             try {
@@ -235,5 +247,13 @@ internal fun joinTimelapse(segments: List<File>, out: FileDescriptor): Int {
     } finally { runCatching { muxer.release() } }
     return frames
 }
+
+/** Short recordings play slower, so a quick sketch still lasts about [TIMELAPSE_MIN_SECONDS]:
+ *  each frame shows for 1/30 s up to 1/10 s. Long recordings stay at 30 frames a second. */
+internal fun timelapseFrameUs(frames: Int): Long =
+    if (frames <= 0) 1_000_000L / TIMELAPSE_FPS
+    else (TIMELAPSE_MIN_SECONDS * 1_000_000L / frames).coerceIn(1_000_000L / TIMELAPSE_FPS, 100_000L)
+
+internal const val TIMELAPSE_MIN_SECONDS = 15
 
 internal val timelapseSupported get() = Build.VERSION.SDK_INT >= 29

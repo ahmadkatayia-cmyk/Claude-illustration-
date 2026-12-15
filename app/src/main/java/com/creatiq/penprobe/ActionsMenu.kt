@@ -94,6 +94,7 @@ internal fun MainActivity.showEditorActions() {
         MenuAction(ActionIcon.IMPORT, "Import Creatiq project") { pickGalleryFile(false) },
         MenuAction(ActionIcon.PHOTO, "Insert photo as layer") { pickPhotoLayer() },
         MenuAction(ActionIcon.PHOTO, "Export timelapse") { exportTimelapse() },
+        MenuAction(ActionIcon.SETTINGS, "Timelapse recording", if (timelapseOn) "On" else "Off") { toggleTimelapse() },
         MenuAction(ActionIcon.PHOTO, "New canvas from photo") { pickGalleryFile(true) },
     )
     val canvas = listOf(
